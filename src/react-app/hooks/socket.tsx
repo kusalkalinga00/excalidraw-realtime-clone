@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ServerMessageSchema,
   type BufferEventType,
   type ServerMessage,
 } from "../../types/event.schema";
+import type { ConnectionStatus } from "../client-feedback";
 
 const MIN_RECONNECT_DELAY_MS = 250;
 const BASE_RECONNECT_DELAY_MS = 500;
@@ -86,19 +87,27 @@ export interface BufferedWebSocketOptions {
   bufferTime?: number;
 }
 
+export interface BufferedWebSocketResult {
+  sendEvent: (event: BufferEventType) => void;
+  connectionStatus: ConnectionStatus;
+}
+
 /**
  * Room WebSocket client with:
  * - reconnect tied only to the room id (stable effect `[id]`)
- * - bounded exponential backoff with jitter
+ * - bounded exponential backoff with jitter (paused while browser is offline)
  * - "setup" handshake on every open
  * - buffered pointer/scene sends (scene updates merge per element id)
  * - tolerant message parsing (malformed/invalid server frames are ignored)
+ * - connection status for unobtrusive UI feedback
  */
 const useBufferedWebSocket = (
   id: string,
   handleMessage: (event: ServerMessage) => void,
   options: BufferedWebSocketOptions = {}
-): ((event: BufferEventType) => void) => {
+): BufferedWebSocketResult => {
+  const [connectionStatus, setConnectionStatus] =
+    useState<ConnectionStatus>("connecting");
   const bufferedEventsRef = useRef<Record<string, BufferEventType>>({});
   const socketRef = useRef<WebSocket | null>(null);
   const handleMessageRef = useRef(handleMessage);
@@ -116,6 +125,16 @@ const useBufferedWebSocket = (
     let attempt = 0;
 
     bufferedEventsRef.current = {};
+    setConnectionStatus("connecting");
+
+    const setStatus = (next: ConnectionStatus) => {
+      if (!disposed) {
+        setConnectionStatus(next);
+      }
+    };
+
+    const isBrowserOffline = () =>
+      typeof navigator !== "undefined" && navigator.onLine === false;
 
     const dropBufferedPointers = () => {
       const buffered = bufferedEventsRef.current;
@@ -128,6 +147,11 @@ const useBufferedWebSocket = (
 
     const scheduleReconnect = () => {
       if (disposed || reconnectTimer !== null) {
+        return;
+      }
+      if (isBrowserOffline()) {
+        // Wait for the browser "online" event instead of retrying while offline.
+        setStatus("reconnecting");
         return;
       }
       const exponential = Math.min(
@@ -174,6 +198,7 @@ const useBufferedWebSocket = (
         );
       } catch (error) {
         console.warn("Failed to open WebSocket", error);
+        setStatus("reconnecting");
         scheduleReconnect();
         return;
       }
@@ -192,6 +217,7 @@ const useBufferedWebSocket = (
         }
         attempt = 0;
         sendTextSafely(ws, "setup");
+        setStatus("connected");
         onOpenRef.current?.();
       };
 
@@ -220,6 +246,7 @@ const useBufferedWebSocket = (
         if (disposed || socket !== ws) {
           return;
         }
+        setStatus("reconnecting");
         try {
           ws.close();
         } catch {
@@ -239,11 +266,45 @@ const useBufferedWebSocket = (
         }
         dropBufferedPointers();
         if (!disposed) {
+          setStatus("reconnecting");
           scheduleReconnect();
         }
       };
     };
 
+    const handleOffline = () => {
+      if (disposed) {
+        return;
+      }
+      setStatus("reconnecting");
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const handleOnline = () => {
+      if (disposed) {
+        return;
+      }
+      const current = socket;
+      if (current && current.readyState === WebSocket.OPEN) {
+        setStatus("connected");
+        return;
+      }
+      if (current && current.readyState === WebSocket.CONNECTING) {
+        return;
+      }
+      if (reconnectTimer !== null) {
+        return;
+      }
+      attempt = 0;
+      setStatus("reconnecting");
+      scheduleReconnect();
+    };
+
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
     connect();
 
     const flushTimer = setInterval(() => {
@@ -264,6 +325,8 @@ const useBufferedWebSocket = (
 
     return () => {
       disposed = true;
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
       clearInterval(flushTimer);
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
@@ -333,7 +396,7 @@ const useBufferedWebSocket = (
     }
   }, []);
 
-  return sendEvent;
+  return { sendEvent, connectionStatus };
 };
 
 export default useBufferedWebSocket;

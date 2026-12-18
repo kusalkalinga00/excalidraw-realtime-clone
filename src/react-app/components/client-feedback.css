@@ -1,0 +1,58 @@
+.excal-client-status {
+  position: fixed;
+  top: 12px;
+  left: 62px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(24, 26, 32, 0.82);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  color: #f8fafc;
+  font: 500 12px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  user-select: none;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.excal-client-status__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex: 0 0 auto;
+}
+
+.excal-client-status--success .excal-client-status__dot {
+  background: #22c55e;
+}
+
+.excal-client-status--pending .excal-client-status__dot {
+  background: #f59e0b;
+}
+
+.excal-client-status--danger .excal-client-status__dot {
+  background: #f87171;
+  animation: excal-client-status-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes excal-client-status-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .excal-client-status--danger .excal-client-status__dot {
+    animation: none;
+  }
+}

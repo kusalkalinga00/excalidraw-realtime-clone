@@ -14,6 +14,7 @@ import type {
 } from "@excalidraw/excalidraw/types";
 import useBufferedWebSocket from "../hooks/socket";
 import { decodeRoomIdParam } from "../room-router";
+import ConnectionBadge from "./ConnectionBadge";
 import {
   PointerEventSchema,
   PROTOCOL_LIMITS,
@@ -318,9 +319,13 @@ const ExcalidrawComponent = () => {
     }
   };
 
-  const sendEvent = useBufferedWebSocket(drawId, handleMessage, {
-    onOpen: handleSocketOpen,
-  });
+  const { sendEvent, connectionStatus } = useBufferedWebSocket(
+    drawId,
+    handleMessage,
+    {
+      onOpen: handleSocketOpen,
+    }
+  );
 
   useEffect(() => {
     sendEventRef.current = sendEvent;
@@ -379,6 +384,7 @@ const ExcalidrawComponent = () => {
 
   return (
     <div style={{ height: "100vh", width: "100%" }}>
+      <ConnectionBadge status={connectionStatus} />
       <Excalidraw
         excalidrawAPI={handleApiReady}
         onChange={() => {
