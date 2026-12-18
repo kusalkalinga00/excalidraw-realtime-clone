@@ -246,7 +246,7 @@ export const buildFileDownloadHeaders = (input: {
     "Cache-Control": "private, max-age=3600",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; sandbox",
-    "Content-Disposition": `attachment; filename="${input.fileId}"`,
+    "Content-Disposition": "attachment",
   };
   if (input.etag) {
     headers.ETag = input.etag;

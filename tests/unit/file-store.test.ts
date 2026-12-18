@@ -229,7 +229,7 @@ describe("upload metadata parsing and headers", () => {
       "Cache-Control": "private, max-age=3600",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "default-src 'none'; sandbox",
-      "Content-Disposition": 'attachment; filename="file-1.png"',
+      "Content-Disposition": "attachment",
       ETag: '"abc"',
     });
     const fallback = buildFileDownloadHeaders({ fileId: "f", size: 0 });
