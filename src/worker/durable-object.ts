@@ -286,6 +286,21 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       }
       const method = request.method.toUpperCase();
       if (method === "GET") {
+        if (this.links.viewAccess === "link") {
+          return this.enqueue(async () => {
+            const roomHash = await this.getRoomHash(roomId);
+            const denied = await this.authorizeLinkAccess(
+              request,
+              roomHash,
+              "meta.get"
+            );
+            if (denied) {
+              await discardRequestBody(request);
+              return denied;
+            }
+            return jsonResponse(toRoomMeta(this.meta));
+          });
+        }
         return jsonResponse(toRoomMeta(this.meta));
       }
       if (method === "PUT") {
@@ -382,7 +397,9 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       }
       const method = request.method.toUpperCase();
       if (method === "GET" || method === "HEAD") {
-        return this.handleGetFile(roomId, fileId, method === "HEAD");
+        return this.enqueue(async () =>
+          this.handleGetFile(request, roomId, fileId, method === "HEAD")
+        );
       }
       if (method === "PUT") {
         return this.enqueue(async () => {
@@ -1116,6 +1133,84 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     return null;
   }
 
+  /**
+   * Link-only view access check for HTTP callers. Any valid credential
+   * (passphrase, edit link, view link) grants read access; missing/wrong
+   * credentials return LINK_REQUIRED / INVALID_LINK and share the per-IP
+   * authentication failure throttle.
+   */
+  private async authorizeLinkAccess(
+    request: Request,
+    roomHash: string,
+    operation: string
+  ): Promise<Response | null> {
+    const clientIp =
+      request.headers.get("x-room-client-ip")?.trim() || "local";
+    const ipHash = await sha256Hex(clientIp);
+    const now = Date.now();
+    const ipCheck = checkFixedWindowLimit(
+      this.ipAuthFailures.get(ipHash),
+      AUTH_IP_RATE_LIMIT.maxFailures,
+      AUTH_IP_RATE_LIMIT.windowMs,
+      now
+    );
+    if (ipCheck.blocked) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil(ipCheck.retryAfterMs / 1000)
+      );
+      logEvent("auth.failure", {
+        roomHash,
+        source: "http",
+        operation,
+        reason: "throttled",
+      });
+      return errorResponse(
+        "RATE_LIMITED",
+        "Too many authentication attempts",
+        429,
+        { retryAfterSeconds }
+      );
+    }
+
+    const bearer = parseBearerToken(request.headers.get("Authorization"));
+    if (bearer === null) {
+      return errorResponse(
+        "LINK_REQUIRED",
+        "A link token is required to access this room",
+        401
+      );
+    }
+    const match = await resolveRoomCredential(
+      { auth: this.auth, links: this.links },
+      bearer
+    );
+    const decision = resolveAccess(
+      { protected: this.auth.protected, links: this.links },
+      match
+    );
+    if (!decision.canView) {
+      const recorded = recordFixedWindowMapAttempt(
+        this.ipAuthFailures,
+        ipHash,
+        AUTH_IP_RATE_LIMIT.windowMs,
+        now
+      );
+      logEvent("auth.failure", {
+        roomHash,
+        source: "http",
+        operation,
+        attempts: recorded.count,
+      });
+      return errorResponse(
+        "INVALID_LINK",
+        "Invalid room link token",
+        401
+      );
+    }
+    return null;
+  }
+
   private async handlePutAuth(
     request: Request,
     roomHash: string
@@ -1476,6 +1571,15 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       if (denied) {
         return earlyReturn(denied);
       }
+    } else if (this.links.viewAccess === "link") {
+      const denied = await this.authorizeLinkAccess(
+        request,
+        roomHash,
+        "meta.put"
+      );
+      if (denied) {
+        return earlyReturn(denied);
+      }
     }
 
     const declaredLength = request.headers.get("Content-Length");
@@ -1572,11 +1676,22 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   }
 
   private async handleGetFile(
+    request: Request,
     roomId: string,
     fileId: string,
     headOnly: boolean
   ): Promise<Response> {
     const roomHash = await this.getRoomHash(roomId);
+    if (this.links.viewAccess === "link") {
+      const denied = await this.authorizeLinkAccess(
+        request,
+        roomHash,
+        headOnly ? "file.head" : "file.get"
+      );
+      if (denied) {
+        return denied;
+      }
+    }
     const key = buildFileKey(roomHash, fileId);
     const bucket = this.env.ROOM_FILES;
     try {
@@ -1642,6 +1757,15 @@ export class ExcalidrawWebSocketServer extends DurableObject {
 
     if (this.auth.protected) {
       const denied = await this.authorizeEditorAction(
+        request,
+        roomHash,
+        "file.put"
+      );
+      if (denied) {
+        return earlyReturn(denied);
+      }
+    } else if (this.links.viewAccess === "link") {
+      const denied = await this.authorizeLinkAccess(
         request,
         roomHash,
         "file.put"
