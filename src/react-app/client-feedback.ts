@@ -1,3 +1,5 @@
+import { MAX_UPLOAD_FILE_BYTES } from "../types/event.schema";
+
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting";
 
 export type ConnectionStatusTone = "success" | "pending" | "danger";
@@ -34,7 +36,7 @@ export const getConnectionStatusMeta = (
   status: ConnectionStatus
 ): ConnectionStatusMeta => CONNECTION_STATUS_META[status];
 
-export type NoticeTone = "warning" | "error";
+export type NoticeTone = "warning" | "error" | "success";
 
 export interface ClientNotice {
   id: string;
@@ -48,10 +50,23 @@ export const NOTICE_LIMITS = {
   maxVisible: 3,
   oversizedFileAutoDismissMs: 8000,
   rejectedChangeAutoDismissMs: 10000,
+  accessNoticeAutoDismissMs: 10000,
+  accessSuccessAutoDismissMs: 5000,
 } as const;
 
 export const noticeRole = (tone: NoticeTone): "status" | "alert" =>
   tone === "error" ? "alert" : "status";
+
+export const MAX_UPLOAD_LIMIT_LABEL = `${
+  MAX_UPLOAD_FILE_BYTES / (1024 * 1024)
+} MiB`;
+
+export type BlockedFileReason =
+  | "too_large"
+  | "unsupported_mime"
+  | "invalid_id"
+  | "malformed"
+  | "empty";
 
 /**
  * Friendly size label for the maximum embedded-file dataURL length. Uses KiB
@@ -87,16 +102,141 @@ export const createOversizedFileNotice = (
 });
 
 /**
+ * Notice for a local image that cannot be synced (oversized >10 MiB or
+ * malformed/unsupported). Stable per-file id avoids duplicate toasts.
+ */
+export const createBlockedFileNotice = (
+  fileId: string,
+  reason: BlockedFileReason
+): ClientNotice => {
+  const safeId = fileId.trim().slice(0, 64) || "unknown";
+  if (reason === "too_large") {
+    return {
+      id: `file-too-large:${safeId}`,
+      tone: "warning",
+      message: `Image too large to sync (over the ${MAX_UPLOAD_LIMIT_LABEL} limit). It stays local to this device.`,
+      autoDismissMs: NOTICE_LIMITS.oversizedFileAutoDismissMs,
+    };
+  }
+  const message =
+    reason === "unsupported_mime"
+      ? "Unsupported image type. It stays local to this device."
+      : "This image can't be synced and stays local to this device.";
+  return {
+    id: `file-unsupported:${safeId}`,
+    tone: "warning",
+    message,
+    autoDismissMs: NOTICE_LIMITS.oversizedFileAutoDismissMs,
+  };
+};
+
+export const createSavedPassphraseInvalidNotice = (): ClientNotice => ({
+  id: "room-access:saved-invalid",
+  tone: "warning",
+  message: "Saved passphrase is no longer valid. You are viewing only.",
+  autoDismissMs: NOTICE_LIMITS.accessNoticeAutoDismissMs,
+});
+
+export const createViewOnlyNotice = (): ClientNotice => ({
+  id: "room-access:view-only",
+  tone: "warning",
+  message: "You now have view-only access.",
+  autoDismissMs: NOTICE_LIMITS.accessNoticeAutoDismissMs,
+});
+
+export const createAccessSuccessNotice = (message: string): ClientNotice => ({
+  id: "room-access:success",
+  tone: "success",
+  message,
+  autoDismissMs: NOTICE_LIMITS.accessSuccessAutoDismissMs,
+});
+
+export const createDownloadFailedNotice = (fileId?: string): ClientNotice => ({
+  id: fileId ? `file-download:${fileId}` : "file-download",
+  tone: "warning",
+  message:
+    "Couldn't load an image from the room. It will retry when the room updates.",
+  autoDismissMs: NOTICE_LIMITS.rejectedChangeAutoDismissMs,
+});
+
+/**
  * Concise user-facing notice for a server error frame. Transient persistence
  * failures share one stable id (so retry errors don't spam), and validation
  * rejections get a bounded per-code id.
  */
-export const createServerErrorNotice = (code: string): ClientNotice => {
+export const createServerErrorNotice = (
+  code: string,
+  options: { retryAfterMs?: number } = {}
+): ClientNotice => {
   if (code === "PERSISTENCE_FAILED") {
     return {
       id: "server:persistence",
       tone: "warning",
       message: "Couldn't save your latest changes. Retrying automatically…",
+    };
+  }
+  if (code === "READ_ONLY") {
+    return {
+      id: "server:READ_ONLY",
+      tone: "warning",
+      message:
+        "You're viewing only. Unlock editing with the room passphrase to make changes.",
+      autoDismissMs: NOTICE_LIMITS.rejectedChangeAutoDismissMs,
+    };
+  }
+  if (code === "RATE_LIMITED") {
+    const retry = options.retryAfterMs;
+    const delay =
+      typeof retry === "number" && Number.isFinite(retry) && retry > 0
+        ? ` Try again in ${Math.max(1, Math.ceil(retry / 1000))}s.`
+        : "";
+    return {
+      id: "server:RATE_LIMITED",
+      tone: "warning",
+      message: `The server is receiving updates too quickly.${delay}`,
+      autoDismissMs: NOTICE_LIMITS.rejectedChangeAutoDismissMs,
+    };
+  }
+  if (code === "INVALID_FILE_REF") {
+    return {
+      id: "server:INVALID_FILE_REF",
+      tone: "warning",
+      message:
+        "An image reference was rejected by the room. Recent edits may be re-sent.",
+      autoDismissMs: NOTICE_LIMITS.rejectedChangeAutoDismissMs,
+    };
+  }
+  if (code === "FILE_NOT_FOUND") {
+    return {
+      id: "server:FILE_NOT_FOUND",
+      tone: "warning",
+      message: "An image file wasn't found in the room.",
+      autoDismissMs: NOTICE_LIMITS.rejectedChangeAutoDismissMs,
+    };
+  }
+  if (code === "ROOM_STORAGE_LIMIT") {
+    return {
+      id: "server:ROOM_STORAGE_LIMIT",
+      tone: "warning",
+      message:
+        "Room image storage is full. The image stays local to this device.",
+      autoDismissMs: NOTICE_LIMITS.rejectedChangeAutoDismissMs,
+    };
+  }
+  if (code === "FILE_TOO_LARGE") {
+    return {
+      id: "server:FILE_TOO_LARGE",
+      tone: "warning",
+      message: `Image too large to sync (over the ${MAX_UPLOAD_LIMIT_LABEL} limit). It stays local to this device.`,
+      autoDismissMs: NOTICE_LIMITS.rejectedChangeAutoDismissMs,
+    };
+  }
+  if (code === "INVALID_TOKEN" || code === "INVALID_PASSPHRASE") {
+    return {
+      id: `server:${code}`,
+      tone: "warning",
+      message: "The room passphrase was not accepted. You may be viewing only.",
+      autoDismissMs: NOTICE_LIMITS.rejectedChangeAutoDismissMs,
     };
   }
   const safeCode = code.trim().slice(0, 64) || "UNKNOWN";

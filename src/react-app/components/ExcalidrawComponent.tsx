@@ -14,24 +14,60 @@ import type {
 } from "@excalidraw/excalidraw/types";
 import useBufferedWebSocket from "../hooks/socket";
 import {
+  MAX_UPLOAD_LIMIT_LABEL,
   clearServerNotices,
-  createOversizedFileNotice,
+  createAccessSuccessNotice,
+  createBlockedFileNotice,
+  createDownloadFailedNotice,
+  createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
+  createViewOnlyNotice,
   dismissNotice,
   upsertNotice,
   type ClientNotice,
 } from "../client-feedback";
+import {
+  deleteRoomAuth,
+  downloadRoomFile,
+  putRoomAuth,
+  uploadRoomFile,
+} from "../access-api";
+import {
+  FILE_TRANSFER_CONCURRENCY,
+  MAX_FILE_TRANSFER_ATTEMPTS,
+  bytesToDataUrl,
+  classifyDownloadFailure,
+  isAuthStopStatus,
+  isRetryableFileTransferFailure,
+  nextFileTransferRetryDelayMs,
+  partitionFilesForSync,
+  pruneConfirmedFileRefs,
+  selectFileRefsToSend,
+  type UploadCandidate,
+} from "../file-transfer";
 import { getRemoteCollaboratorProfile } from "../presence";
+import {
+  INITIAL_ROOM_ACCESS,
+  canEditRoom,
+  clearStoredAccessToken,
+  mapAccessErrorMessage,
+  readStoredAccessToken,
+  resolveServerAccess,
+  validateNewPassphraseInput,
+  writeStoredAccessToken,
+  type RoomAccessState,
+} from "../room-access";
 import { decodeRoomIdParam } from "../room-router";
+import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
 import NoticeToasts from "./NoticeToasts";
 import {
   PointerEventSchema,
-  PROTOCOL_LIMITS,
   type BufferEventType,
   type ExcalidrawElementChange,
   type PointerEvent,
   type ServerMessage,
+  type StoredFileRef,
   type SyncElement,
   type SyncFile,
 } from "../../types/event.schema";
@@ -42,7 +78,6 @@ import {
   isSameFile,
   nextPersistenceRetryDelayMs,
   omitElementsReferencingFiles,
-  partitionUnsupportedFiles,
   selectElementsToSend,
   selectFilesToSend,
 } from "../../types/scene";
@@ -85,6 +120,72 @@ const getTabUserId = (): string => {
 const toSyncElements = (elements: readonly unknown[]): SyncElement[] =>
   elements as SyncElement[];
 
+interface UploadTask {
+  fileId: string;
+  taskKey: string;
+  file: SyncFile;
+  bytes: Uint8Array;
+  mimeType: string;
+  status: "queued" | "uploading" | "retrying" | "failed";
+  attempt: number;
+  controller: AbortController;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  cancelled: boolean;
+  errorMessage: string | null;
+}
+
+interface DownloadTask {
+  ref: StoredFileRef;
+  controller: AbortController;
+  cancelled: boolean;
+  attempt: number;
+}
+
+const buildUploadTaskKey = (file: SyncFile): string =>
+  `${file.id}:${file.created}:${file.mimeType}:${file.dataURL.length}`;
+
+const mapUploadFailureMessage = (failure: {
+  status?: number;
+  code?: string;
+}): string => {
+  if (failure.code === "ROOM_STORAGE_LIMIT") {
+    return "Room image storage is full. The image stays local to this device.";
+  }
+  if (failure.code === "FILE_TOO_LARGE" || failure.status === 413) {
+    return `Image too large to sync (over the ${MAX_UPLOAD_LIMIT_LABEL} limit). It stays local to this device.`;
+  }
+  if (
+    failure.code === "UNSUPPORTED_MEDIA_TYPE" ||
+    failure.status === 415
+  ) {
+    return "Unsupported image type. It stays local to this device.";
+  }
+  if (isAuthStopStatus(failure.status)) {
+    return "Upload needs editing access. The image stays local to this device.";
+  }
+  if (failure.code === "RATE_LIMITED" || failure.status === 429) {
+    return "Couldn't upload image: the room is busy. It stays local to this device.";
+  }
+  return "Couldn't upload image. It stays local to this device.";
+};
+
+const sleepWithAbort = (delayMs: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
 const ExcalidrawComponent = () => {
   const { drawId: drawIdParam } = useParams({
     from: "/excalidraw/$drawId",
@@ -93,6 +194,37 @@ const ExcalidrawComponent = () => {
 
   const [userId] = useState<string>(() => getTabUserId());
   const [notices, setNotices] = useState<ClientNotice[]>([]);
+  const [initialAccessToken] = useState<string | null>(() =>
+    readStoredAccessToken(drawId)
+  );
+  const [access, setAccessState] = useState<RoomAccessState>(
+    INITIAL_ROOM_ACCESS
+  );
+  const accessRef = useRef<RoomAccessState>(INITIAL_ROOM_ACCESS);
+  const accessTokenRef = useRef<string | null>(initialAccessToken);
+  const autoAuthPendingRef = useRef(false);
+  const pendingMutationRef = useRef<{ type: "set" | "remove" } | null>(null);
+  const forceReplaceNextSnapshotRef = useRef(false);
+  const suppressNextAutoDowngradeRef = useRef(false);
+  const requestSetupRef = useRef<() => boolean>(() => false);
+
+  const updateAccessState = useCallback((next: RoomAccessState) => {
+    accessRef.current = next;
+    setAccessState(next);
+  }, []);
+
+  const clearAccessToken = useCallback(() => {
+    accessTokenRef.current = null;
+    clearStoredAccessToken(drawId);
+  }, [drawId]);
+
+  const storeAccessToken = useCallback(
+    (token: string) => {
+      accessTokenRef.current = token;
+      writeStoredAccessToken(drawId, token);
+    },
+    [drawId]
+  );
 
   const pushNotice = useCallback((notice: ClientNotice) => {
     setNotices((current) => upsertNotice(current, notice));
@@ -116,6 +248,9 @@ const ExcalidrawComponent = () => {
   const pendingSnapshotRef = useRef<ExcalidrawElementChange | null>(null);
   const baseElementsRef = useRef<Map<string, SyncElement>>(new Map());
   const baseFilesRef = useRef<Map<string, SyncFile>>(new Map());
+  const baseFileRefsRef = useRef<Map<string, StoredFileRef>>(new Map());
+  const uploadedFileRefsRef = useRef<Map<string, StoredFileRef>>(new Map());
+  const sentFileRefsRef = useRef<Map<string, StoredFileRef>>(new Map());
   const sentElementsRef = useRef<Map<string, string>>(new Map());
   const sentFilesRef = useRef<Map<string, SyncFile>>(new Map());
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -123,7 +258,13 @@ const ExcalidrawComponent = () => {
     null
   );
   const persistenceRetryAttemptRef = useRef(0);
-  const warnedUnsupportedFilesRef = useRef<Set<string>>(new Set());
+  const blockedFileWarningsRef = useRef<Map<string, string>>(new Map());
+  const uploadTasksRef = useRef<Map<string, UploadTask>>(new Map());
+  const uploadQueueRef = useRef<UploadTask[]>([]);
+  const activeUploadsRef = useRef(0);
+  const uploadNoticeSignatureRef = useRef("");
+  const activeDownloadsRef = useRef<Map<string, DownloadTask>>(new Map());
+  const abortAllTransfersRef = useRef<() => void>(() => {});
   const cursorTimestampsRef = useRef<Map<string, number>>(new Map());
 
   const flushLocalChanges = () => {
@@ -137,27 +278,125 @@ const ExcalidrawComponent = () => {
       string,
       SyncFile
     >;
-    const { supported: currentFiles, unsupportedIds } =
-      partitionUnsupportedFiles(rawCurrentFiles);
-    for (const fileId of unsupportedIds) {
-      if (warnedUnsupportedFilesRef.current.has(fileId)) {
+    const currentFileIds = new Set(Object.keys(rawCurrentFiles));
+    const partition = partitionFilesForSync(rawCurrentFiles);
+
+    for (const fileId of blockedFileWarningsRef.current.keys()) {
+      if (!currentFileIds.has(fileId)) {
+        blockedFileWarningsRef.current.delete(fileId);
+      }
+    }
+
+    const uploadOmissionIds = new Set<string>();
+    for (const blocked of partition.blocked) {
+      uploadOmissionIds.add(blocked.fileId);
+      if (
+        blockedFileWarningsRef.current.get(blocked.fileId) === blocked.reason
+      ) {
         continue;
       }
-      warnedUnsupportedFilesRef.current.add(fileId);
-      console.warn(
-        `Skipping file ${fileId}: dataURL exceeds ${PROTOCOL_LIMITS.maxFileDataUrlChars} characters`
-      );
-      pushNotice(
-        createOversizedFileNotice(
-          fileId,
-          PROTOCOL_LIMITS.maxFileDataUrlChars
-        )
-      );
+      blockedFileWarningsRef.current.set(blocked.fileId, blocked.reason);
+      pushNotice(createBlockedFileNotice(blocked.fileId, blocked.reason));
+    }
+
+    const uploadCandidatesById = new Map<string, UploadCandidate>(
+      partition.uploads.map((candidate) => [candidate.fileId, candidate])
+    );
+
+    // Cancel uploads for files that were removed, turned inline/blocked, are
+    // already server-known via fileRefs, or whose content changed.
+    let uploadTasksChanged = false;
+    for (const task of Array.from(uploadTasksRef.current.values())) {
+      const candidate = uploadCandidatesById.get(task.fileId);
+      const shouldCancel =
+        !candidate ||
+        baseFileRefsRef.current.has(task.fileId) ||
+        buildUploadTaskKey(candidate.file) !== task.taskKey;
+      if (shouldCancel) {
+        cancelUploadTask(task);
+        uploadTasksChanged = true;
+      }
+    }
+
+    let enqueuedUpload = false;
+    for (const candidate of partition.uploads) {
+      const fileId = candidate.fileId;
+      if (baseFileRefsRef.current.has(fileId)) {
+        // Server already knows this file as an R2 ref (including downloaded
+        // files); never upload or inline it again.
+        continue;
+      }
+      if (uploadedFileRefsRef.current.has(fileId)) {
+        // Upload succeeded and the server-returned ref is ready to announce.
+        continue;
+      }
+      if (uploadTasksRef.current.has(fileId)) {
+        // Pending, retrying, or terminally failed: keep image elements local
+        // and out of outgoing frames until the ref exists server-side.
+        uploadOmissionIds.add(fileId);
+        continue;
+      }
+      if (!canEditRoom(accessRef.current)) {
+        uploadOmissionIds.add(fileId);
+        continue;
+      }
+      const task: UploadTask = {
+        fileId,
+        taskKey: buildUploadTaskKey(candidate.file),
+        file: candidate.file,
+        bytes: candidate.bytes,
+        mimeType: candidate.mimeType,
+        status: "queued",
+        attempt: 0,
+        controller: new AbortController(),
+        retryTimer: null,
+        cancelled: false,
+        errorMessage: null,
+      };
+      uploadTasksRef.current.set(fileId, task);
+      uploadQueueRef.current.push(task);
+      uploadOmissionIds.add(fileId);
+      enqueuedUpload = true;
+    }
+    if (uploadTasksChanged || enqueuedUpload) {
+      updateUploadNotice();
+    }
+    if (enqueuedUpload) {
+      pumpUploadQueue();
+    }
+
+    const currentSceneElements = toSyncElements(
+      api.getSceneElementsIncludingDeleted()
+    );
+    const knownAllowedFileIds = new Set<string>([
+      ...baseFileRefsRef.current.keys(),
+      ...baseFilesRef.current.keys(),
+      ...Object.keys(partition.inline),
+      ...uploadedFileRefsRef.current.keys(),
+    ]);
+    const validImageElements = currentSceneElements.filter((element) => {
+      const candidate = element as { type?: unknown; fileId?: unknown };
+      if (candidate.type !== "image") {
+        return true;
+      }
+      // Drop transient image placeholders whose fileId isn't assigned yet;
+      // they are re-sent once Excalidraw links them to a real file.
+      return typeof candidate.fileId === "string" && candidate.fileId.length > 0;
+    });
+    for (const element of validImageElements) {
+      const candidate = element as { type?: unknown; fileId?: unknown };
+      if (
+        candidate.type === "image" &&
+        typeof candidate.fileId === "string" &&
+        !knownAllowedFileIds.has(candidate.fileId)
+      ) {
+        uploadOmissionIds.add(candidate.fileId);
+      }
     }
 
     const currentElements = omitElementsReferencingFiles(
-      toSyncElements(api.getSceneElementsIncludingDeleted()),
-      unsupportedIds
+      validImageElements,
+      uploadOmissionIds
     );
 
     const elements = selectElementsToSend(
@@ -165,14 +404,33 @@ const ExcalidrawComponent = () => {
       baseElementsRef.current,
       sentElementsRef.current
     );
+
+    const inlineFilesForSend: Record<string, SyncFile> = {};
+    for (const [fileId, file] of Object.entries(partition.inline)) {
+      if (baseFileRefsRef.current.has(fileId)) {
+        continue;
+      }
+      inlineFilesForSend[fileId] = file;
+    }
     const files = selectFilesToSend(
-      currentFiles,
+      inlineFilesForSend,
       baseFilesRef.current,
       sentFilesRef.current
     );
     const fileList = Object.values(files);
 
-    if (elements.length === 0 && fileList.length === 0) {
+    const fileRefs = selectFileRefsToSend(
+      uploadedFileRefsRef.current.values(),
+      baseFileRefsRef.current,
+      sentFileRefsRef.current
+    );
+    const fileRefList = Object.values(fileRefs);
+
+    if (
+      elements.length === 0 &&
+      fileList.length === 0 &&
+      fileRefList.length === 0
+    ) {
       return;
     }
 
@@ -182,11 +440,15 @@ const ExcalidrawComponent = () => {
     for (const file of fileList) {
       sentFilesRef.current.set(file.id, file);
     }
+    for (const ref of fileRefList) {
+      sentFileRefsRef.current.set(ref.id, ref);
+    }
 
     send({
       type: "elementChange",
       data: elements,
       ...(fileList.length > 0 ? { files } : {}),
+      ...(fileRefList.length > 0 ? { fileRefs } : {}),
     });
   };
 
@@ -221,11 +483,350 @@ const ExcalidrawComponent = () => {
     }, delay);
   };
 
+  const updateUploadNotice = () => {
+    const tasks = Array.from(uploadTasksRef.current.values());
+    const hasActive = tasks.some((task) => task.status !== "failed");
+    const anyRetrying = tasks.some((task) => task.status === "retrying");
+    let next: ClientNotice | null = null;
+    if (hasActive) {
+      next = {
+        id: "file-upload",
+        tone: "warning",
+        message: anyRetrying ? "Retrying image upload…" : "Uploading image…",
+      };
+    } else {
+      const failed = tasks.filter(
+        (task) => task.status === "failed" && task.errorMessage
+      );
+      const latest = failed[failed.length - 1];
+      if (latest?.errorMessage) {
+        next = {
+          id: "file-upload",
+          tone: "warning",
+          message: latest.errorMessage,
+          autoDismissMs: 10_000,
+        };
+      }
+    }
+    const signature = next
+      ? `${next.tone}:${next.message}:${next.autoDismissMs ?? ""}`
+      : "";
+    if (signature === uploadNoticeSignatureRef.current) {
+      return;
+    }
+    uploadNoticeSignatureRef.current = signature;
+    setNotices((current) =>
+      next ? upsertNotice(current, next) : dismissNotice(current, "file-upload")
+    );
+  };
+
+  const cancelUploadTask = (task: UploadTask) => {
+    task.cancelled = true;
+    if (task.retryTimer !== null) {
+      clearTimeout(task.retryTimer);
+      task.retryTimer = null;
+    }
+    try {
+      task.controller.abort();
+    } catch {
+      // ignore
+    }
+    if (uploadTasksRef.current.get(task.fileId) === task) {
+      uploadTasksRef.current.delete(task.fileId);
+    }
+    uploadQueueRef.current = uploadQueueRef.current.filter(
+      (item) => item !== task
+    );
+  };
+
+  const abortUploadTasks = () => {
+    for (const task of Array.from(uploadTasksRef.current.values())) {
+      cancelUploadTask(task);
+    }
+    uploadTasksRef.current.clear();
+    uploadQueueRef.current = [];
+    updateUploadNotice();
+  };
+
+  const runUploadTask = async (task: UploadTask) => {
+    try {
+      if (
+        task.cancelled ||
+        uploadTasksRef.current.get(task.fileId) !== task
+      ) {
+        return;
+      }
+      task.attempt += 1;
+      task.status = task.attempt > 1 ? "retrying" : "uploading";
+      updateUploadNotice();
+      const authToken = accessRef.current.protected
+        ? accessTokenRef.current
+        : null;
+      const result = await uploadRoomFile(
+        drawId,
+        {
+          file: task.file,
+          bytes: task.bytes,
+          mimeType: task.mimeType,
+          authToken,
+        },
+        { signal: task.controller.signal }
+      );
+      if (
+        task.cancelled ||
+        uploadTasksRef.current.get(task.fileId) !== task
+      ) {
+        return;
+      }
+      if (result.ok) {
+        uploadedFileRefsRef.current.set(task.fileId, result.fileRef);
+        uploadTasksRef.current.delete(task.fileId);
+        updateUploadNotice();
+        scheduleSync();
+        return;
+      }
+      if (result.aborted) {
+        return;
+      }
+      if (
+        isRetryableFileTransferFailure(result) &&
+        task.attempt < MAX_FILE_TRANSFER_ATTEMPTS
+      ) {
+        task.status = "retrying";
+        updateUploadNotice();
+        const delay = nextFileTransferRetryDelayMs(
+          task.attempt - 1,
+          result.retryAfterMs
+        );
+        task.retryTimer = setTimeout(() => {
+          task.retryTimer = null;
+          if (
+            task.cancelled ||
+            uploadTasksRef.current.get(task.fileId) !== task
+          ) {
+            return;
+          }
+          task.status = "queued";
+          uploadQueueRef.current.push(task);
+          updateUploadNotice();
+          pumpUploadQueue();
+        }, delay);
+        return;
+      }
+      task.status = "failed";
+      task.errorMessage = mapUploadFailureMessage({
+        status: result.status,
+        code: result.code,
+      });
+      updateUploadNotice();
+    } catch (error) {
+      if (
+        task.cancelled ||
+        uploadTasksRef.current.get(task.fileId) !== task
+      ) {
+        return;
+      }
+      console.error("Failed to upload room image", error);
+      task.status = "failed";
+      task.errorMessage =
+        "Couldn't upload image. It stays local to this device.";
+      updateUploadNotice();
+    } finally {
+      activeUploadsRef.current = Math.max(0, activeUploadsRef.current - 1);
+      pumpUploadQueue();
+    }
+  };
+
+  const pumpUploadQueue = () => {
+    while (activeUploadsRef.current < FILE_TRANSFER_CONCURRENCY) {
+      const task = uploadQueueRef.current.shift();
+      if (!task) {
+        break;
+      }
+      if (
+        task.cancelled ||
+        uploadTasksRef.current.get(task.fileId) !== task
+      ) {
+        continue;
+      }
+      activeUploadsRef.current += 1;
+      void runUploadTask(task);
+    }
+  };
+
+  const abortDownloadTasks = () => {
+    const tasks = Array.from(activeDownloadsRef.current.values());
+    activeDownloadsRef.current.clear();
+    for (const task of tasks) {
+      task.cancelled = true;
+      try {
+        task.controller.abort();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const runDownloadTask = async (task: DownloadTask) => {
+    try {
+      while (true) {
+        if (
+          task.cancelled ||
+          activeDownloadsRef.current.get(task.ref.id) !== task
+        ) {
+          return;
+        }
+        const result = await downloadRoomFile(drawId, task.ref.id, {
+          signal: task.controller.signal,
+        });
+        if (
+          task.cancelled ||
+          activeDownloadsRef.current.get(task.ref.id) !== task
+        ) {
+          return;
+        }
+        if (result.ok) {
+          const api = apiRef.current;
+          if (!api) {
+            return;
+          }
+          const dataURL = bytesToDataUrl(result.bytes, task.ref.mimeType);
+          const file = {
+            id: task.ref.id,
+            mimeType: task.ref.mimeType,
+            dataURL,
+            created: task.ref.created,
+            ...(task.ref.version !== undefined
+              ? { version: task.ref.version }
+              : {}),
+            lastRetrieved: Date.now(),
+          } as unknown as BinaryFileData;
+          try {
+            api.addFiles([file]);
+            api.updateScene({
+              elements: api.getSceneElementsIncludingDeleted(),
+              captureUpdate: CaptureUpdateAction.NEVER,
+            });
+          } catch (error) {
+            console.error("Failed to add downloaded room file", error);
+          }
+          setNotices((current) =>
+            dismissNotice(current, `file-download:${task.ref.id}`)
+          );
+          return;
+        }
+        if (result.aborted) {
+          return;
+        }
+        const disposition = classifyDownloadFailure({
+          attempt: task.attempt,
+          status: result.status,
+          network: result.network,
+        });
+        if (disposition === "terminal") {
+          pushNotice(createDownloadFailedNotice(task.ref.id));
+          return;
+        }
+        const delay = nextFileTransferRetryDelayMs(
+          task.attempt,
+          result.retryAfterMs
+        );
+        task.attempt += 1;
+        await sleepWithAbort(delay, task.controller.signal);
+      }
+    } catch (error) {
+      if (task.cancelled) {
+        return;
+      }
+      console.error("Failed to download room image", error);
+      pushNotice(createDownloadFailedNotice(task.ref.id));
+    } finally {
+      if (activeDownloadsRef.current.get(task.ref.id) === task) {
+        activeDownloadsRef.current.delete(task.ref.id);
+      }
+    }
+  };
+
+  const enqueueMissingDownloads = (
+    api: ExcalidrawImperativeAPI,
+    refs: StoredFileRef[]
+  ) => {
+    if (refs.length === 0) {
+      return;
+    }
+    let presentFiles: Record<string, unknown> = {};
+    try {
+      presentFiles = api.getFiles() as unknown as Record<string, unknown>;
+    } catch {
+      presentFiles = {};
+    }
+    for (const ref of refs) {
+      if (presentFiles && presentFiles[ref.id]) {
+        continue;
+      }
+      if (activeDownloadsRef.current.has(ref.id)) {
+        continue;
+      }
+      const task: DownloadTask = {
+        ref,
+        controller: new AbortController(),
+        cancelled: false,
+        attempt: 0,
+      };
+      activeDownloadsRef.current.set(ref.id, task);
+      void runDownloadTask(task);
+    }
+  };
+
+  abortAllTransfersRef.current = () => {
+    abortUploadTasks();
+    abortDownloadTasks();
+  };
+
+  const handleExternalDowngrade = (requestFreshSnapshot: boolean) => {
+    clearAccessToken();
+    autoAuthPendingRef.current = false;
+    suppressNextAutoDowngradeRef.current = false;
+    abortUploadTasks();
+    uploadedFileRefsRef.current.clear();
+    sentFileRefsRef.current.clear();
+    sentElementsRef.current.clear();
+    sentFilesRef.current.clear();
+    pushNotice(createViewOnlyNotice());
+    if (requestFreshSnapshot) {
+      forceReplaceNextSnapshotRef.current = true;
+      requestSetupRef.current();
+    }
+  };
+
   const applyRemoteSnapshot = (event: ExcalidrawElementChange) => {
     const api = apiRef.current;
     if (!api) {
       pendingSnapshotRef.current = event;
       return;
+    }
+
+    let forceReplace = forceReplaceNextSnapshotRef.current;
+    forceReplaceNextSnapshotRef.current = false;
+    if (event.auth && !pendingMutationRef.current) {
+      const resolution = resolveServerAccess(accessRef.current, event.auth);
+      if (resolution.clearStoredToken) {
+        clearAccessToken();
+      }
+      updateAccessState(resolution.next);
+      autoAuthPendingRef.current = false;
+      if (resolution.transition === "downgrade") {
+        if (suppressNextAutoDowngradeRef.current) {
+          // A transient auto-auth failure (e.g. rate limit) keeps the saved
+          // passphrase for the next reconnect instead of wiping it.
+          suppressNextAutoDowngradeRef.current = false;
+        } else {
+          handleExternalDowngrade(false);
+          forceReplace = true;
+        }
+      } else {
+        suppressNextAutoDowngradeRef.current = false;
+      }
     }
 
     const localElements = api.getSceneElementsIncludingDeleted();
@@ -236,13 +837,17 @@ const ExcalidrawComponent = () => {
         event.data as unknown as Parameters<typeof restoreElements>[0],
         null
       );
-      reconciledElements = reconcileElements(
-        localElements,
-        restoredRemoteElements as unknown as Parameters<
-          typeof reconcileElements
-        >[1],
-        api.getAppState()
-      ) as unknown as typeof localElements;
+      if (forceReplace) {
+        reconciledElements = restoredRemoteElements as unknown as typeof localElements;
+      } else {
+        reconciledElements = reconcileElements(
+          localElements,
+          restoredRemoteElements as unknown as Parameters<
+            typeof reconcileElements
+          >[1],
+          api.getAppState()
+        ) as unknown as typeof localElements;
+      }
     } catch (error) {
       console.error("Failed to reconcile remote scene", error);
       return;
@@ -250,16 +855,44 @@ const ExcalidrawComponent = () => {
 
     const remoteElements = toSyncElements(event.data);
     const remoteFiles = (event.files ?? {}) as Record<string, SyncFile>;
+    const remoteFileRefs = (event.fileRefs ?? {}) as Record<
+      string,
+      StoredFileRef
+    >;
 
-    baseElementsRef.current = buildPostApplyBaseMap(
-      remoteElements,
-      toSyncElements(reconciledElements),
-      toSyncElements(localElements),
-      toSyncElements(restoredRemoteElements)
-    );
+    if (forceReplace) {
+      baseElementsRef.current = new Map(
+        toSyncElements(restoredRemoteElements).map((element) => [
+          element.id,
+          element,
+        ])
+      );
+      abortUploadTasks();
+      uploadedFileRefsRef.current.clear();
+      sentFileRefsRef.current.clear();
+      sentElementsRef.current.clear();
+      sentFilesRef.current.clear();
+    } else {
+      baseElementsRef.current = buildPostApplyBaseMap(
+        remoteElements,
+        toSyncElements(reconciledElements),
+        toSyncElements(localElements),
+        toSyncElements(restoredRemoteElements)
+      );
+    }
     baseFilesRef.current = new Map(
       Object.values(remoteFiles).map((file) => [file.id, file])
     );
+    baseFileRefsRef.current = new Map(
+      Object.values(remoteFileRefs).map((ref) => [ref.id, ref])
+    );
+    if (!forceReplace) {
+      pruneConfirmedFileRefs(
+        uploadedFileRefsRef.current,
+        sentFileRefsRef.current,
+        baseFileRefsRef.current
+      );
+    }
 
     for (const [id, signature] of sentElementsRef.current) {
       const base = baseElementsRef.current.get(id);
@@ -292,6 +925,11 @@ const ExcalidrawComponent = () => {
       captureUpdate: CaptureUpdateAction.NEVER,
     });
 
+    const remoteRefList = Object.values(remoteFileRefs);
+    if (remoteRefList.length > 0) {
+      enqueueMissingDownloads(api, remoteRefList);
+    }
+
     // Preserve/send any local edits (including edits made before hydration).
     scheduleSync();
   };
@@ -322,9 +960,11 @@ const ExcalidrawComponent = () => {
   };
 
   const handleSocketOpen = () => {
+    autoAuthPendingRef.current = Boolean(accessTokenRef.current);
     // Re-send any local changes that were not acknowledged before reconnect.
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
+    sentFileRefsRef.current.clear();
     clearPersistenceRetry();
     persistenceRetryAttemptRef.current = 0;
     clearRecoveredServerNotices();
@@ -338,9 +978,68 @@ const ExcalidrawComponent = () => {
       handlePointerEvent(event);
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
-    } else {
+    } else if (event.type === "auth") {
+      if (pendingMutationRef.current) {
+        // Transient role broadcast during our own set/remove passphrase flow;
+        // the mutation handler settles the final access state.
+        return;
+      }
+      const resolution = resolveServerAccess(accessRef.current, event);
+      if (resolution.clearStoredToken) {
+        clearAccessToken();
+      }
+      updateAccessState(resolution.next);
+      autoAuthPendingRef.current = false;
+      if (resolution.transition === "downgrade") {
+        suppressNextAutoDowngradeRef.current = false;
+        handleExternalDowngrade(true);
+      } else {
+        suppressNextAutoDowngradeRef.current = false;
+      }
+    } else if (event.type === "error") {
+      if (
+        (event.code === "INVALID_TOKEN" ||
+          event.code === "INVALID_PASSPHRASE") &&
+        autoAuthPendingRef.current &&
+        !pendingMutationRef.current
+      ) {
+        autoAuthPendingRef.current = false;
+        const wasEditor =
+          accessRef.current.ready && accessRef.current.role === "editor";
+        clearAccessToken();
+        updateAccessState({ ready: true, protected: true, role: "viewer" });
+        pushNotice(createSavedPassphraseInvalidNotice());
+        if (wasEditor) {
+          suppressNextAutoDowngradeRef.current = true;
+          forceReplaceNextSnapshotRef.current = true;
+          abortUploadTasks();
+          uploadedFileRefsRef.current.clear();
+          sentFileRefsRef.current.clear();
+          sentElementsRef.current.clear();
+          sentFilesRef.current.clear();
+        }
+        return;
+      }
+      if (
+        event.code === "RATE_LIMITED" &&
+        autoAuthPendingRef.current &&
+        !pendingMutationRef.current
+      ) {
+        autoAuthPendingRef.current = false;
+        suppressNextAutoDowngradeRef.current = true;
+        pushNotice(
+          createServerErrorNotice("RATE_LIMITED", {
+            retryAfterMs: event.retryAfterMs,
+          })
+        );
+        return;
+      }
       console.warn("Server rejected message", event.code, event.message);
-      pushNotice(createServerErrorNotice(event.code));
+      pushNotice(
+        createServerErrorNotice(event.code, {
+          retryAfterMs: event.retryAfterMs,
+        })
+      );
       // The server rejected the last elementChange without applying it. Clear
       // optimistic sent markers so changes can be retried instead of staying
       // silently marked as sent forever. Transient persistence failures get
@@ -348,19 +1047,192 @@ const ExcalidrawComponent = () => {
       // local change/reconnect.
       sentElementsRef.current.clear();
       sentFilesRef.current.clear();
+      sentFileRefsRef.current.clear();
       if (isRetryableServerError(event.code)) {
         schedulePersistenceRetry();
       }
     }
   };
 
-  const { sendEvent, connectionStatus } = useBufferedWebSocket(
-    drawId,
-    handleMessage,
-    {
-      onOpen: handleSocketOpen,
+  const {
+    sendEvent,
+    connectionStatus,
+    authenticate,
+    requestSetup,
+  } = useBufferedWebSocket(drawId, handleMessage, {
+    onOpen: handleSocketOpen,
+    getAuthToken: () => accessTokenRef.current,
+  });
+
+  useEffect(() => {
+    requestSetupRef.current = requestSetup;
+  }, [requestSetup]);
+
+  const handleUnlockAccess = async (
+    passphrase: string
+  ): Promise<AccessDialogResult> => {
+    const result = await authenticate(passphrase);
+    if (result.ok) {
+      autoAuthPendingRef.current = false;
+      if (result.protected) {
+        storeAccessToken(passphrase);
+        updateAccessState({ ready: true, protected: true, role: "editor" });
+      } else {
+        clearAccessToken();
+        updateAccessState({ ready: true, protected: false, role: "editor" });
+      }
+      scheduleSync();
+      return { ok: true };
     }
-  );
+    return {
+      ok: false,
+      message: mapAccessErrorMessage(
+        {
+          code: result.code,
+          retryAfterMs: result.retryAfterMs,
+          network: result.network,
+          ...(result.code === "RATE_LIMITED" ? { status: 429 } : {}),
+        },
+        "unlock"
+      ),
+    };
+  };
+
+  const handleSetPassphrase = async (
+    passphrase: string
+  ): Promise<AccessDialogResult> => {
+    const validation = validateNewPassphraseInput(passphrase);
+    if (!validation.ok) {
+      return { ok: false, message: validation.message };
+    }
+    const wasProtected = accessRef.current.protected;
+    const currentToken = wasProtected ? accessTokenRef.current : null;
+    if (wasProtected && !currentToken) {
+      return {
+        ok: false,
+        message: "Unlock editing again before changing the passphrase.",
+      };
+    }
+    const mutation = { type: "set" as const };
+    pendingMutationRef.current = mutation;
+    abortUploadTasks();
+    try {
+      const response = await putRoomAuth(
+        drawId,
+        validation.value,
+        currentToken
+      );
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearAccessToken();
+          updateAccessState({ ready: true, protected: true, role: "viewer" });
+          autoAuthPendingRef.current = false;
+        }
+        return {
+          ok: false,
+          message: mapAccessErrorMessage(
+            {
+              code: response.code,
+              status: response.status,
+              retryAfterMs: response.retryAfterMs,
+              network: response.network,
+            },
+            "set"
+          ),
+        };
+      }
+      const authResult = await authenticate(validation.value);
+      if (!authResult.ok) {
+        clearAccessToken();
+        updateAccessState({ ready: true, protected: true, role: "viewer" });
+        autoAuthPendingRef.current = false;
+        return {
+          ok: false,
+          message: mapAccessErrorMessage(
+            {
+              code: authResult.code,
+              retryAfterMs: authResult.retryAfterMs,
+              network: authResult.network,
+              ...(authResult.code === "RATE_LIMITED" ? { status: 429 } : {}),
+            },
+            "set"
+          ),
+        };
+      }
+      if (authResult.protected) {
+        storeAccessToken(validation.value);
+        updateAccessState({ ready: true, protected: true, role: "editor" });
+        pushNotice(
+          createAccessSuccessNotice(
+            wasProtected
+              ? "Passphrase changed. Editing unlocked."
+              : "Passphrase set. Share it separately to let others edit."
+          )
+        );
+      } else {
+        clearAccessToken();
+        updateAccessState({ ready: true, protected: false, role: "editor" });
+        pushNotice(createAccessSuccessNotice("Room is open to edit."));
+      }
+      return { ok: true };
+    } finally {
+      if (pendingMutationRef.current === mutation) {
+        pendingMutationRef.current = null;
+      }
+      scheduleSync();
+    }
+  };
+
+  const handleRemovePassphrase = async (): Promise<AccessDialogResult> => {
+    const currentToken = accessRef.current.protected
+      ? accessTokenRef.current
+      : null;
+    if (accessRef.current.protected && !currentToken) {
+      return {
+        ok: false,
+        message: "Unlock editing again before removing the passphrase.",
+      };
+    }
+    const mutation = { type: "remove" as const };
+    pendingMutationRef.current = mutation;
+    abortUploadTasks();
+    try {
+      const response = await deleteRoomAuth(drawId, currentToken);
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearAccessToken();
+          updateAccessState({ ready: true, protected: true, role: "viewer" });
+          autoAuthPendingRef.current = false;
+        }
+        return {
+          ok: false,
+          message: mapAccessErrorMessage(
+            {
+              code: response.code,
+              status: response.status,
+              retryAfterMs: response.retryAfterMs,
+              network: response.network,
+            },
+            "remove"
+          ),
+        };
+      }
+      clearAccessToken();
+      autoAuthPendingRef.current = false;
+      updateAccessState({ ready: true, protected: false, role: "editor" });
+      pushNotice(
+        createAccessSuccessNotice(
+          "Passphrase removed. Anyone with the link can edit."
+        )
+      );
+      return { ok: true };
+    } finally {
+      if (pendingMutationRef.current === mutation) {
+        pendingMutationRef.current = null;
+      }
+      scheduleSync();
+    }
+  };
 
   useEffect(() => {
     sendEventRef.current = sendEvent;
@@ -404,6 +1276,7 @@ const ExcalidrawComponent = () => {
         clearTimeout(persistenceRetryTimerRef.current);
         persistenceRetryTimerRef.current = null;
       }
+      abortAllTransfersRef.current();
     },
     []
   );
@@ -417,12 +1290,23 @@ const ExcalidrawComponent = () => {
     }
   };
 
+  const canEdit = canEditRoom(access);
+
   return (
     <div style={{ height: "100vh", width: "100%" }}>
-      <ConnectionBadge status={connectionStatus} />
+      <div className="excal-client-hud">
+        <ConnectionBadge status={connectionStatus} />
+        <AccessControl
+          access={access}
+          onUnlock={handleUnlockAccess}
+          onSetPassphrase={handleSetPassphrase}
+          onRemovePassphrase={handleRemovePassphrase}
+        />
+      </div>
       <NoticeToasts notices={notices} onDismiss={handleDismissNotice} />
       <Excalidraw
         excalidrawAPI={handleApiReady}
+        viewModeEnabled={!canEdit}
         onChange={() => {
           if (hydratedRef.current) {
             scheduleSync();

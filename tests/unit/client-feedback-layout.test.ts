@@ -35,22 +35,101 @@ const narrowBlock = (() => {
   return "";
 })();
 
+const reducedMotionBlock = (() => {
+  const start = css.lastIndexOf("@media (prefers-reduced-motion: reduce)");
+  if (start === -1) {
+    return "";
+  }
+  const open = css.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === "{") {
+      depth += 1;
+    } else if (css[index] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return css.slice(open + 1, index);
+      }
+    }
+  }
+  return "";
+})();
+
 describe("client feedback overlay layout", () => {
-  test("desktop badge is passive and pinned to the top-left gap", () => {
+  test("desktop HUD positions the passive badge beside the access chip", () => {
+    const hud = ruleBody(".excal-client-hud");
+    expect(hud).toContain("position: fixed");
+    expect(hud).toContain("top: 12px");
+    expect(hud).toContain("left: 62px");
+    expect(hud).toContain("display: flex");
+    expect(hud).toContain("pointer-events: none");
+
     const badge = ruleBody(".excal-client-status");
-    expect(badge).toContain("position: fixed");
-    expect(badge).toContain("top: 12px");
-    expect(badge).toContain("left: 62px");
+    expect(badge).not.toContain("position: fixed");
     expect(badge).toContain("pointer-events: none");
   });
 
-  test("narrow viewports move the badge above the toolbar and lift toasts", () => {
+  test("narrow viewports keep the HUD in the top strip and lift toasts", () => {
     expect(narrowBlock.length).toBeGreaterThan(0);
+    const hud = ruleBody(".excal-client-hud", narrowBlock);
+    expect(hud).toContain("top: 2px");
+    expect(hud).toContain("left: 8px");
+    expect(hud).toContain("gap: 5px");
+
     const badge = ruleBody(".excal-client-status", narrowBlock);
-    expect(badge).toContain("top: 2px");
-    expect(badge).toContain("left: 8px");
+    expect(badge).toContain("padding: 2px 8px");
+    expect(badge).toContain("font-size: 11px");
+
+    const chip = ruleBody(".excal-client-access__chip", narrowBlock);
+    expect(chip).toContain("min-height: 20px");
+    expect(chip).toContain("padding: 2px 8px");
+
+    const popover = ruleBody(".excal-client-access__popover", narrowBlock);
+    expect(popover).toContain("position: fixed");
+    expect(popover).toContain("top: 30px");
+    expect(popover).toContain("right: 8px");
+    expect(popover).toContain("left: 8px");
+    expect(popover).toContain("width: auto");
+
     const notices = ruleBody(".excal-client-notices", narrowBlock);
     expect(notices).toContain("bottom: 64px");
+  });
+
+  test("access chip is interactive and viewer uses an amber lock", () => {
+    const wrapper = ruleBody(".excal-client-access");
+    expect(wrapper).toContain("position: relative");
+    expect(wrapper).toContain("pointer-events: auto");
+    const chip = ruleBody(".excal-client-access__chip");
+    expect(chip).toContain("pointer-events: auto");
+    expect(chip).toContain("cursor: pointer");
+    expect(chip).toContain("min-height: 24px");
+    expect(chip).toContain("touch-action: manipulation");
+    const viewer = ruleBody(
+      ".excal-client-access--viewer .excal-client-access__icon"
+    );
+    expect(viewer).toContain("#fbbf24");
+    expect(ruleBody(".excal-client-access__chip:focus-visible")).toContain(
+      "outline"
+    );
+  });
+
+  test("access popover and form controls are touch-friendly and scroll-safe", () => {
+    const popover = ruleBody(".excal-client-access__popover");
+    expect(popover).toContain("width: 330px");
+    expect(popover).toContain("max-width: calc(100vw - 16px)");
+    expect(popover).toContain("pointer-events: auto");
+    expect(popover).toContain("z-index: 30");
+    const input = ruleBody(".excal-client-access__input");
+    expect(input).toContain("font: 400 16px");
+    expect(input).toContain("min-height: 40px");
+    expect(input).toContain("width: 100%");
+    const button = ruleBody(".excal-client-access__button");
+    expect(button).toContain("min-height: 36px");
+    expect(ruleBody(".excal-client-access__error")).toContain("border-radius");
+    expect(reducedMotionBlock).toContain(".excal-client-access__chip");
+    expect(reducedMotionBlock).toContain("transition: none");
+    expect(reducedMotionBlock).toContain(".excal-client-access__popover");
+    expect(reducedMotionBlock).toContain("animation: none");
   });
 
   test("notice cards stay interactive while the container ignores pointer events", () => {
