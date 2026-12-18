@@ -338,7 +338,7 @@ const ExcalidrawComponent = () => {
       handlePointerEvent(event);
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
-    } else {
+    } else if (event.type === "error") {
       console.warn("Server rejected message", event.code, event.message);
       pushNotice(createServerErrorNotice(event.code));
       // The server rejected the last elementChange without applying it. Clear
