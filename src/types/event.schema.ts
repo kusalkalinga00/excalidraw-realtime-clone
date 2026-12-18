@@ -12,6 +12,8 @@ export const PROTOCOL_LIMITS = {
 } as const;
 
 export const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024;
+/** Maximum UTF-8 byte length of the persisted scene JSON (headroom under the 8 MB DO entry limit). */
+export const MAX_SCENE_BYTES = 6 * 1024 * 1024;
 export const MAX_FILE_REFS_PER_MESSAGE = 100;
 export const PASSPHRASE_MIN_LENGTH = 8;
 export const PASSPHRASE_MAX_LENGTH = 128;
