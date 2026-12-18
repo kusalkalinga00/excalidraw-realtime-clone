@@ -195,6 +195,24 @@ describe("client feedback overlay layout", () => {
     expect(reducedMotionBlock).toContain(".excal-client-loading__spinner {");
   });
 
+  test("route message pages center a readable card with touch-friendly actions", () => {
+    const page = ruleBody(".excal-route-page");
+    expect(page).toContain("display: flex");
+    expect(page).toContain("align-items: center");
+    expect(page).toContain("justify-content: center");
+    expect(page).toContain("min-height: 100dvh");
+
+    const card = ruleBody(".excal-route-card");
+    expect(card).toContain("width: min(440px, 100%)");
+
+    const action = ruleBody(".excal-route-card__action");
+    expect(action).toContain("min-height: 40px");
+    expect(action).toContain("touch-action: manipulation");
+    expect(ruleBody(".excal-route-card__action:focus-visible")).toContain(
+      "outline"
+    );
+  });
+
   test("notice cards stay interactive while the container ignores pointer events", () => {
     expect(ruleBody(".excal-client-notices")).toContain("pointer-events: none");
     expect(ruleBody(".excal-client-notice")).toContain("pointer-events: auto");
