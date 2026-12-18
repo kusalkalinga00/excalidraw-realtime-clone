@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { validateRoomId } from "./room-id";
 export { ExcalidrawWebSocketServer } from "./durable-object";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -12,13 +13,17 @@ const app = new Hono<{ Bindings: Env }>();
 // });
 
 app.get("/api/ws/:drawingId", async (c) => {
-  const drawingId = c.req.param("drawingId");
+  const roomId = validateRoomId(c.req.param("drawingId"));
+  if (!roomId.ok) {
+    return c.text(roomId.error, 400);
+  }
+
   const upgradeHeader = c.req.header("Upgrade");
   if (!upgradeHeader || upgradeHeader.trim().toLowerCase() !== "websocket") {
     return c.text("Expected Upgrade: websocket", 400);
   }
 
-  const id = c.env.DURABLE_OBJECT.idFromName(drawingId);
+  const id = c.env.DURABLE_OBJECT.idFromName(roomId.roomId);
   const stub = c.env.DURABLE_OBJECT.get(id);
 
   return stub.fetch(c.req.raw);

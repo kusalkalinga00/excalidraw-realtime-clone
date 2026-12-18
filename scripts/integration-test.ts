@@ -812,6 +812,102 @@ const tests: TestDefinition[] = [
       assert.equal(snapshot.revision, 1);
     },
   },
+  {
+    name: "API routing, SPA navigation, room id validation, and encoded special room ids",
+    run: async () => {
+      const room = uniqueRoom("http");
+      const base = `http://127.0.0.1:${port}`;
+
+      // API routes reach the Worker (not SPA fallback) and require Upgrade.
+      const apiResponse = await fetch(
+        `${base}/api/ws/${encodeURIComponent(room)}`
+      );
+      assert.equal(apiResponse.status, 400);
+      assert.match(
+        apiResponse.headers.get("content-type") ?? "",
+        /^text\/plain/
+      );
+      assert.equal(await apiResponse.text(), "Expected Upgrade: websocket");
+
+      // Normal page navigation still serves the SPA HTML.
+      const pageResponse = await fetch(
+        `${base}/excalidraw/${encodeURIComponent(room)}`,
+        {
+          headers: {
+            Accept: "text/html",
+            "Sec-Fetch-Mode": "navigate",
+          },
+        }
+      );
+      assert.equal(pageResponse.status, 200);
+      assert.match(pageResponse.headers.get("content-type") ?? "", /text\/html/);
+      const html = await pageResponse.text();
+      assert.match(html, /<!doctype html>/i);
+
+      // Room ids longer than the protocol limit are rejected with 400 text,
+      // both for plain HTTP and for WebSocket upgrade attempts.
+      const longRoom = "a".repeat(PROTOCOL_LIMITS.maxIdLength + 1);
+      const invalidResponse = await fetch(
+        `${base}/api/ws/${encodeURIComponent(longRoom)}`
+      );
+      assert.equal(invalidResponse.status, 400);
+      assert.match(
+        invalidResponse.headers.get("content-type") ?? "",
+        /^text\/plain/
+      );
+      assert.equal(
+        await invalidResponse.text(),
+        `Room id must be at most ${PROTOCOL_LIMITS.maxIdLength} characters`
+      );
+
+      const upgradeRejected = await new Promise<boolean>((resolve, reject) => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${port}/api/ws/${encodeURIComponent(longRoom)}`
+        );
+        const timer = setTimeout(() => {
+          ws.close();
+          reject(new Error("Timed out waiting for rejected WebSocket"));
+        }, 3000);
+        ws.addEventListener(
+          "open",
+          () => {
+            clearTimeout(timer);
+            ws.close();
+            reject(new Error("Invalid room id WebSocket unexpectedly opened"));
+          },
+          { once: true }
+        );
+        ws.addEventListener(
+          "error",
+          () => {
+            clearTimeout(timer);
+            resolve(true);
+          },
+          { once: true }
+        );
+      });
+      assert.equal(upgradeRejected, true);
+
+      // Encoded special characters round-trip through the URL and reach one
+      // shared room on the WebSocket endpoint.
+      const specialRoom = `special room/${room}?x=1&y=2#café`;
+      const special = track(await connect(port, specialRoom));
+      const snapshot = await requestSetup(special);
+      assert.deepEqual(snapshot.data, []);
+      assert.deepEqual(snapshot.files, {});
+      special.sendJson({
+        type: "elementChange",
+        data: [makeElement("special-room-element")],
+      });
+      const broadcast = await special.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          elementIds(message).join(",") === "special-room-element"
+      );
+      assert.equal(broadcast.type, "elementChange");
+      special.close();
+    },
+  },
 ];
 
 let failed = 0;
