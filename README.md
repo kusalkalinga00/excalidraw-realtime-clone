@@ -21,7 +21,8 @@ Use this as a reference for building low‑latency, globally available realtime 
 ## Architecture
 
 - Client: React app (Vite + TanStack Router) renders Excalidraw and opens a WebSocket to `/api/ws/:drawingId` (same-origin `ws:`/`wss:` by default; optional `VITE_API` override).
-- Edge runtime: Cloudflare Worker (Hono) upgrades the request and forwards it to a Durable Object instance identified by `drawingId`.
+- Edge runtime: Cloudflare Worker (Hono) serves `/api/ws/:drawingId`. `assets.run_worker_first` routes `/api/*` to the Worker before static assets, so API requests never fall through to the SPA fallback; non-upgrade requests get `400` text (`Expected Upgrade: websocket`) instead of `index.html`.
+- Room id validation: the decoded `:drawingId` must be 1–256 characters (same limit as protocol ids) and may contain URL-encoded special characters; invalid ids get `400` text. The Worker requires a case-insensitive `Upgrade: websocket` header and forwards the upgrade to the Durable Object identified by `idFromName(drawingId)`.
 - Durable Object: Holds the authoritative scene (elements including tombstones + image files), validates and merges incoming changes per element id, persists before broadcasting the canonical snapshot to every socket (including the sender).
 
 Request/flow
@@ -50,10 +51,13 @@ Request/flow
 - `src/types/event.schema.ts` – Zod schemas, protocol limits, and `parseClientMessage` validation
 - `src/types/scene.ts` – Per-element/file merge rules, storage load/migration, client diff helpers
 - `src/worker/index.ts` – Hono app and `/api/ws/:drawingId` upgrade endpoint (case-insensitive `Upgrade` check)
+- `src/worker/room-id.ts` – Room id validation helper (1–256 decoded characters)
 - `src/worker/durable-object.ts` – `ExcalidrawWebSocketServer` DO: validate → merge → persist → broadcast
-- `tests/unit/` – `bun test` unit tests; `scripts/integration-test.ts` – end-to-end raw WebSocket test against the dev server
-- `wrangler.json` – Worker, Durable Object binding and assets config
+- `tests/unit/` – `bun test` unit tests; `scripts/integration-test.ts` – end-to-end WebSocket, API routing, and persistence suite against the dev server
+- `wrangler.json` – Worker, Durable Object binding, and assets config (`run_worker_first` for `/api/*`)
 - `vite.config.ts` – Vite + Cloudflare + TanStack Router plugins
+- `.env.example` – Documents the optional `VITE_API` override (no `.env` required)
+- `.github/workflows/ci.yml` – CI: lint, unit tests, integration tests, and `bun run check`
 
 ## How it works (contract)
 
@@ -70,7 +74,7 @@ Client → server
   - Legacy shape `{ "type": "elementChange", "data": Element[] }` (no `files`) is still accepted.
   - `Element` requires `id`, `type`, `version`, `versionNonce`, `isDeleted` (extra Excalidraw fields are preserved). Deleted elements are tombstones and are sent/persisted like any other element.
   - Behavior: merged into canonical room state per element `id`; files merged by file `id`; persisted with `await storage.put`; then broadcast as the canonical snapshot to ALL sockets including the sender.
-- Practical limits: 512 KiB max UTF-8 message, 5000 elements per message, 100 files per message, 380 KiB max dataURL chars per file.
+- Practical limits: 512 KiB max UTF-8 message (oversized frames are rejected with `MESSAGE_TOO_LARGE`), 5000 elements per message, 100 files per message, 380 KiB max dataURL chars per file. The client skips image files over the dataURL limit locally (and omits elements referencing them from sync), so oversized images stay local and are never sent.
 
 Server → client
 
@@ -101,7 +105,8 @@ Buffering, reconnect, and presence
 
 Prerequisites
 
-- Bun 1.0+ installed
+- Bun 1.4+ installed (CI pins Bun 1.4.0)
+- Node.js 20+ (used by the integration test to serialize the legacy storage fixture; CI pins Node 22)
 - A Cloudflare account for deployment
 
 Install
@@ -137,7 +142,9 @@ bun run build            # typecheck + production bundle
 bun run check            # typecheck + build + wrangler deploy dry-run
 ```
 
-The integration test uses persisted DO state under `.wrangler/` (removed afterwards if it did not exist before the run) and exercises concurrent edits, conflicts, tombstones, malformed/binary/oversized frames, pointer relay, no-op updates, legacy `"elements"` migration, and restart persistence.
+The integration test uses persisted DO state under `.wrangler/` (removed afterwards if it did not exist before the run) and exercises concurrent edits, conflicts, tombstones, malformed/binary/oversized frames, pointer relay, no-op updates, legacy `"elements"` migration, restart persistence, API/SPA routing, room id validation, and encoded special-character room ids.
+
+CI runs the same checks in `.github/workflows/ci.yml` on pull requests to `main` and pushes to `main`: `bun install --frozen-lockfile`, then `bun run lint`, `bun run test`, `bun run test:integration`, and `bun run check` (typecheck + production build + `wrangler deploy --dry-run`). No secrets or deploy steps are involved.
 
 ## Deploy to Cloudflare
 
@@ -151,8 +158,8 @@ Notes
 
 - The Durable Object is bound as `DURABLE_OBJECT` and class `ExcalidrawWebSocketServer`.
 - The current migration in `wrangler.json` uses tag `v2` with `new_sqlite_classes` for the Durable Object class (do not change the existing migration tag; it is already applied on deployments).
-- Static assets are served from `./dist/client` with SPA fallback.
-- No `.env` is needed for local dev or production: the client derives its WebSocket URL from the current origin; set `VITE_API` only when the API lives on another host (bare host or full http/https/ws/wss URL).
+- Static assets are served from `./dist/client` with SPA fallback. `"run_worker_first": ["/api/*"]` ensures `/api/*` (including WebSocket upgrades and non-upgrade API requests) always reaches the Worker instead of returning the SPA `index.html`.
+- No `.env` is needed for local dev or production: the client derives its WebSocket URL from the current origin. Set `VITE_API` only when the API lives on another host; copy `.env.example` to `.env.local` and use a bare host, protocol-relative, or full http/https/ws/wss URL (only the host is used; the path is always `/api/ws/:drawingId`). Invalid values fall back to same-origin. `.env*` files are ignored except `.env.example`.
 
 Key `wrangler.json` entries
 
@@ -168,6 +175,7 @@ Key `wrangler.json` entries
   "assets": {
     "directory": "./dist/client",
     "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"],
   },
 }
 ```
@@ -176,8 +184,9 @@ Key `wrangler.json` entries
 
 - No authentication or access control (all users can join with a URL)
 - Per-element merge uses Excalidraw `version`/`versionNonce` rather than a server-side operation log/CRDT; tombstones are retained forever and the canonical payload is bounded by the message size limits
+- Practical bounds: 512 KiB max WebSocket message, 380 KiB max dataURL chars per image; oversized images stay local to the importing client and are not synced
 - No persistence history or snapshots beyond the latest canonical room state
-- Basic error logging on sockets; add analytics/observability
+- Cloudflare observability is enabled in `wrangler.json`, but there is no app-level analytics or structured error reporting; socket and storage errors are logged with `console` only
 - Production hardening: rate limiting, room limits, and per-user quotas
 
 Potential enhancements
