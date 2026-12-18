@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import type { SyncElement, SyncFile } from "../../src/types/event.schema";
+import { PROTOCOL_LIMITS } from "../../src/types/event.schema";
 import {
   buildPostApplyBaseMap,
   elementSignature,
   elementWins,
+  isRetryableServerError,
   LEGACY_ELEMENTS_STORAGE_KEY,
   loadSceneFromStorage,
   mergeScene,
+  nextPersistenceRetryDelayMs,
+  omitElementsReferencingFiles,
+  partitionUnsupportedFiles,
+  PERSISTENCE_RETRY_BASE_DELAY_MS,
+  PERSISTENCE_RETRY_MAX_DELAY_MS,
   SCENE_STORAGE_KEY,
   selectElementsToSend,
   selectFilesToSend,
@@ -326,5 +333,80 @@ describe("selectFilesToSend", () => {
     const files = [makeFile("a"), makeFile("b")];
     const toSend = selectFilesToSend(files, new Map(), new Map());
     expect(Object.keys(toSend).sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("oversized file filtering", () => {
+  const oversized = makeFile("oversized", {
+    dataURL: `data:image/png;base64,${"x".repeat(
+      PROTOCOL_LIMITS.maxFileDataUrlChars
+    )}`,
+  });
+  const atLimit = makeFile("limit", {
+    dataURL: `x`.repeat(PROTOCOL_LIMITS.maxFileDataUrlChars),
+  });
+
+  test("partitions files that exceed the protocol dataURL limit", () => {
+    const result = partitionUnsupportedFiles({
+      [oversized.id]: oversized,
+      [atLimit.id]: atLimit,
+    });
+    expect([...result.unsupportedIds]).toEqual(["oversized"]);
+    expect(Object.keys(result.supported)).toEqual(["limit"]);
+  });
+
+  test("omits image elements that reference unsupported files", () => {
+    const image = {
+      ...makeElement("image-el"),
+      type: "image",
+      fileId: "oversized",
+    };
+    const otherImage = {
+      ...makeElement("ok-image"),
+      type: "image",
+      fileId: "limit",
+    };
+    const rect = makeElement("rect");
+    const result = omitElementsReferencingFiles(
+      [image, otherImage, rect],
+      new Set(["oversized"])
+    );
+    expect(result.map((el) => el.id)).toEqual(["ok-image", "rect"]);
+    // Returns all elements unchanged as a copy when nothing is unsupported.
+    const untouched = omitElementsReferencingFiles([rect], new Set());
+    expect(untouched).toEqual([rect]);
+    expect(untouched).not.toBe([rect]);
+  });
+});
+
+describe("server error retry policy", () => {
+  test("only persistence failures are retryable", () => {
+    expect(isRetryableServerError("PERSISTENCE_FAILED")).toBe(true);
+    for (const code of [
+      "INVALID_PAYLOAD",
+      "MESSAGE_TOO_LARGE",
+      "INVALID_JSON",
+      "UNKNOWN_MESSAGE_TYPE",
+    ]) {
+      expect(isRetryableServerError(code)).toBe(false);
+    }
+  });
+
+  test("persistence retry delay backs off exponentially and caps", () => {
+    expect(nextPersistenceRetryDelayMs(0)).toBe(
+      PERSISTENCE_RETRY_BASE_DELAY_MS
+    );
+    expect(nextPersistenceRetryDelayMs(1)).toBe(
+      PERSISTENCE_RETRY_BASE_DELAY_MS * 2
+    );
+    expect(nextPersistenceRetryDelayMs(4)).toBe(
+      PERSISTENCE_RETRY_BASE_DELAY_MS * 16
+    );
+    expect(nextPersistenceRetryDelayMs(20)).toBe(
+      PERSISTENCE_RETRY_MAX_DELAY_MS
+    );
+    expect(nextPersistenceRetryDelayMs(-1)).toBe(
+      PERSISTENCE_RETRY_BASE_DELAY_MS
+    );
   });
 });

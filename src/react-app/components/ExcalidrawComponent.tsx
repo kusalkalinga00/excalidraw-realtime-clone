@@ -16,6 +16,7 @@ import useBufferedWebSocket from "../hooks/socket";
 import { decodeRoomIdParam } from "../room-router";
 import {
   PointerEventSchema,
+  PROTOCOL_LIMITS,
   type BufferEventType,
   type ExcalidrawElementChange,
   type PointerEvent,
@@ -26,7 +27,11 @@ import {
 import {
   buildPostApplyBaseMap,
   elementSignature,
+  isRetryableServerError,
   isSameFile,
+  nextPersistenceRetryDelayMs,
+  omitElementsReferencingFiles,
+  partitionUnsupportedFiles,
   selectElementsToSend,
   selectFilesToSend,
 } from "../../types/scene";
@@ -87,6 +92,11 @@ const ExcalidrawComponent = () => {
   const sentElementsRef = useRef<Map<string, string>>(new Map());
   const sentFilesRef = useRef<Map<string, SyncFile>>(new Map());
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const persistenceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const persistenceRetryAttemptRef = useRef(0);
+  const warnedUnsupportedFilesRef = useRef<Set<string>>(new Set());
   const cursorTimestampsRef = useRef<Map<string, number>>(new Map());
 
   const flushLocalChanges = () => {
@@ -96,10 +106,26 @@ const ExcalidrawComponent = () => {
       return;
     }
 
-    const currentElements = toSyncElements(
-      api.getSceneElementsIncludingDeleted()
+    const rawCurrentFiles = api.getFiles() as unknown as Record<
+      string,
+      SyncFile
+    >;
+    const { supported: currentFiles, unsupportedIds } =
+      partitionUnsupportedFiles(rawCurrentFiles);
+    for (const fileId of unsupportedIds) {
+      if (warnedUnsupportedFilesRef.current.has(fileId)) {
+        continue;
+      }
+      warnedUnsupportedFilesRef.current.add(fileId);
+      console.warn(
+        `Skipping file ${fileId}: dataURL exceeds ${PROTOCOL_LIMITS.maxFileDataUrlChars} characters`
+      );
+    }
+
+    const currentElements = omitElementsReferencingFiles(
+      toSyncElements(api.getSceneElementsIncludingDeleted()),
+      unsupportedIds
     );
-    const currentFiles = api.getFiles() as unknown as Record<string, SyncFile>;
 
     const elements = selectElementsToSend(
       currentElements,
@@ -139,6 +165,27 @@ const ExcalidrawComponent = () => {
       syncTimerRef.current = null;
       flushLocalChanges();
     }, SYNC_THROTTLE_MS);
+  };
+
+  const clearPersistenceRetry = () => {
+    if (persistenceRetryTimerRef.current !== null) {
+      clearTimeout(persistenceRetryTimerRef.current);
+      persistenceRetryTimerRef.current = null;
+    }
+  };
+
+  const schedulePersistenceRetry = () => {
+    if (!hydratedRef.current || persistenceRetryTimerRef.current !== null) {
+      return;
+    }
+    const delay = nextPersistenceRetryDelayMs(
+      persistenceRetryAttemptRef.current
+    );
+    persistenceRetryAttemptRef.current += 1;
+    persistenceRetryTimerRef.current = setTimeout(() => {
+      persistenceRetryTimerRef.current = null;
+      scheduleSync();
+    }, delay);
   };
 
   const applyRemoteSnapshot = (event: ExcalidrawElementChange) => {
@@ -204,6 +251,8 @@ const ExcalidrawComponent = () => {
     }
 
     hydratedRef.current = true;
+    clearPersistenceRetry();
+    persistenceRetryAttemptRef.current = 0;
     api.updateScene({
       elements: reconciledElements,
       captureUpdate: CaptureUpdateAction.NEVER,
@@ -242,6 +291,8 @@ const ExcalidrawComponent = () => {
     // Re-send any local changes that were not acknowledged before reconnect.
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
+    clearPersistenceRetry();
+    persistenceRetryAttemptRef.current = 0;
     if (hydratedRef.current) {
       scheduleSync();
     }
@@ -254,6 +305,16 @@ const ExcalidrawComponent = () => {
       applyRemoteSnapshot(event);
     } else {
       console.warn("Server rejected message", event.code, event.message);
+      // The server rejected the last elementChange without applying it. Clear
+      // optimistic sent markers so changes can be retried instead of staying
+      // silently marked as sent forever. Transient persistence failures get
+      // an automatic backoff retry; validation failures wait for the next
+      // local change/reconnect.
+      sentElementsRef.current.clear();
+      sentFilesRef.current.clear();
+      if (isRetryableServerError(event.code)) {
+        schedulePersistenceRetry();
+      }
     }
   };
 
@@ -298,6 +359,10 @@ const ExcalidrawComponent = () => {
       if (syncTimerRef.current !== null) {
         clearTimeout(syncTimerRef.current);
         syncTimerRef.current = null;
+      }
+      if (persistenceRetryTimerRef.current !== null) {
+        clearTimeout(persistenceRetryTimerRef.current);
+        persistenceRetryTimerRef.current = null;
       }
     },
     []
