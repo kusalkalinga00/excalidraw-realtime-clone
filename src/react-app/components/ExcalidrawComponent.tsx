@@ -6,15 +6,24 @@ import {
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { useParams } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   BinaryFileData,
   ExcalidrawImperativeAPI,
   SocketId,
 } from "@excalidraw/excalidraw/types";
 import useBufferedWebSocket from "../hooks/socket";
+import {
+  clearServerNotices,
+  createOversizedFileNotice,
+  createServerErrorNotice,
+  dismissNotice,
+  upsertNotice,
+  type ClientNotice,
+} from "../client-feedback";
 import { decodeRoomIdParam } from "../room-router";
 import ConnectionBadge from "./ConnectionBadge";
+import NoticeToasts from "./NoticeToasts";
 import {
   PointerEventSchema,
   PROTOCOL_LIMITS,
@@ -82,6 +91,22 @@ const ExcalidrawComponent = () => {
   const drawId = decodeRoomIdParam(drawIdParam);
 
   const [userId] = useState<string>(() => getTabUserId());
+  const [notices, setNotices] = useState<ClientNotice[]>([]);
+
+  const pushNotice = useCallback((notice: ClientNotice) => {
+    setNotices((current) => upsertNotice(current, notice));
+  }, []);
+
+  const handleDismissNotice = useCallback((noticeId: string) => {
+    setNotices((current) => dismissNotice(current, noticeId));
+  }, []);
+
+  const clearRecoveredServerNotices = useCallback(() => {
+    setNotices((current) => {
+      const next = clearServerNotices(current);
+      return next.length === current.length ? current : next;
+    });
+  }, []);
 
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const sendEventRef = useRef<((event: BufferEventType) => void) | null>(null);
@@ -120,6 +145,12 @@ const ExcalidrawComponent = () => {
       warnedUnsupportedFilesRef.current.add(fileId);
       console.warn(
         `Skipping file ${fileId}: dataURL exceeds ${PROTOCOL_LIMITS.maxFileDataUrlChars} characters`
+      );
+      pushNotice(
+        createOversizedFileNotice(
+          fileId,
+          PROTOCOL_LIMITS.maxFileDataUrlChars
+        )
       );
     }
 
@@ -254,6 +285,7 @@ const ExcalidrawComponent = () => {
     hydratedRef.current = true;
     clearPersistenceRetry();
     persistenceRetryAttemptRef.current = 0;
+    clearRecoveredServerNotices();
     api.updateScene({
       elements: reconciledElements,
       captureUpdate: CaptureUpdateAction.NEVER,
@@ -294,6 +326,7 @@ const ExcalidrawComponent = () => {
     sentFilesRef.current.clear();
     clearPersistenceRetry();
     persistenceRetryAttemptRef.current = 0;
+    clearRecoveredServerNotices();
     if (hydratedRef.current) {
       scheduleSync();
     }
@@ -306,6 +339,7 @@ const ExcalidrawComponent = () => {
       applyRemoteSnapshot(event);
     } else {
       console.warn("Server rejected message", event.code, event.message);
+      pushNotice(createServerErrorNotice(event.code));
       // The server rejected the last elementChange without applying it. Clear
       // optimistic sent markers so changes can be retried instead of staying
       // silently marked as sent forever. Transient persistence failures get
@@ -385,6 +419,7 @@ const ExcalidrawComponent = () => {
   return (
     <div style={{ height: "100vh", width: "100%" }}>
       <ConnectionBadge status={connectionStatus} />
+      <NoticeToasts notices={notices} onDismiss={handleDismissNotice} />
       <Excalidraw
         excalidrawAPI={handleApiReady}
         onChange={() => {
