@@ -20,6 +20,44 @@ export interface RouterUrlRewriteInput {
   url: URL;
 }
 
+const safeDecodeURIComponent = (value: string): string => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
+const EXCALIDRAW_PATH_PREFIX = "/excalidraw/";
+
+/**
+ * Rebuild a room id from a path whose encoded slashes were expanded into
+ * literal `/` separators (e.g. `a%20b/%C3%A7` -> `a b/ç`). Empty and trailing
+ * segments are preserved because every character is a valid room id character.
+ */
+export const roomIdFromRoomPath = (roomPath: string): string =>
+  roomPath.split("/").map(safeDecodeURIComponent).join("/");
+
+/**
+ * Static hosts and dev servers normalize `%2F` in a request path to a literal
+ * `/` and redirect (e.g. `/excalidraw/a%20b%2Fc` -> `/excalidraw/a%20b/c`),
+ * which no longer matches the single-segment `$drawId` route. Collapse such a
+ * multi-segment `/excalidraw/...` path back into the canonical single-segment
+ * encoding before the router double-encodes it for internal matching.
+ */
+export const canonicalizeRoomPathname = (pathname: string): string => {
+  if (!pathname.startsWith(EXCALIDRAW_PATH_PREFIX)) {
+    return pathname;
+  }
+  const roomPath = pathname.slice(EXCALIDRAW_PATH_PREFIX.length);
+  if (!roomPath.includes("/")) {
+    return pathname;
+  }
+  return `${EXCALIDRAW_PATH_PREFIX}${encodeURIComponent(
+    roomIdFromRoomPath(roomPath)
+  )}`;
+};
+
 const encodeInternalPathname = (pathname: string): string =>
   pathname.replace(/%/g, "%25");
 
@@ -30,7 +68,9 @@ export const rewriteRouterUrlInput = ({
   url,
 }: RouterUrlRewriteInput): URL => {
   const next = new URL(url.href);
-  next.pathname = encodeInternalPathname(next.pathname);
+  next.pathname = encodeInternalPathname(
+    canonicalizeRoomPathname(next.pathname)
+  );
   return next;
 };
 
@@ -45,14 +85,6 @@ export const rewriteRouterUrlOutput = ({
 export const roomRouterRewrite = {
   input: rewriteRouterUrlInput,
   output: rewriteRouterUrlOutput,
-};
-
-const safeDecodeURIComponent = (value: string): string => {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 };
 
 /** Decode a route `$drawId` param produced under `roomRouterRewrite`. */
