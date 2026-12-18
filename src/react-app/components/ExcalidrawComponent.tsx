@@ -135,13 +135,19 @@ import {
 } from "../../types/event.schema";
 import {
   buildPostApplyBaseMap,
+  collectLiveReferencedFileIds,
+  createEmptyRejectedSceneChange,
   elementSignature,
+  hasRejectedSceneChange,
   isRetryableServerError,
   isSameFile,
   nextPersistenceRetryDelayMs,
   omitElementsReferencingFiles,
+  pruneRejectedSceneChange,
+  recordRejectedSceneChange,
   selectElementsToSend,
   selectFilesToSend,
+  type RejectedSceneChange,
 } from "../../types/scene";
 
 const SYNC_THROTTLE_MS = 50;
@@ -487,6 +493,9 @@ const ExcalidrawComponent = () => {
   const sentFileRefsRef = useRef<Map<string, StoredFileRef>>(new Map());
   const sentElementsRef = useRef<Map<string, string>>(new Map());
   const sentFilesRef = useRef<Map<string, SyncFile>>(new Map());
+  const rejectedSceneChangeRef = useRef<RejectedSceneChange>(
+    createEmptyRejectedSceneChange()
+  );
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistenceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -672,16 +681,47 @@ const ExcalidrawComponent = () => {
       validImageElements,
       uploadOmissionIds
     );
+    const liveReferencedFileIds = collectLiveReferencedFileIds(currentElements);
+    const hadRejectedChange = hasRejectedSceneChange(
+      rejectedSceneChangeRef.current
+    );
+    const rejectedChange = pruneRejectedSceneChange({
+      rejected: rejectedSceneChangeRef.current,
+      elements: currentElements,
+      files: rawCurrentFiles,
+      baseElements: baseElementsRef.current,
+      baseFiles: baseFilesRef.current,
+      baseFileRefs: baseFileRefsRef.current,
+    });
+    rejectedSceneChangeRef.current = rejectedChange;
 
     const elements = selectElementsToSend(
       currentElements,
       baseElementsRef.current,
       sentElementsRef.current
+    ).filter(
+      (element) =>
+        rejectedChange.elements.get(element.id) !== elementSignature(element)
     );
+    // Files may only accompany live elements selected in this outgoing change;
+    // this lets a changed/restored image resend its rejected file while a
+    // repeated onChange for an unchanged rejected payload stays blocked.
+    const selectedLiveFileIds = collectLiveReferencedFileIds(elements);
 
     const inlineFilesForSend: Record<string, SyncFile> = {};
     for (const [fileId, file] of Object.entries(partition.inline)) {
       if (baseFileRefsRef.current.has(fileId)) {
+        continue;
+      }
+      // Excalidraw retains image files for deleted elements (for undo);
+      // tombstone-only or orphaned files must not bloat the outgoing scene.
+      if (!liveReferencedFileIds.has(fileId)) {
+        continue;
+      }
+      if (
+        rejectedChange.files.has(fileId) &&
+        !selectedLiveFileIds.has(fileId)
+      ) {
         continue;
       }
       inlineFilesForSend[fileId] = file;
@@ -693,8 +733,16 @@ const ExcalidrawComponent = () => {
     );
     const fileList = Object.values(files);
 
+    const eligibleFileRefs = Array.from(
+      uploadedFileRefsRef.current.values()
+    ).filter(
+      (ref) =>
+        liveReferencedFileIds.has(ref.id) &&
+        (!rejectedChange.fileRefs.has(ref.id) ||
+          selectedLiveFileIds.has(ref.id))
+    );
     const fileRefs = selectFileRefsToSend(
-      uploadedFileRefsRef.current.values(),
+      eligibleFileRefs,
       baseFileRefsRef.current,
       sentFileRefsRef.current
     );
@@ -705,6 +753,11 @@ const ExcalidrawComponent = () => {
       fileList.length === 0 &&
       fileRefList.length === 0
     ) {
+      if (hadRejectedChange && !hasRejectedSceneChange(rejectedChange)) {
+        // The rejected content was removed (for example undoing the paste),
+        // so the local scene matches the server again.
+        clearRecoveredServerNotices();
+      }
       return;
     }
 
@@ -1115,6 +1168,7 @@ const ExcalidrawComponent = () => {
     sentFileRefsRef.current.clear();
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
+    rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
     pushNotice(createViewOnlyNotice());
     if (requestFreshSnapshot) {
       forceReplaceNextSnapshotRef.current = true;
@@ -1196,6 +1250,7 @@ const ExcalidrawComponent = () => {
       sentFileRefsRef.current.clear();
       sentElementsRef.current.clear();
       sentFilesRef.current.clear();
+      rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
     } else {
       baseElementsRef.current = buildPostApplyBaseMap(
         remoteElements,
@@ -1432,6 +1487,7 @@ const ExcalidrawComponent = () => {
     sentFileRefsRef.current.clear();
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
+    rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
     blockedFileWarningsRef.current.clear();
     abortAllTransfersRef.current();
     clearPersistenceRetry();
@@ -1617,6 +1673,7 @@ const ExcalidrawComponent = () => {
           sentFileRefsRef.current.clear();
           sentElementsRef.current.clear();
           sentFilesRef.current.clear();
+          rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
         }
         return;
       }
@@ -1649,21 +1706,33 @@ const ExcalidrawComponent = () => {
           retryAfterMs: event.retryAfterMs,
         })
       );
-      // The server rejected the last elementChange without applying it. Clear
-      // optimistic sent markers so changes can be retried instead of staying
-      // silently marked as sent forever. Transient persistence failures get
-      // an automatic backoff retry; validation failures wait for the next
-      // local change/reconnect.
-      sentElementsRef.current.clear();
-      sentFilesRef.current.clear();
-      sentFileRefsRef.current.clear();
-      if (isRetryableServerError(event.code)) {
-        schedulePersistenceRetry();
-      } else if (event.code === "SCENE_TOO_LARGE") {
-        // Retrying won't help until the user removes content; wait for the
-        // next local change instead of the PERSISTENCE_FAILED backoff loop.
+      if (event.code === "SCENE_TOO_LARGE") {
+        // Remember the exact rejected payload so repeated onChange/sync
+        // triggers do not re-send it. A genuinely new local change (delete,
+        // edit, undo) has a different signature and is still sent.
+        rejectedSceneChangeRef.current = recordRejectedSceneChange(
+          rejectedSceneChangeRef.current,
+          sentElementsRef.current,
+          sentFilesRef.current,
+          sentFileRefsRef.current
+        );
+        sentElementsRef.current.clear();
+        sentFilesRef.current.clear();
+        sentFileRefsRef.current.clear();
         clearPersistenceRetry();
         persistenceRetryAttemptRef.current = 0;
+      } else {
+        // The server rejected the last elementChange without applying it.
+        // Clear optimistic sent markers so changes can be retried instead of
+        // staying silently marked as sent forever. Transient persistence
+        // failures get an automatic backoff retry; validation failures wait
+        // for the next local change/reconnect.
+        sentElementsRef.current.clear();
+        sentFilesRef.current.clear();
+        sentFileRefsRef.current.clear();
+        if (isRetryableServerError(event.code)) {
+          schedulePersistenceRetry();
+        }
       }
     }
   };
