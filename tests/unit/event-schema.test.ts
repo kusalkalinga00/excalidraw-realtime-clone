@@ -332,6 +332,8 @@ describe("StoredFileRef schema", () => {
       { ...validFileRef, dataURL: "data:image/png;base64,AAAA" },
       { ...validFileRef, dataURL: "" },
       { ...validFileRef, mimeType: "text/html" },
+      { ...validFileRef, mimeType: "IMAGE/PNG" },
+      { ...validFileRef, mimeType: "image/png; charset=utf-8" },
       { ...validFileRef, mimeType: "" },
       { ...validFileRef, size: -1 },
       { ...validFileRef, size: 1.5 },

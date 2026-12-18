@@ -113,7 +113,7 @@ export const toPersistedScene = (snapshot: SceneSnapshot): PersistedScene => ({
   revision: snapshot.revision,
   elements: snapshot.elements,
   files: snapshot.files,
-  fileRefs: snapshot.fileRefs,
+  fileRefs: snapshot.fileRefs ?? {},
 });
 
 /**

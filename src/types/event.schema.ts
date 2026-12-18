@@ -103,9 +103,12 @@ export const StoredFileRefSchema = z
   .refine((value) => !("dataURL" in value), {
     message: "fileRef must not include dataURL",
   })
-  .refine((value) => isAllowedImageMimeType(value.mimeType), {
-    message: "fileRef mimeType is not an allowed image type",
-  });
+  .refine(
+    (value) => ALLOWED_IMAGE_MIME_TYPE_SET.has(value.mimeType),
+    {
+      message: "fileRef mimeType is not an allowed image type",
+    }
+  );
 
 export type StoredFileRef = z.infer<typeof StoredFileRefSchema>;
 
@@ -164,9 +167,13 @@ export const ExcalidrawElementChangeSchema = z
       if (!message.files || !message.fileRefs) {
         return true;
       }
-      const fileIds = new Set(Object.keys(message.files));
-      for (const ref of Object.values(message.fileRefs)) {
-        if (fileIds.has(ref.id)) {
+      const fileIds = new Set<string>();
+      for (const [key, file] of Object.entries(message.files)) {
+        fileIds.add(key);
+        fileIds.add(file.id);
+      }
+      for (const [key, ref] of Object.entries(message.fileRefs)) {
+        if (fileIds.has(key) || fileIds.has(ref.id)) {
           return false;
         }
       }
