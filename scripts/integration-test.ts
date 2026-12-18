@@ -19,6 +19,7 @@ import {
   MAX_UPLOAD_FILE_BYTES,
   PASSPHRASE_MAX_LENGTH,
   PROTOCOL_LIMITS,
+  WS_RATE_LIMIT,
   type AuthStateMessage,
   type ServerMessage,
   type StoredFileRef,
@@ -1758,17 +1759,24 @@ const tests: TestDefinition[] = [
     run: async () => {
       const room = uniqueRoom("ws-rate");
       const socket = track(await connect(port, room));
-      for (let index = 0; index < 25; index += 1) {
+      const acceptedBeforeLimit = Math.floor(
+        WS_RATE_LIMIT.messageCapacity / WS_RATE_LIMIT.authMessageCost
+      );
+      for (let index = 0; index <= acceptedBeforeLimit; index += 1) {
         socket.sendJson({ type: "auth", token: "x" });
       }
       const limited = await expectErrorCode(socket, "RATE_LIMITED");
       assert.ok(typeof limited.retryAfterMs === "number");
       assert.ok(limited.retryAfterMs > 0);
-      for (let index = 0; index < 24; index += 1) {
+      for (let index = 0; index < acceptedBeforeLimit; index += 1) {
         await nextAuthState(socket, { protected: false, role: "editor" });
       }
       await socket.expectNoMessage();
-      await sleep(250);
+      const refillWaitMs = Math.ceil(
+        (WS_RATE_LIMIT.authMessageCost / WS_RATE_LIMIT.messageRefillPerSec) *
+          1000
+      );
+      await sleep(refillWaitMs + 50);
       socket.sendJson({ type: "auth", token: "x" });
       await nextAuthState(socket, { protected: false, role: "editor" });
       assert.equal(limited.code, "RATE_LIMITED");
