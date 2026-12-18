@@ -226,6 +226,75 @@ describe("client feedback overlay layout", () => {
     expect(reducedMotionBlock).toContain("transition: none");
   });
 
+  test("display name chip has an accessible popover and narrow-viewport layout", () => {
+    const wrapper = ruleBody(".excal-client-display-name");
+    expect(wrapper).toContain("position: relative");
+    expect(wrapper).toContain("pointer-events: auto");
+
+    const chip = ruleBody(".excal-client-display-name__chip");
+    expect(chip).toContain("min-height: 24px");
+    expect(chip).toContain("padding: 4px 10px");
+    expect(chip).toContain("pointer-events: auto");
+    expect(chip).toContain("cursor: pointer");
+    expect(chip).toContain("touch-action: manipulation");
+    expect(chip).toContain("max-width: 180px");
+    expect(
+      ruleBody(".excal-client-display-name__chip:focus-visible")
+    ).toContain("outline");
+
+    const label = ruleBody(".excal-client-display-name__chip-label");
+    expect(label).toContain("overflow: hidden");
+    expect(label).toContain("text-overflow: ellipsis");
+    expect(label).toContain("white-space: nowrap");
+
+    const popover = ruleBody(".excal-client-display-name__popover");
+    expect(popover).toContain("top: calc(100% + 36px)");
+    expect(popover).toContain("width: 300px");
+    expect(popover).toContain("max-width: calc(100vw - 16px)");
+    expect(popover).toContain("max-height: calc(100vh - 200px)");
+    expect(popover).toContain("overflow-y: auto");
+    expect(popover).toContain("pointer-events: auto");
+    expect(popover).toContain("z-index: 30");
+
+    const input = ruleBody(".excal-client-display-name__input");
+    expect(input).toContain("font: 400 16px");
+    expect(input).toContain("min-height: 40px");
+    expect(input).toContain("width: 100%");
+    expect(ruleBody(".excal-client-display-name__button")).toContain(
+      "min-height: 36px"
+    );
+    expect(ruleBody(".excal-client-display-name__error")).toContain(
+      "border-radius"
+    );
+
+    const narrowChip = ruleBody(
+      ".excal-client-display-name__chip",
+      narrowBlock
+    );
+    expect(narrowChip).toContain("max-width: 120px");
+    expect(narrowChip).toContain("min-height: 20px");
+    expect(narrowChip).toContain("padding: 2px 8px");
+    expect(narrowChip).toContain("font-size: 11px");
+
+    const narrowPopover = ruleBody(
+      ".excal-client-display-name__popover",
+      narrowBlock
+    );
+    expect(narrowPopover).toContain("position: fixed");
+    expect(narrowPopover).toContain("top: 72px");
+    expect(narrowPopover).toContain("right: auto");
+    expect(narrowPopover).toContain("left: 8px");
+    expect(narrowPopover).toContain("width: min(300px, calc(100vw - 56px))");
+    expect(narrowPopover).toContain("max-height: calc(100dvh - 250px)");
+
+    expect(reducedMotionBlock).toContain(".excal-client-display-name__chip");
+    expect(reducedMotionBlock).toContain("transition: none");
+    expect(reducedMotionBlock).toContain(
+      ".excal-client-display-name__popover"
+    );
+    expect(reducedMotionBlock).toContain("animation: none");
+  });
+
   test("loading indicator is non-blocking, centered, and respects reduced motion", () => {
     const overlay = ruleBody(".excal-client-loading");
     expect(overlay).toContain("position: fixed");
