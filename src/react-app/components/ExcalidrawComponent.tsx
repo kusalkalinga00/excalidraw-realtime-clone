@@ -80,13 +80,17 @@ import {
 import {
   consumeLinkFragment,
   getCreatedRoomLinks,
+  getStoredLinkKind,
   getStoredLinkToken,
   parseLinkFragment,
   parseShareLinkInput,
+  removeStoredLinkKind,
   removeStoredLinkToken,
+  setStoredLinkKind,
   setStoredLinkToken,
   writeCreatedRoomLinks,
   type CreatedRoomLinks,
+  type StoredLinkKind,
 } from "../link-tokens";
 import {
   createRoomLink,
@@ -98,6 +102,7 @@ import {
 import {
   mapShareLinksError,
   reconcileCreatedLinkTokens,
+  shouldDropStoredLinkToken,
 } from "../share-links-ui";
 import { decodeRoomIdParam } from "../room-router";
 import { formatRoomTitle } from "../room-title";
@@ -318,19 +323,43 @@ const ExcalidrawComponent = () => {
   const [initialAccessToken] = useState<string | null>(() =>
     readStoredAccessToken(drawId)
   );
+  const [initialStoredLinkKind] = useState<StoredLinkKind | null>(() =>
+    getStoredLinkKind(drawId)
+  );
+  const storedLinkKindRef = useRef<StoredLinkKind | null>(
+    initialStoredLinkKind
+  );
   const [linkToken, setLinkTokenState] = useState<string | null>(
     initialLinkToken
   );
   const linkTokenRef = useRef<string | null>(initialLinkToken);
   const updateLinkToken = useCallback(
-    (token: string | null) => {
+    (token: string | null, kind?: StoredLinkKind) => {
       linkTokenRef.current = token;
       setLinkTokenState(token);
       if (token) {
         setStoredLinkToken(drawId, token);
+        if (kind) {
+          storedLinkKindRef.current = kind;
+          setStoredLinkKind(drawId, kind);
+        } else {
+          storedLinkKindRef.current = null;
+          removeStoredLinkKind(drawId);
+        }
       } else {
+        storedLinkKindRef.current = null;
         removeStoredLinkToken(drawId);
       }
+    },
+    [drawId]
+  );
+  const rememberStoredLinkKind = useCallback(
+    (kind: StoredLinkKind) => {
+      if (storedLinkKindRef.current === kind) {
+        return;
+      }
+      storedLinkKindRef.current = kind;
+      setStoredLinkKind(drawId, kind);
     },
     [drawId]
   );
@@ -387,9 +416,34 @@ const ExcalidrawComponent = () => {
     }
   }, []);
 
+  const getCurrentLinkKind = useCallback((): StoredLinkKind | null => {
+    const token = linkTokenRef.current;
+    if (!token) {
+      return null;
+    }
+    const created = createdLinksRef.current;
+    if (created.view === token) {
+      return "view";
+    }
+    if (created.edit === token) {
+      return "edit";
+    }
+    return storedLinkKindRef.current;
+  }, []);
+
   const applyLinksState = useCallback(
     (next: RoomLinksState) => {
       const previous = linksStateRef.current;
+      if (
+        linkTokenRef.current &&
+        shouldDropStoredLinkToken({
+          kind: getCurrentLinkKind(),
+          previous,
+          next,
+        })
+      ) {
+        updateLinkToken(null);
+      }
       const reconciled = reconcileCreatedLinkTokens(
         createdLinksRef.current,
         previous,
@@ -405,7 +459,7 @@ const ExcalidrawComponent = () => {
       viewAccessRef.current = next.viewAccess;
       setLinksState(next);
     },
-    [persistCreatedLinks]
+    [getCurrentLinkKind, persistCreatedLinks, updateLinkToken]
   );
 
   const refreshLinks = useCallback(async (): Promise<RoomLinksState | null> => {
@@ -1536,6 +1590,25 @@ const ExcalidrawComponent = () => {
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
     } else if (event.type === "auth") {
+      if (
+        event.grant &&
+        accessTokenRef.current === null &&
+        linkTokenRef.current !== null
+      ) {
+        if (event.grant === "view-link") {
+          rememberStoredLinkKind("view");
+        } else if (event.grant === "edit-link") {
+          rememberStoredLinkKind("edit");
+        } else if (
+          event.grant === "public" &&
+          autoAuthPendingRef.current
+        ) {
+          // The stored link was presented for auto-auth and the server fell
+          // back to public access, so the token is no longer accepted.
+          lastAutoReconnectTokenRef.current = null;
+          updateLinkToken(null);
+        }
+      }
       if (event.viewAccess) {
         applyAuthViewAccess(event.viewAccess);
       }
@@ -2277,7 +2350,7 @@ const ExcalidrawComponent = () => {
       // Creating an edit link makes management require an editor credential;
       // keep the token as this browser's own credential so the owner can
       // continue managing the room.
-      updateLinkToken(result.token);
+      updateLinkToken(result.token, kind);
     }
     return { ok: true };
   };
@@ -2287,6 +2360,10 @@ const ExcalidrawComponent = () => {
   ): Promise<ShareActionResult> => {
     const previousCached = createdLinksRef.current[kind] ?? null;
     const credential = getCredential();
+    const ownTokenBefore =
+      previousCached !== null && linkTokenRef.current === previousCached;
+    const hadNoCredential =
+      credential === null && linkTokenRef.current === null;
     inFlightLinkMutationRef.current = true;
     let result: Awaited<ReturnType<typeof createRoomLink>>;
     try {
@@ -2307,14 +2384,12 @@ const ExcalidrawComponent = () => {
     }
     applyLinksState(result.state);
     persistCreatedLinks({ ...createdLinksRef.current, [kind]: result.token });
-    const ownRotated =
-      previousCached !== null && linkTokenRef.current === previousCached;
-    if (ownRotated) {
-      updateLinkToken(result.token);
-    } else if (credential === null && linkTokenRef.current === null) {
-      updateLinkToken(result.token);
+    if (ownTokenBefore) {
+      updateLinkToken(result.token, kind);
+    } else if (hadNoCredential) {
+      updateLinkToken(result.token, kind);
     }
-    if (terminalPending || (ownRotated && !accessTokenRef.current)) {
+    if (terminalPending || (ownTokenBefore && !accessTokenRef.current)) {
       reconnectSocketRef.current?.();
     }
     return { ok: true };
@@ -2325,6 +2400,8 @@ const ExcalidrawComponent = () => {
   ): Promise<ShareActionResult> => {
     const previousCached = createdLinksRef.current[kind] ?? null;
     const credential = getCredential();
+    const ownTokenBefore =
+      previousCached !== null && linkTokenRef.current === previousCached;
     inFlightLinkMutationRef.current = true;
     let result: RoomLinksResponse;
     try {
@@ -2347,9 +2424,7 @@ const ExcalidrawComponent = () => {
     const nextCreated = { ...createdLinksRef.current };
     delete nextCreated[kind];
     persistCreatedLinks(nextCreated);
-    const ownRevoked =
-      previousCached !== null && linkTokenRef.current === previousCached;
-    if (ownRevoked) {
+    if (ownTokenBefore) {
       updateLinkToken(null);
     }
     if (terminalPending) {
@@ -2417,11 +2492,11 @@ const ExcalidrawComponent = () => {
           view: createResult.token,
         });
         if (needsOwnCredential) {
-          updateLinkToken(createResult.token);
+          updateLinkToken(createResult.token, "view");
           credentialToken = createResult.token;
         }
       } else if (needsOwnCredential && viewToken) {
-        updateLinkToken(viewToken);
+        updateLinkToken(viewToken, "view");
         credentialToken = viewToken;
       }
       accessResult = await updateRoomAccess(
