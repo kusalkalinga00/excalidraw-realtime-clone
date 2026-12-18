@@ -3,7 +3,7 @@ import type {
   ShareLinkKind,
   ViewAccess,
 } from "../types/event.schema";
-import type { CreatedRoomLinks } from "./link-tokens";
+import type { CreatedRoomLinks, StoredLinkKind } from "./link-tokens";
 import { formatRetryDelay, type AccessRole } from "./room-access";
 
 export const VIEW_ACCESS_OPTIONS: ReadonlyArray<{
@@ -247,6 +247,53 @@ export const reconcileCreatedLinkTokens = (
     }
   }
   return result;
+};
+
+export interface DropStoredLinkTokenInput {
+  kind: StoredLinkKind | null;
+  previous: RoomLinksState | null;
+  next: RoomLinksState;
+}
+
+/**
+ * Decide whether a stored link token is proven dead by a links state update
+ * (a revoke or rotation). When the token kind is unknown, any observed change
+ * is treated as potentially affecting it until the server auth reply identifies
+ * the kind.
+ */
+export const shouldDropStoredLinkToken = ({
+  kind,
+  previous,
+  next,
+}: DropStoredLinkTokenInput): boolean => {
+  if (kind) {
+    const info = next.links[kind];
+    if (!info.active) {
+      return true;
+    }
+    const prev = previous?.links[kind];
+    if (
+      prev &&
+      (prev.active !== info.active || prev.createdAt !== info.createdAt)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (previous) {
+    for (const linkKind of ["view", "edit"] as const) {
+      const info = next.links[linkKind];
+      const prev = previous.links[linkKind];
+      if (
+        prev.active !== info.active ||
+        prev.createdAt !== info.createdAt
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return !next.links.view.active && !next.links.edit.active;
 };
 
 export interface ShareLinksFailureLike {

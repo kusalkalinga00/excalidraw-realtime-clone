@@ -5,12 +5,16 @@ export const LINK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const LINK_TOKENS_STORAGE_KEY = "excalidraw-room-links";
 export const CREATED_LINK_TOKENS_STORAGE_KEY =
   "excalidraw-room-created-links";
+export const LINK_TOKEN_KINDS_STORAGE_KEY = "excalidraw-room-link-kinds";
 export const MAX_STORED_LINK_TOKENS = 100;
 const ROOM_ID_MAX_LENGTH = 256;
 
 const roomIdSchema = z.string().min(1).max(ROOM_ID_MAX_LENGTH);
 const linkTokenSchema = z.string().regex(LINK_TOKEN_PATTERN);
 const linkTokenEntrySchema = z.tuple([roomIdSchema, linkTokenSchema]);
+export const storedLinkKindSchema = z.enum(["view", "edit"]);
+export type StoredLinkKind = z.infer<typeof storedLinkKindSchema>;
+const linkKindEntrySchema = z.tuple([roomIdSchema, storedLinkKindSchema]);
 
 export const createdRoomLinksSchema = z.object({
   view: linkTokenSchema.optional(),
@@ -174,6 +178,23 @@ const sanitizeLinkTokenMap = (value: unknown): Record<string, string> => {
   return Object.fromEntries(entries.slice(-MAX_STORED_LINK_TOKENS));
 };
 
+const sanitizeLinkKindMap = (
+  value: unknown
+): Record<string, StoredLinkKind> => {
+  const record = asPlainRecord(value);
+  if (!record) {
+    return {};
+  }
+  const entries: Array<[string, StoredLinkKind]> = [];
+  for (const [roomId, kind] of Object.entries(record)) {
+    const parsed = linkKindEntrySchema.safeParse([roomId, kind]);
+    if (parsed.success) {
+      entries.push(parsed.data);
+    }
+  }
+  return Object.fromEntries(entries.slice(-MAX_STORED_LINK_TOKENS));
+};
+
 const sanitizeCreatedLinksEntry = (value: unknown): CreatedRoomLinks => {
   const record = asPlainRecord(value);
   if (!record) {
@@ -252,6 +273,67 @@ export const getStoredLinkToken = (
   return map[roomId] ?? null;
 };
 
+/** Read the known kind (view/edit) of a room's stored share-link token. */
+export const getStoredLinkKind = (
+  roomId: string,
+  storage?: LinkTokenStorageLike | null
+): StoredLinkKind | null => {
+  if (!roomIdSchema.safeParse(roomId).success) {
+    return null;
+  }
+  const target = resolveStorage(storage);
+  if (!target) {
+    return null;
+  }
+  const map = sanitizeLinkKindMap(readJson(target, LINK_TOKEN_KINDS_STORAGE_KEY));
+  return map[roomId] ?? null;
+};
+
+/** Record which link kind a room's stored token belongs to. */
+export const setStoredLinkKind = (
+  roomId: string,
+  kind: StoredLinkKind,
+  storage?: LinkTokenStorageLike | null
+): boolean => {
+  if (
+    !roomIdSchema.safeParse(roomId).success ||
+    !storedLinkKindSchema.safeParse(kind).success
+  ) {
+    return false;
+  }
+  const target = resolveStorage(storage);
+  if (!target) {
+    return false;
+  }
+  const map = sanitizeLinkKindMap(
+    readJson(target, LINK_TOKEN_KINDS_STORAGE_KEY)
+  );
+  delete map[roomId];
+  map[roomId] = kind;
+  return writeMap(target, LINK_TOKEN_KINDS_STORAGE_KEY, trimToCap(map));
+};
+
+export const removeStoredLinkKind = (
+  roomId: string,
+  storage?: LinkTokenStorageLike | null
+): void => {
+  if (!roomIdSchema.safeParse(roomId).success) {
+    return;
+  }
+  const target = resolveStorage(storage);
+  if (!target) {
+    return;
+  }
+  const map = sanitizeLinkKindMap(
+    readJson(target, LINK_TOKEN_KINDS_STORAGE_KEY)
+  );
+  if (!(roomId in map)) {
+    return;
+  }
+  delete map[roomId];
+  writeMap(target, LINK_TOKEN_KINDS_STORAGE_KEY, map);
+};
+
 /** Store (or replace) the share-link token used for a room. */
 export const setStoredLinkToken = (
   roomId: string,
@@ -271,7 +353,10 @@ export const setStoredLinkToken = (
   const map = sanitizeLinkTokenMap(readJson(target, LINK_TOKENS_STORAGE_KEY));
   delete map[roomId];
   map[roomId] = token;
-  return writeMap(target, LINK_TOKENS_STORAGE_KEY, trimToCap(map));
+  const written = writeMap(target, LINK_TOKENS_STORAGE_KEY, trimToCap(map));
+  // A replaced token loses its previous kind until its new kind is learned.
+  removeStoredLinkKind(roomId, target);
+  return written;
 };
 
 export const removeStoredLinkToken = (
@@ -286,11 +371,11 @@ export const removeStoredLinkToken = (
     return;
   }
   const map = sanitizeLinkTokenMap(readJson(target, LINK_TOKENS_STORAGE_KEY));
-  if (!(roomId in map)) {
-    return;
+  if (roomId in map) {
+    delete map[roomId];
+    writeMap(target, LINK_TOKENS_STORAGE_KEY, map);
   }
-  delete map[roomId];
-  writeMap(target, LINK_TOKENS_STORAGE_KEY, map);
+  removeStoredLinkKind(roomId, target);
 };
 
 /** Read tokens created/rotated in this browser for a room. */
