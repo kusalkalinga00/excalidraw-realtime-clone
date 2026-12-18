@@ -144,12 +144,25 @@ const requestRoomMeta = async (
   return parseRoomMetaResponse(response);
 };
 
-/** `GET /api/rooms/:roomId/meta` */
+/** `GET /api/rooms/:roomId/meta` (Bearer credential required in link-only rooms). */
 export const fetchRoomMeta = async (
   roomId: string,
-  signal?: AbortSignal
-): Promise<RoomMeta> =>
-  requestRoomMeta(roomId, { method: "GET" }, signal);
+  signal?: AbortSignal,
+  authToken?: string | null
+): Promise<RoomMeta> => {
+  const headers: Record<string, string> = {};
+  if (typeof authToken === "string" && authToken.length > 0) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  return requestRoomMeta(
+    roomId,
+    {
+      method: "GET",
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    },
+    signal
+  );
+};
 
 /** `PUT /api/rooms/:roomId/meta` */
 export const updateRoomMeta = async (
