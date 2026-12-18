@@ -235,6 +235,8 @@ const ExcalidrawComponent = () => {
   const [displayName, setDisplayNameState] = useState<string | null>(() =>
     getDisplayName()
   );
+  const displayNameRef = useRef(displayName);
+  displayNameRef.current = displayName;
   const [notices, setNotices] = useState<ClientNotice[]>([]);
   const [initialAccessToken] = useState<string | null>(() =>
     readStoredAccessToken(drawId)
@@ -1605,9 +1607,18 @@ const ExcalidrawComponent = () => {
       pendingSnapshotRef.current = null;
       applyRemoteSnapshot(pending);
     }
-    if (followersRef.current.size > 0) {
-      scheduleViewportBroadcast();
-    }
+    // Excalidraw mounts after its async language initialization, so the
+    // display-name sync effect may have run before the API existed. Defer
+    // state updates until after App finishes mounting.
+    window.setTimeout(() => {
+      if (apiRef.current !== api) {
+        return;
+      }
+      syncLocalCollaborator(api, displayNameRef.current);
+      if (followersRef.current.size > 0) {
+        scheduleViewportBroadcast();
+      }
+    }, 0);
   };
 
   const canEdit = canEditRoom(access);
