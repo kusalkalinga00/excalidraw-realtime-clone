@@ -135,6 +135,10 @@ const useBufferedWebSocket = (
     let socket: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
+    // True while an automatic (stored-token) auth request sent on open is
+    // awaiting its reply, so its errors go to handleMessage instead of an
+    // overlapping manual auth waiter.
+    let autoAuthInFlight = false;
 
     const lastPointerSentAt = lastPointerSentAtRef.current;
     bufferedEventsRef.current = {};
@@ -246,9 +250,13 @@ const useBufferedWebSocket = (
           return;
         }
         attempt = 0;
+        autoAuthInFlight = false;
         const token = getAuthTokenRef.current?.();
         if (typeof token === "string" && token.length > 0) {
-          sendTextSafely(ws, JSON.stringify({ type: "auth", token }));
+          autoAuthInFlight = sendTextSafely(
+            ws,
+            JSON.stringify({ type: "auth", token })
+          );
         }
         sendTextSafely(ws, "setup");
         setStatus("connected");
@@ -277,31 +285,42 @@ const useBufferedWebSocket = (
         if (message.type === "auth") {
           // A successful WS auth reply is always editor; viewer broadcasts are
           // from HTTP PUT/DELETE role changes and don't settle an in-flight
-          // auth request.
+          // auth request. If the automatic stored-token auth is still waiting
+          // for its reply, this editor auth frame is that reply.
           if (message.role === "editor") {
-            settleAuthWaiters(authWaitersRef, {
-              ok: true,
-              protected: message.protected,
-              role: message.role,
-            });
+            if (autoAuthInFlight) {
+              autoAuthInFlight = false;
+            } else {
+              settleAuthWaiters(authWaitersRef, {
+                ok: true,
+                protected: message.protected,
+                role: message.role,
+              });
+            }
           }
           handleMessageRef.current(message);
           return;
         }
         if (
           message.type === "error" &&
-          authWaitersRef.current.length > 0 &&
           AUTH_RESPONSE_ERROR_CODES.has(message.code)
         ) {
-          // Consume auth-attempt errors so the caller can show them inline in
-          // the access dialog instead of a generic server-rejection notice.
-          settleAuthWaiters(authWaitersRef, {
-            ok: false,
-            code: message.code,
-            message: message.message,
-            retryAfterMs: message.retryAfterMs,
-          });
-          return;
+          if (autoAuthInFlight) {
+            autoAuthInFlight = false;
+            handleMessageRef.current(message);
+            return;
+          }
+          if (authWaitersRef.current.length > 0) {
+            // Consume auth-attempt errors so the caller can show them inline in
+            // the access dialog instead of a generic server-rejection notice.
+            settleAuthWaiters(authWaitersRef, {
+              ok: false,
+              code: message.code,
+              message: message.message,
+              retryAfterMs: message.retryAfterMs,
+            });
+            return;
+          }
         }
         handleMessageRef.current(message);
       };
@@ -310,6 +329,7 @@ const useBufferedWebSocket = (
         if (disposed || socket !== ws) {
           return;
         }
+        autoAuthInFlight = false;
         setStatus("reconnecting");
         failPendingAuth();
         try {
@@ -326,6 +346,7 @@ const useBufferedWebSocket = (
           return;
         }
         socket = null;
+        autoAuthInFlight = false;
         if (socketRef.current === ws) {
           socketRef.current = null;
         }
