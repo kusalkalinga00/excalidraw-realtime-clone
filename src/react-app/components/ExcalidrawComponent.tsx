@@ -23,6 +23,7 @@ import {
   type SyncFile,
 } from "../../types/event.schema";
 import {
+  buildPostApplyBaseMap,
   elementSignature,
   isSameFile,
   selectElementsToSend,
@@ -147,14 +148,17 @@ const ExcalidrawComponent = () => {
 
     const localElements = api.getSceneElementsIncludingDeleted();
     let reconciledElements: typeof localElements;
+    let restoredRemoteElements: ReturnType<typeof restoreElements>;
     try {
-      const restoredRemote = restoreElements(
+      restoredRemoteElements = restoreElements(
         event.data as unknown as Parameters<typeof restoreElements>[0],
         null
       );
       reconciledElements = reconcileElements(
         localElements,
-        restoredRemote as unknown as Parameters<typeof reconcileElements>[1],
+        restoredRemoteElements as unknown as Parameters<
+          typeof reconcileElements
+        >[1],
         api.getAppState()
       ) as unknown as typeof localElements;
     } catch (error) {
@@ -165,8 +169,11 @@ const ExcalidrawComponent = () => {
     const remoteElements = toSyncElements(event.data);
     const remoteFiles = (event.files ?? {}) as Record<string, SyncFile>;
 
-    baseElementsRef.current = new Map(
-      remoteElements.map((element) => [element.id, element])
+    baseElementsRef.current = buildPostApplyBaseMap(
+      remoteElements,
+      toSyncElements(reconciledElements),
+      toSyncElements(localElements),
+      toSyncElements(restoredRemoteElements)
     );
     baseFilesRef.current = new Map(
       Object.values(remoteFiles).map((file) => [file.id, file])

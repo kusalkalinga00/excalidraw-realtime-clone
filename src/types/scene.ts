@@ -129,6 +129,48 @@ export const isSameFile = (a: SyncFile, b: SyncFile): boolean =>
   a.created === b.created &&
   (a.version ?? 0) === (b.version ?? 0);
 
+/**
+ * Build the server-known base element map after applying a remote snapshot.
+ *
+ * `restoreElements` may normalize remote elements (for example fixing
+ * fractional indices) and bump their version in the process. When the
+ * restored remote element wins reconciliation we record that normalized
+ * version in the base map so the client does not immediately echo it back as
+ * a local change. When a local element wins (or the remote element was
+ * filtered out), the raw server element stays in the base map so the local
+ * version is still detected and sent.
+ */
+export const buildPostApplyBaseMap = (
+  rawRemoteElements: readonly SyncElement[],
+  reconciledElements: readonly SyncElement[],
+  localElements: readonly SyncElement[],
+  restoredRemoteElements: readonly SyncElement[]
+): Map<string, SyncElement> => {
+  const reconciledById = new Map(
+    reconciledElements.map((element) => [element.id, element])
+  );
+  const restoredById = new Map(
+    restoredRemoteElements.map((element) => [element.id, element])
+  );
+  const localById = new Map(
+    localElements.map((element) => [element.id, element])
+  );
+
+  const base = new Map<string, SyncElement>();
+  for (const rawRemote of rawRemoteElements) {
+    const reconciled = reconciledById.get(rawRemote.id);
+    const restored = restoredById.get(rawRemote.id);
+    const local = localById.get(rawRemote.id);
+    const remoteWon =
+      reconciled !== undefined &&
+      restored !== undefined &&
+      elementSignature(reconciled) === elementSignature(restored) &&
+      (!local || elementSignature(reconciled) !== elementSignature(local));
+    base.set(rawRemote.id, remoteWon ? reconciled : rawRemote);
+  }
+  return base;
+};
+
 export interface SceneSnapshot {
   revision: number;
   elements: SyncElement[];

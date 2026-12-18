@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SyncElement, SyncFile } from "../../src/types/event.schema";
 import {
+  buildPostApplyBaseMap,
   elementSignature,
   elementWins,
   LEGACY_ELEMENTS_STORAGE_KEY,
@@ -204,6 +205,43 @@ describe("selectElementsToSend", () => {
     const duplicate = makeElement("dup");
     const result = selectElementsToSend([duplicate, duplicate], base, new Map());
     expect(result).toHaveLength(1);
+  });
+});
+
+describe("buildPostApplyBaseMap", () => {
+  test("records normalized remote winner in base so it is not echoed back", () => {
+    const rawRemote = makeElement("a", { version: 1, versionNonce: 10 });
+    const restoredRemote = makeElement("a", { version: 2, versionNonce: 99 });
+    const base = buildPostApplyBaseMap(
+      [rawRemote],
+      [restoredRemote],
+      [],
+      [restoredRemote]
+    );
+    expect(base.get("a")?.version).toBe(2);
+    expect(
+      selectElementsToSend([restoredRemote], base, new Map())
+    ).toHaveLength(0);
+  });
+
+  test("keeps raw remote for locally-won edits so they are sent", () => {
+    const rawRemote = makeElement("a", { version: 1, versionNonce: 10 });
+    const localNewer = makeElement("a", { version: 3, versionNonce: 5 });
+    const base = buildPostApplyBaseMap(
+      [rawRemote],
+      [localNewer],
+      [localNewer],
+      [rawRemote]
+    );
+    expect(base.get("a")?.version).toBe(1);
+    const toSend = selectElementsToSend([localNewer], base, new Map());
+    expect(toSend.map((el) => el.id)).toEqual(["a"]);
+  });
+
+  test("keeps raw remote for elements missing from reconciled scene", () => {
+    const rawRemote = makeElement("filtered", { version: 1 });
+    const base = buildPostApplyBaseMap([rawRemote], [], [], []);
+    expect(base.get("filtered")).toEqual(rawRemote);
   });
 });
 
