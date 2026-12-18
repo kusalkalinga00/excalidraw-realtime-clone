@@ -142,6 +142,22 @@ const useBufferedWebSocket = (
       attempt += 1;
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
+        const stale = socket;
+        socket = null;
+        if (stale) {
+          if (socketRef.current === stale) {
+            socketRef.current = null;
+          }
+          stale.onopen = null;
+          stale.onmessage = null;
+          stale.onerror = null;
+          stale.onclose = null;
+          try {
+            stale.close();
+          } catch {
+            // ignore
+          }
+        }
         connect();
       }, delay);
     };
@@ -207,8 +223,10 @@ const useBufferedWebSocket = (
         try {
           ws.close();
         } catch {
-          // onclose (or the next retry) handles cleanup
+          // handled by the reconnect below / onclose
         }
+        // Retry even if the runtime never emits a close event after an error.
+        scheduleReconnect();
       };
 
       ws.onclose = () => {

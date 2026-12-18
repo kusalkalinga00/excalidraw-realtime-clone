@@ -201,9 +201,12 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   webSocketClose(
     ws: WebSocket,
     code: number,
-    reason: string
+    reason: string,
+    wasClean: boolean
   ): void | Promise<void> {
-    this.closeSafely(ws, code, reason);
+    // Complete the close handshake with a sendable code; unclean closes often
+    // arrive as reserved codes (1006) that must not be sent back as-is.
+    this.closeSafely(ws, wasClean ? code : 1000, reason);
   }
 
   webSocketError(ws: WebSocket, error: unknown): void | Promise<void> {
