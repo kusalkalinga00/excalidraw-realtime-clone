@@ -3,6 +3,7 @@ import {
   NOTICE_LIMITS,
   clearServerNotices,
   createAccessSuccessNotice,
+  createShareLinkCopiedNotice,
   createBlockedFileNotice,
   createDownloadFailedNotice,
   createOversizedFileNotice,
@@ -78,6 +79,13 @@ describe("notice helpers", () => {
       tone: "success",
       message: "Passphrase saved.",
     });
+    expect(createShareLinkCopiedNotice()).toEqual({
+      id: "share:link-copied",
+      tone: "success",
+      message: "Link copied",
+      autoDismissMs: 3000,
+    });
+    expect(NOTICE_LIMITS.shareLinkAutoDismissMs).toBe(3000);
     expect(createDownloadFailedNotice("f1").id).toBe("file-download:f1");
     expect(createDownloadFailedNotice().id).toBe("file-download");
   });

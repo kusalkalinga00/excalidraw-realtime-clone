@@ -3,13 +3,17 @@ import {
   Excalidraw,
   reconcileElements,
   restoreElements,
+  useHandleLibrary,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { useParams } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   BinaryFileData,
+  Collaborator,
   ExcalidrawImperativeAPI,
+  NormalizedZoomValue,
+  OnUserFollowedPayload,
   SocketId,
 } from "@excalidraw/excalidraw/types";
 import useBufferedWebSocket from "../hooks/socket";
@@ -22,6 +26,7 @@ import {
   createDownloadFailedNotice,
   createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
+  createShareLinkCopiedNotice,
   createViewOnlyNotice,
   dismissNotice,
   upsertNotice,
@@ -47,7 +52,17 @@ import {
   selectFileRefsToSend,
   type UploadCandidate,
 } from "../file-transfer";
-import { getRemoteCollaboratorProfile } from "../presence";
+import {
+  VIEWPORT_MIN_SEND_INTERVAL_MS,
+  computeViewportBounds,
+  fitViewportBounds,
+} from "../follow";
+import {
+  DISPLAY_NAME_CHANGE_EVENT,
+  getDisplayName,
+  getRemoteCollaboratorProfile,
+  type DisplayNameChangeDetail,
+} from "../presence";
 import {
   INITIAL_ROOM_ACCESS,
   canEditRoom,
@@ -60,18 +75,34 @@ import {
   type RoomAccessState,
 } from "../room-access";
 import { decodeRoomIdParam } from "../room-router";
+import { formatRoomTitle } from "../room-title";
+import { fetchRoomMeta, updateRoomMeta } from "../room-meta-api";
+import {
+  mapRoomNameErrorMessage,
+  mergeRoomMeta,
+  type RoomNameSaveResult,
+} from "../room-name";
+import { recordRecentRoom } from "../recent-rooms";
+import { createLibraryStorageAdapter } from "../library-storage";
 import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
+import DisplayNameControl from "./DisplayNameControl";
 import NoticeToasts from "./NoticeToasts";
+import RoomLoading from "./RoomLoading";
+import RoomName from "./RoomName";
+import ShareButton from "./ShareButton";
 import {
   PointerEventSchema,
   type BufferEventType,
   type ExcalidrawElementChange,
+  type FollowEvent,
   type PointerEvent,
+  type RoomMeta,
   type ServerMessage,
   type StoredFileRef,
   type SyncElement,
   type SyncFile,
+  type ViewportEvent,
 } from "../../types/event.schema";
 import {
   buildPostApplyBaseMap,
@@ -86,10 +117,14 @@ import {
 
 const SYNC_THROTTLE_MS = 50;
 const CURSOR_TTL_MS = 15000;
+const PRESENCE_HEARTBEAT_MS = 5000;
 const CURSOR_SWEEP_INTERVAL_MS = 5000;
 const USER_ID_STORAGE_KEY = "excalidraw-userId";
 
 let cachedTabUserId: string | null = null;
+
+/** Personal shape library persisted per browser (not synced to the room). */
+const LIBRARY_STORAGE_ADAPTER = createLibraryStorageAdapter();
 
 const createUserId = (): string =>
   `u-${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
@@ -121,6 +156,24 @@ const getTabUserId = (): string => {
 
 const toSyncElements = (elements: readonly unknown[]): SyncElement[] =>
   elements as SyncElement[];
+
+const buildLocalPointerEvent = (
+  userId: string,
+  pointer: { x: number; y: number; tool: "pointer" | "laser" },
+  button: "up" | "down",
+  displayName: string | null
+): PointerEvent =>
+  PointerEventSchema.parse({
+    type: "pointer",
+    data: {
+      userId,
+      x: pointer.x,
+      y: pointer.y,
+      tool: pointer.tool,
+      button,
+      ...(displayName ? { username: displayName } : {}),
+    },
+  });
 
 interface UploadTask {
   fileId: string;
@@ -199,7 +252,22 @@ const ExcalidrawComponent = () => {
   const drawId = decodeRoomIdParam(drawIdParam);
 
   const [userId] = useState<string>(() => getTabUserId());
+  const [displayName, setDisplayNameState] = useState<string | null>(() =>
+    getDisplayName()
+  );
+  const displayNameRef = useRef(displayName);
+  displayNameRef.current = displayName;
   const [notices, setNotices] = useState<ClientNotice[]>([]);
+  const [roomMeta, setRoomMeta] = useState<RoomMeta | null>(null);
+  const [pendingRoomName, setPendingRoomName] = useState<{
+    name: string | null;
+  } | null>(null);
+  const roomRenameIdRef = useRef(0);
+  // Bumped on every socket open so meta changes missed while disconnected
+  // (their broadcast went to no one) are refetched after reconnect.
+  const [metaFetchKey, setMetaFetchKey] = useState(0);
+  const [excalidrawAPI, setExcalidrawAPI] =
+    useState<ExcalidrawImperativeAPI | null>(null);
   const [initialAccessToken] = useState<string | null>(() =>
     readStoredAccessToken(drawId)
   );
@@ -217,6 +285,10 @@ const ExcalidrawComponent = () => {
   const updateAccessState = useCallback((next: RoomAccessState) => {
     accessRef.current = next;
     setAccessState(next);
+  }, []);
+
+  const applyServerRoomMeta = useCallback((incoming: RoomMeta) => {
+    setRoomMeta((current) => mergeRoomMeta(current, incoming));
   }, []);
 
   const clearAccessToken = useCallback(() => {
@@ -250,7 +322,10 @@ const ExcalidrawComponent = () => {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const sendEventRef = useRef<((event: BufferEventType) => void) | null>(null);
 
+  useHandleLibrary({ excalidrawAPI, adapter: LIBRARY_STORAGE_ADAPTER });
+
   const hydratedRef = useRef(false);
+  const [hydrated, setHydrated] = useState(false);
   const pendingSnapshotRef = useRef<ExcalidrawElementChange | null>(null);
   const baseElementsRef = useRef<Map<string, SyncElement>>(new Map());
   const baseFilesRef = useRef<Map<string, SyncFile>>(new Map());
@@ -274,6 +349,43 @@ const ExcalidrawComponent = () => {
   const activeDownloadsRef = useRef<Map<string, DownloadTask>>(new Map());
   const abortAllTransfersRef = useRef<() => void>(() => {});
   const cursorTimestampsRef = useRef<Map<string, number>>(new Map());
+  const lastPointerRef = useRef<{
+    x: number;
+    y: number;
+    tool: "pointer" | "laser";
+    button: "up" | "down";
+  } | null>(null);
+  /** Remote users following this local user (from received `follow` frames). */
+  const followersRef = useRef<Set<string>>(new Set());
+  /** Remote user this local user is currently following. */
+  const followedUserIdRef = useRef<string | null>(null);
+  const viewportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastViewportSentAtRef = useRef(0);
+
+  /**
+   * Keep the local user in Excalidraw's collaborator map so the avatar list
+   * shows them with their current display name (or Guest fallback).
+   */
+  const syncLocalCollaborator = useCallback(
+    (api: ExcalidrawImperativeAPI, name: string | null) => {
+      const selfId = userId as SocketId;
+      const collaborators = new Map(api.getAppState().collaborators);
+      const existing = collaborators.get(selfId);
+      const profile = getRemoteCollaboratorProfile(userId, name);
+      const localCollaborator: Collaborator = {
+        ...existing,
+        ...profile,
+        socketId: selfId,
+        isCurrentUser: true,
+      };
+      collaborators.set(selfId, localCollaborator);
+      api.updateScene({
+        collaborators,
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    },
+    [userId]
+  );
 
   const flushLocalChanges = () => {
     const api = apiRef.current;
@@ -976,6 +1088,7 @@ const ExcalidrawComponent = () => {
     }
 
     hydratedRef.current = true;
+    setHydrated(true);
     clearPersistenceRetry();
     persistenceRetryAttemptRef.current = 0;
     clearRecoveredServerNotices();
@@ -993,6 +1106,136 @@ const ExcalidrawComponent = () => {
     scheduleSync();
   };
 
+  const clearViewportTimer = () => {
+    if (viewportTimerRef.current !== null) {
+      clearTimeout(viewportTimerRef.current);
+      viewportTimerRef.current = null;
+    }
+  };
+
+  const sendViewportNow = () => {
+    const api = apiRef.current;
+    const send = sendEventRef.current;
+    if (!api || !send || followersRef.current.size === 0) {
+      return;
+    }
+    const appState = api.getAppState();
+    const bounds = computeViewportBounds({
+      scrollX: appState.scrollX,
+      scrollY: appState.scrollY,
+      zoom: appState.zoom.value,
+      width: appState.width,
+      height: appState.height,
+    });
+    lastViewportSentAtRef.current = Date.now();
+    send({
+      type: "viewport",
+      data: { userId, bounds },
+    });
+  };
+
+  /**
+   * Broadcast the local visible scene bounds while followers exist, at most
+   * once per VIEWPORT_MIN_SEND_INTERVAL_MS with a trailing send.
+   */
+  const scheduleViewportBroadcast = () => {
+    if (followersRef.current.size === 0) {
+      return;
+    }
+    const elapsed = Date.now() - lastViewportSentAtRef.current;
+    if (elapsed >= VIEWPORT_MIN_SEND_INTERVAL_MS) {
+      clearViewportTimer();
+      sendViewportNow();
+      return;
+    }
+    if (viewportTimerRef.current === null) {
+      viewportTimerRef.current = setTimeout(() => {
+        viewportTimerRef.current = null;
+        sendViewportNow();
+      }, VIEWPORT_MIN_SEND_INTERVAL_MS - elapsed);
+    }
+  };
+
+  const syncFollowedByState = () => {
+    const api = apiRef.current;
+    if (!api) {
+      return;
+    }
+    api.updateScene({
+      appState: {
+        followedBy: new Set<SocketId>(
+          Array.from(followersRef.current, (id) => id as SocketId)
+        ),
+      },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+  };
+
+  const handleFollowEvent = (event: FollowEvent) => {
+    if (event.data.targetUserId !== userId) {
+      return;
+    }
+    if (event.data.action === "follow") {
+      followersRef.current.add(event.data.userId);
+      cursorTimestampsRef.current.set(event.data.userId, Date.now());
+      syncFollowedByState();
+      scheduleViewportBroadcast();
+      return;
+    }
+    followersRef.current.delete(event.data.userId);
+    syncFollowedByState();
+    if (followersRef.current.size === 0) {
+      clearViewportTimer();
+    }
+  };
+
+  const handleViewportEvent = (event: ViewportEvent) => {
+    if (followedUserIdRef.current !== event.data.userId) {
+      return;
+    }
+    const api = apiRef.current;
+    if (!api) {
+      return;
+    }
+    // Panning/zooming keeps the followed collaborator alive.
+    cursorTimestampsRef.current.set(event.data.userId, Date.now());
+    const appState = api.getAppState();
+    const fitted = fitViewportBounds({
+      bounds: event.data.bounds,
+      width: appState.width,
+      height: appState.height,
+    });
+    api.updateScene({
+      appState: {
+        scrollX: fitted.scrollX,
+        scrollY: fitted.scrollY,
+        zoom: { value: fitted.zoom as NormalizedZoomValue },
+      },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+  };
+
+  const handleUserFollow = (payload: OnUserFollowedPayload) => {
+    const targetUserId = payload.userToFollow.socketId;
+    if (!targetUserId || targetUserId === userId) {
+      return;
+    }
+    const followAction = payload.action === "FOLLOW" ? "follow" : "unfollow";
+    if (followAction === "follow") {
+      followedUserIdRef.current = targetUserId;
+    } else if (followedUserIdRef.current === targetUserId) {
+      followedUserIdRef.current = null;
+    }
+    sendEventRef.current?.({
+      type: "follow",
+      data: {
+        userId,
+        targetUserId,
+        action: followAction,
+      },
+    });
+  };
+
   const handlePointerEvent = (event: PointerEvent) => {
     const api = apiRef.current;
     if (!api || event.data.userId === userId) {
@@ -1001,15 +1244,20 @@ const ExcalidrawComponent = () => {
     const collaborators = new Map(api.getAppState().collaborators);
     const socketId = event.data.userId as SocketId;
     const existing = collaborators.get(socketId);
-    const profile = getRemoteCollaboratorProfile(event.data.userId);
+    const profile = getRemoteCollaboratorProfile(
+      event.data.userId,
+      event.data.username
+    );
     collaborators.set(socketId, {
       ...existing,
       ...profile,
+      socketId,
       pointer: {
         x: event.data.x,
         y: event.data.y,
-        tool: "pointer",
+        tool: event.data.tool ?? "pointer",
       },
+      button: event.data.button ?? "up",
     });
     cursorTimestampsRef.current.set(event.data.userId, Date.now());
     api.updateScene({
@@ -1028,6 +1276,11 @@ const ExcalidrawComponent = () => {
     persistenceRetryAttemptRef.current = 0;
     clearRecoveredServerNotices();
     requeueNetworkFailedUploadsRef.current();
+    setMetaFetchKey((key) => key + 1);
+    if (followersRef.current.size > 0) {
+      lastViewportSentAtRef.current = 0;
+      scheduleViewportBroadcast();
+    }
     if (hydratedRef.current) {
       scheduleSync();
     }
@@ -1036,6 +1289,10 @@ const ExcalidrawComponent = () => {
   const handleMessage = (event: ServerMessage) => {
     if (event.type === "pointer") {
       handlePointerEvent(event);
+    } else if (event.type === "follow") {
+      handleFollowEvent(event);
+    } else if (event.type === "viewport") {
+      handleViewportEvent(event);
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
     } else if (event.type === "auth") {
@@ -1056,6 +1313,8 @@ const ExcalidrawComponent = () => {
       } else {
         suppressNextAutoDowngradeRef.current = false;
       }
+    } else if (event.type === "meta") {
+      applyServerRoomMeta({ name: event.name, updatedAt: event.updatedAt });
     } else if (event.type === "error") {
       if (
         (event.code === "INVALID_TOKEN" ||
@@ -1299,12 +1558,131 @@ const ExcalidrawComponent = () => {
   }, [sendEvent]);
 
   useEffect(() => {
+    const handleDisplayNameChange = (event: Event) => {
+      const detail = (event as CustomEvent<DisplayNameChangeDetail>).detail;
+      if (detail && typeof detail === "object" && "name" in detail) {
+        setDisplayNameState(detail.name ?? null);
+      } else {
+        setDisplayNameState(getDisplayName());
+      }
+    };
+    window.addEventListener(DISPLAY_NAME_CHANGE_EVENT, handleDisplayNameChange);
+    return () =>
+      window.removeEventListener(
+        DISPLAY_NAME_CHANGE_EVENT,
+        handleDisplayNameChange
+      );
+  }, []);
+
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api) {
+      return;
+    }
+    syncLocalCollaborator(api, displayName);
+  }, [displayName, syncLocalCollaborator]);
+
+  useEffect(() => {
+    const lastPointer = lastPointerRef.current;
+    if (!lastPointer) {
+      return;
+    }
+    sendEventRef.current?.(
+      buildLocalPointerEvent(
+        userId,
+        lastPointer,
+        lastPointer.button,
+        displayName
+      )
+    );
+  }, [displayName, userId]);
+
+  // Presence heartbeat: idle peers (e.g. a follower watching, or a presenter
+  // who stops moving) would otherwise expire after CURSOR_TTL_MS and silently
+  // break follow mode. Re-announce the last pointer and, while followed, the
+  // current viewport so liveness timestamps stay fresh.
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const lastPointer = lastPointerRef.current;
+      if (lastPointer) {
+        sendEventRef.current?.(
+          buildLocalPointerEvent(
+            userId,
+            lastPointer,
+            "up",
+            displayNameRef.current
+          )
+        );
+      }
+      // A passive follower may never have moved its pointer; re-announcing
+      // the follow keeps it registered (and alive) on the leader's side.
+      const followed = followedUserIdRef.current;
+      if (followed) {
+        sendEventRef.current?.({
+          type: "follow",
+          data: { userId, targetUserId: followed, action: "follow" },
+        });
+      }
+      if (followersRef.current.size > 0) {
+        sendViewportNow();
+      }
+    }, PRESENCE_HEARTBEAT_MS);
+    return () => clearInterval(interval);
+    // sendViewportNow only reads refs and userId.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
+
+  useEffect(() => {
     const handleOnline = () => {
       requeueNetworkFailedUploadsRef.current();
     };
     window.addEventListener("online", handleOnline);
     return () => window.removeEventListener("online", handleOnline);
   }, []);
+
+  useEffect(() => {
+    if (metaFetchKey === 0) {
+      return;
+    }
+    const controller = new AbortController();
+    let active = true;
+    fetchRoomMeta(drawId, controller.signal)
+      .then((meta) => {
+        if (active) {
+          applyServerRoomMeta(meta);
+        }
+      })
+      .catch(() => {
+        // Best-effort: aborts and network failures keep the current label
+        // until a live meta broadcast or the next reconnect.
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [drawId, metaFetchKey, applyServerRoomMeta]);
+
+  const roomName =
+    pendingRoomName !== null ? pendingRoomName.name : roomMeta?.name ?? null;
+  const hasRoomMeta = roomMeta !== null || pendingRoomName !== null;
+
+  useEffect(() => {
+    if (!hasRoomMeta) {
+      return;
+    }
+    recordRecentRoom(drawId, roomName);
+  }, [drawId, hasRoomMeta, roomName]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const previousTitle = document.title;
+    document.title = formatRoomTitle(drawId, roomName);
+    return () => {
+      document.title = previousTitle;
+    };
+  }, [drawId, roomName]);
 
   useEffect(() => {
     const sweep = () => {
@@ -1314,18 +1692,38 @@ const ExcalidrawComponent = () => {
       }
       const now = Date.now();
       const collaborators = new Map(api.getAppState().collaborators);
-      let changed = collaborators.delete(userId as SocketId);
+      let changed = false;
+      let followersChanged = false;
       for (const [id, timestamp] of cursorTimestampsRef.current) {
         if (now - timestamp > CURSOR_TTL_MS) {
           cursorTimestampsRef.current.delete(id);
+          const wasFollower = followersRef.current.delete(id);
+          if (wasFollower) {
+            followersChanged = true;
+          }
+          if (id === followedUserIdRef.current) {
+            followedUserIdRef.current = null;
+          }
           if (collaborators.delete(id as SocketId)) {
             changed = true;
           }
+          if (wasFollower && followersRef.current.size === 0) {
+            clearViewportTimer();
+          }
         }
       }
-      if (changed) {
+      if (changed || followersChanged) {
         api.updateScene({
           collaborators,
+          ...(followersChanged
+            ? {
+                appState: {
+                  followedBy: new Set<SocketId>(
+                    Array.from(followersRef.current, (id) => id as SocketId)
+                  ),
+                },
+              }
+            : {}),
           captureUpdate: CaptureUpdateAction.NEVER,
         });
       }
@@ -1344,6 +1742,10 @@ const ExcalidrawComponent = () => {
         clearTimeout(persistenceRetryTimerRef.current);
         persistenceRetryTimerRef.current = null;
       }
+      if (viewportTimerRef.current !== null) {
+        clearTimeout(viewportTimerRef.current);
+        viewportTimerRef.current = null;
+      }
       abortAllTransfersRef.current();
     },
     []
@@ -1351,10 +1753,55 @@ const ExcalidrawComponent = () => {
 
   const handleApiReady = (api: ExcalidrawImperativeAPI) => {
     apiRef.current = api;
+    // Excalidraw invokes this during its render, so defer the parent state
+    // update that feeds the library persistence hook.
+    queueMicrotask(() => {
+      if (apiRef.current === api) {
+        setExcalidrawAPI(api);
+      }
+    });
+    // Excalidraw 0.18 declares an `onUserFollow` prop but only emits follow
+    // changes through this imperative API callback.
+    api.onUserFollow(handleUserFollow);
     const pending = pendingSnapshotRef.current;
     if (pending) {
       pendingSnapshotRef.current = null;
       applyRemoteSnapshot(pending);
+    }
+    // Excalidraw mounts after its async language initialization, so the
+    // display-name sync effect may have run before the API existed. Defer
+    // state updates until after App finishes mounting.
+    window.setTimeout(() => {
+      if (apiRef.current !== api) {
+        return;
+      }
+      syncLocalCollaborator(api, displayNameRef.current);
+      if (followersRef.current.size > 0) {
+        syncFollowedByState();
+        scheduleViewportBroadcast();
+      }
+    }, 0);
+  };
+
+  const handleRenameRoom = async (
+    nextName: string | null
+  ): Promise<RoomNameSaveResult> => {
+    const renameId = roomRenameIdRef.current + 1;
+    roomRenameIdRef.current = renameId;
+    setPendingRoomName({ name: nextName });
+    try {
+      const token = accessRef.current.protected ? accessTokenRef.current : null;
+      const saved = await updateRoomMeta(drawId, nextName, token);
+      applyServerRoomMeta(saved);
+      if (roomRenameIdRef.current === renameId) {
+        setPendingRoomName(null);
+      }
+      return { ok: true };
+    } catch (error) {
+      if (roomRenameIdRef.current === renameId) {
+        setPendingRoomName(null);
+      }
+      return { ok: false, message: mapRoomNameErrorMessage(error) };
     }
   };
 
@@ -1364,33 +1811,47 @@ const ExcalidrawComponent = () => {
     <div style={{ height: "100vh", width: "100%" }}>
       <div className="excal-client-hud">
         <ConnectionBadge status={connectionStatus} />
+        <RoomName
+          name={roomName}
+          canEdit={canEdit}
+          onRename={handleRenameRoom}
+        />
         <AccessControl
           access={access}
           onUnlock={handleUnlockAccess}
           onSetPassphrase={handleSetPassphrase}
           onRemovePassphrase={handleRemovePassphrase}
         />
+        <DisplayNameControl userId={userId} displayName={displayName} />
+        <ShareButton
+          onCopied={() => pushNotice(createShareLinkCopiedNotice())}
+        />
       </div>
+      <RoomLoading visible={!hydrated} />
       <NoticeToasts notices={notices} onDismiss={handleDismissNotice} />
       <Excalidraw
         excalidrawAPI={handleApiReady}
+        isCollaborating
         viewModeEnabled={!canEdit}
+        aiEnabled={false}
         onChange={() => {
           if (hydratedRef.current) {
             scheduleSync();
           }
         }}
-        onPointerUpdate={(payload) => {
+        onPointerUpdate={({ pointer, button }) => {
+          lastPointerRef.current = {
+            x: pointer.x,
+            y: pointer.y,
+            tool: pointer.tool,
+            button,
+          };
           sendEvent(
-            PointerEventSchema.parse({
-              type: "pointer",
-              data: {
-                userId,
-                x: payload.pointer.x,
-                y: payload.pointer.y,
-              },
-            })
+            buildLocalPointerEvent(userId, pointer, button, displayName)
           );
+        }}
+        onScrollChange={() => {
+          scheduleViewportBroadcast();
         }}
       />
     </div>

@@ -16,6 +16,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
   MAX_CONNECTIONS_PER_ROOM,
+  MAX_ROOM_NAME_LENGTH,
   MAX_UPLOAD_FILE_BYTES,
   PASSPHRASE_MAX_LENGTH,
   PROTOCOL_LIMITS,
@@ -328,6 +329,7 @@ type ElementChangeMessage = Extract<
   ServerMessage,
   { type: "elementChange" }
 >;
+type MetaMessage = Extract<ServerMessage, { type: "meta" }>;
 type ErrorMessage = Extract<ServerMessage, { type: "error" }>;
 
 const requestSetup = async (
@@ -378,6 +380,9 @@ const baseUrl = (): string => `http://127.0.0.1:${port}`;
 const roomAuthUrl = (roomId: string): string =>
   `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/auth`;
 
+const roomMetaUrl = (roomId: string): string =>
+  `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/meta`;
+
 const roomFileUrl = (roomId: string, fileId: string): string =>
   `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}`;
 
@@ -420,6 +425,27 @@ const deleteAuth = (roomId: string, bearer?: string): Promise<Response> => {
 
 const getAuth = (roomId: string): Promise<Response> =>
   fetch(roomAuthUrl(roomId));
+
+const getMeta = (roomId: string): Promise<Response> =>
+  fetch(roomMetaUrl(roomId));
+
+const setMeta = (
+  roomId: string,
+  name: string | null,
+  bearer?: string
+): Promise<Response> => {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (bearer !== undefined) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+  return fetch(roomMetaUrl(roomId), {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ name }),
+  });
+};
 
 const uploadFile = (
   roomId: string,
@@ -839,6 +865,166 @@ const tests: TestDefinition[] = [
       assert.deepEqual(snapshot.data, []);
       assert.deepEqual(snapshot.files, {});
       assert.equal(snapshot.revision, 0);
+    },
+  },
+  {
+    name: "pointer metadata (tool, button, username) relays intact",
+    run: async () => {
+      const room = uniqueRoom("pointer-meta");
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+
+      const metadata = {
+        userId: "user-a",
+        x: 12.5,
+        y: -3.25,
+        tool: "laser",
+        button: "down",
+        username: "Alice",
+      };
+      a.sendJson({ type: "pointer", data: metadata });
+      const pointer = await b.nextMessage(
+        (message) => message.type === "pointer"
+      );
+      assert.equal(pointer.type, "pointer");
+      if (pointer.type === "pointer") {
+        assert.deepEqual(pointer.data, metadata);
+      }
+      await a.expectNoMessage();
+
+      // Legacy frames without optional metadata remain valid and relay as-is.
+      a.sendJson({
+        type: "pointer",
+        data: { userId: "user-a", x: 1, y: 2 },
+      });
+      const legacy = await b.nextMessage(
+        (message) => message.type === "pointer"
+      );
+      if (legacy.type === "pointer") {
+        assert.deepEqual(legacy.data, { userId: "user-a", x: 1, y: 2 });
+      }
+      await a.expectNoMessage();
+    },
+  },
+  {
+    name: "follow and viewport relay to peers only, reject invalid viewport bounds, and allow viewers",
+    run: async () => {
+      const room = uniqueRoom("follow-viewport");
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      const c = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+      await requestSetup(c);
+
+      const pointerMetadata = {
+        userId: "user-a",
+        x: 1,
+        y: 2,
+        tool: "laser",
+        button: "down",
+        username: "Alice",
+      };
+      const followFrame = {
+        type: "follow",
+        data: { userId: "user-a", targetUserId: "user-b", action: "follow" },
+      };
+      a.sendJson(followFrame);
+      const [bFollow, cFollow] = await Promise.all([
+        b.nextMessage((message) => message.type === "follow"),
+        c.nextMessage((message) => message.type === "follow"),
+      ]);
+      assert.deepEqual(bFollow, followFrame);
+      assert.deepEqual(cFollow, followFrame);
+      await a.expectNoMessage();
+
+      const unfollowFrame = {
+        type: "follow",
+        data: {
+          userId: "user-a",
+          targetUserId: "user-b",
+          action: "unfollow",
+        },
+      };
+      a.sendJson(unfollowFrame);
+      const [bUnfollow, cUnfollow] = await Promise.all([
+        b.nextMessage((message) => message.type === "follow"),
+        c.nextMessage((message) => message.type === "follow"),
+      ]);
+      assert.deepEqual(bUnfollow, unfollowFrame);
+      assert.deepEqual(cUnfollow, unfollowFrame);
+      await a.expectNoMessage();
+
+      const viewportFrame = {
+        type: "viewport",
+        data: { userId: "user-b", bounds: [-100, -50, 300.5, 250] },
+      };
+      b.sendJson(viewportFrame);
+      const [aViewport, cViewport] = await Promise.all([
+        a.nextMessage((message) => message.type === "viewport"),
+        c.nextMessage((message) => message.type === "viewport"),
+      ]);
+      assert.deepEqual(aViewport, viewportFrame);
+      assert.deepEqual(cViewport, viewportFrame);
+      await b.expectNoMessage();
+
+      // Invalid viewport bounds return an error only to the sender.
+      for (const bounds of [
+        [10, 0, 5, 10],
+        [0, 10, 10, 5],
+        [0, 0, 10],
+        [0, 0, "10", 10],
+      ]) {
+        b.sendJson({
+          type: "viewport",
+          data: { userId: "user-b", bounds },
+        });
+        await expectErrorCode(b, "INVALID_PAYLOAD");
+      }
+      await Promise.all([a.expectNoMessage(), c.expectNoMessage()]);
+
+      // Ephemeral follow/viewport frames are never persisted in room state.
+      const d = track(await connect(port, room));
+      const snapshot = await requestSetup(d);
+      assert.deepEqual(snapshot.data, []);
+      assert.deepEqual(snapshot.files, {});
+      assert.equal(snapshot.revision, 0);
+
+      // Viewers on a protected room can still send pointer/follow/viewport.
+      const viewerRoom = uniqueRoom("follow-viewer");
+      const protect = await setAuth(viewerRoom, "viewer passphrase");
+      assert.equal(protect.status, 200);
+      const v1 = track(await connect(port, viewerRoom));
+      const v2 = track(await connect(port, viewerRoom));
+      const v1Snapshot = await requestSetup(v1);
+      const v2Snapshot = await requestSetup(v2);
+      assert.equal(v1Snapshot.auth?.role, "viewer");
+      assert.equal(v2Snapshot.auth?.role, "viewer");
+
+      v1.sendJson({ type: "pointer", data: pointerMetadata });
+      const viewerPointer = await v2.nextMessage(
+        (message) => message.type === "pointer"
+      );
+      if (viewerPointer.type === "pointer") {
+        assert.deepEqual(viewerPointer.data, pointerMetadata);
+      }
+      await v1.expectNoMessage();
+
+      v1.sendJson(followFrame);
+      const viewerFollow = await v2.nextMessage(
+        (message) => message.type === "follow"
+      );
+      assert.deepEqual(viewerFollow, followFrame);
+      await v1.expectNoMessage();
+
+      v1.sendJson(viewportFrame);
+      const viewerViewport = await v2.nextMessage(
+        (message) => message.type === "viewport"
+      );
+      assert.deepEqual(viewerViewport, viewportFrame);
+      await v1.expectNoMessage();
     },
   },
   {
@@ -1763,6 +1949,247 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "room meta GET/PUT, broadcasts, validation, auth, method handling, and rate limit",
+    run: async () => {
+      const room = uniqueRoom("meta");
+      const url = roomMetaUrl(room);
+
+      const expectMeta = async (socket: TestSocket): Promise<MetaMessage> => {
+        const message = await socket.nextMessage(
+          (candidate) => candidate.type === "meta"
+        );
+        assert.equal(message.type, "meta");
+        return message as MetaMessage;
+      };
+
+      const empty = await getMeta(room);
+      assert.equal(empty.status, 200);
+      assert.match(
+        empty.headers.get("content-type") ?? "",
+        /application\/json/
+      );
+      assert.equal(empty.headers.get("access-control-allow-origin"), "*");
+      assert.deepEqual(await readJson(empty), { name: null, updatedAt: null });
+
+      const origin = "https://meta-client.example";
+      const preflight = await fetch(url, {
+        method: "OPTIONS",
+        headers: { Origin: origin, "Access-Control-Request-Method": "PUT" },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(
+        preflight.headers.get("access-control-allow-origin"),
+        origin
+      );
+
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+
+      const put = await setMeta(room, "  Team Board  ");
+      assert.equal(put.status, 200);
+      assert.equal(put.headers.get("access-control-allow-origin"), "*");
+      const putBody = await readJson<{
+        name: string | null;
+        updatedAt: number | null;
+      }>(put);
+      assert.equal(putBody.name, "Team Board");
+      assert.equal(typeof putBody.updatedAt, "number");
+
+      const [broadcastA, broadcastB] = await Promise.all([
+        expectMeta(a),
+        expectMeta(b),
+      ]);
+      assert.deepEqual(broadcastA, {
+        type: "meta",
+        name: "Team Board",
+        updatedAt: putBody.updatedAt,
+      });
+      assert.deepEqual(broadcastB, broadcastA);
+
+      const fetched = await getMeta(room);
+      assert.equal(fetched.status, 200);
+      assert.deepEqual(await readJson(fetched), putBody);
+
+      const idempotent = await setMeta(room, "Team Board");
+      assert.equal(idempotent.status, 200);
+      assert.deepEqual(await readJson(idempotent), putBody);
+      await a.expectNoMessage((message) => message.type === "meta");
+
+      for (const invalidName of [
+        "a".repeat(MAX_ROOM_NAME_LENGTH + 1),
+        "bad\nname",
+        "bad\u0000name",
+        "del\u007fname",
+      ]) {
+        const response = await setMeta(room, invalidName);
+        assert.equal(response.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(response)).code,
+          "INVALID_ROOM_NAME"
+        );
+      }
+
+      const badShape = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "No name" }),
+      });
+      assert.equal(badShape.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badShape)).code,
+        "INVALID_BODY"
+      );
+
+      const badJson = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: "{not-json",
+      });
+      assert.equal(badJson.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badJson)).code,
+        "INVALID_BODY"
+      );
+
+      const tooLarge = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "x".repeat(4 * 1024) }),
+      });
+      assert.equal(tooLarge.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(tooLarge)).code,
+        "INVALID_BODY"
+      );
+
+      const unchanged = await getMeta(room);
+      assert.deepEqual(await readJson(unchanged), putBody);
+
+      const renamed = await setMeta(room, "Renamed Board");
+      assert.equal(renamed.status, 200);
+      const renamedBody = await readJson<{
+        name: string | null;
+        updatedAt: number | null;
+      }>(renamed);
+      assert.equal(renamedBody.name, "Renamed Board");
+      assert.equal(typeof renamedBody.updatedAt, "number");
+      const [renamedA, renamedB] = await Promise.all([
+        expectMeta(a),
+        expectMeta(b),
+      ]);
+      assert.equal(renamedA.name, "Renamed Board");
+      assert.equal(renamedA.updatedAt, renamedBody.updatedAt);
+      assert.deepEqual(renamedB, renamedA);
+
+      const cleared = await setMeta(room, null);
+      assert.equal(cleared.status, 200);
+      const clearedBody = await readJson<{
+        name: string | null;
+        updatedAt: number | null;
+      }>(cleared);
+      assert.equal(clearedBody.name, null);
+      assert.equal(typeof clearedBody.updatedAt, "number");
+      const [clearedA, clearedB] = await Promise.all([
+        expectMeta(a),
+        expectMeta(b),
+      ]);
+      assert.equal(clearedA.name, null);
+      assert.equal(clearedA.updatedAt, clearedBody.updatedAt);
+      assert.deepEqual(clearedB, clearedA);
+
+      const afterClear = await getMeta(room);
+      assert.deepEqual(await readJson(afterClear), clearedBody);
+
+      const whitespaceOnly = await setMeta(room, "   ");
+      assert.equal(whitespaceOnly.status, 200);
+      assert.equal(
+        (await readJson<{ name: string | null }>(whitespaceOnly)).name,
+        null
+      );
+
+      const deletedMethod = await fetch(url, { method: "DELETE" });
+      assert.equal(deletedMethod.status, 405);
+      assert.equal(deletedMethod.headers.get("allow"), "GET, PUT");
+      assert.equal(
+        (await readJson<{ code: string }>(deletedMethod)).code,
+        "METHOD_NOT_ALLOWED"
+      );
+
+      const longRoom = "a".repeat(PROTOCOL_LIMITS.maxIdLength + 1);
+      const badRoom = await fetch(`${baseUrl()}/api/rooms/${longRoom}/meta`);
+      assert.equal(badRoom.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badRoom)).code,
+        "INVALID_ROOM_ID"
+      );
+
+      const protectedRoom = uniqueRoom("meta-protected");
+      const token = "meta protected passphrase";
+      const protect = await setAuth(protectedRoom, token);
+      assert.equal(protect.status, 200);
+      const viewer = track(await connect(port, protectedRoom));
+      await requestSetup(viewer);
+
+      const protectedGet = await getMeta(protectedRoom);
+      assert.equal(protectedGet.status, 200);
+      assert.deepEqual(await readJson(protectedGet), {
+        name: null,
+        updatedAt: null,
+      });
+
+      const noBearer = await setMeta(protectedRoom, "Blocked name");
+      assert.equal(noBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noBearer)).code,
+        "INVALID_TOKEN"
+      );
+
+      const wrongBearer = await setMeta(
+        protectedRoom,
+        "Wrong bearer name",
+        "wrong passphrase"
+      );
+      assert.equal(wrongBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongBearer)).code,
+        "INVALID_TOKEN"
+      );
+
+      const authorized = await setMeta(protectedRoom, "Secret board", token);
+      assert.equal(authorized.status, 200);
+      const authorizedBody = await readJson<{
+        name: string | null;
+        updatedAt: number | null;
+      }>(authorized);
+      assert.equal(authorizedBody.name, "Secret board");
+      assert.equal(typeof authorizedBody.updatedAt, "number");
+      const protectedBroadcast = await expectMeta(viewer);
+      assert.equal(protectedBroadcast.name, "Secret board");
+      assert.equal(protectedBroadcast.updatedAt, authorizedBody.updatedAt);
+
+      const limitedRoom = uniqueRoom("meta-limit");
+      for (let index = 0; index < 30; index += 1) {
+        const response = await setMeta(limitedRoom, "Same board");
+        assert.equal(response.status, 200);
+        await response.arrayBuffer();
+      }
+      const limited = await setMeta(limitedRoom, "Same board");
+      assert.equal(limited.status, 429);
+      const limitedBody = await readJson<{
+        code: string;
+        retryAfterSeconds: number;
+      }>(limited);
+      assert.equal(limitedBody.code, "RATE_LIMITED");
+      assert.ok(limitedBody.retryAfterSeconds >= 1);
+      assert.equal(
+        limited.headers.get("retry-after"),
+        String(limitedBody.retryAfterSeconds)
+      );
+    },
+  },
+  {
     name: "WS burst hits RATE_LIMITED with retryAfterMs and recovers after refill",
     run: async () => {
       const room = uniqueRoom("ws-rate");
@@ -1792,8 +2219,24 @@ const tests: TestDefinition[] = [
       }
       assert.ok(typeof limited.retryAfterMs === "number");
       assert.ok(limited.retryAfterMs > 0);
-      await sleep(150);
-      const snapshot = await requestSetup(socket);
+      // Frames already queued in the socket keep draining the bucket after the
+      // sender stops (a large backlog on slow CI), so a single setup can still
+      // be rate limited. Retry until the bucket refills and setup succeeds.
+      const deadline = Date.now() + 15_000;
+      let snapshot: ElementChangeMessage | null = null;
+      while (!snapshot) {
+        assert.ok(Date.now() < deadline, "setup stayed rate limited");
+        await sleep(Math.max(150, limited.retryAfterMs));
+        socket.sendRaw("setup");
+        try {
+          snapshot = (await socket.nextMessage(
+            (candidate) => candidate.type === "elementChange",
+            1500
+          )) as ElementChangeMessage;
+        } catch {
+          // Setup was dropped as RATE_LIMITED; wait for more refill.
+        }
+      }
       assert.equal(snapshot.revision, 0);
       assert.deepEqual(snapshot.data, []);
     },
@@ -1847,7 +2290,7 @@ const tests: TestDefinition[] = [
     },
   },
   {
-    name: "auth and fileRefs persist across restart while files remain downloadable",
+    name: "auth, meta, and fileRefs persist across restart while files remain downloadable",
     run: async () => {
       const room = uniqueRoom("persist-sec");
       const token = "persisted room passphrase";
@@ -1876,6 +2319,15 @@ const tests: TestDefinition[] = [
         assert.equal(initialBroadcast.revision, 1);
         assert.deepEqual(initialBroadcast.fileRefs, { [ref.id]: ref });
       }
+      const metaBeforeProtect = await setMeta(room, "Persisted board");
+      assert.equal(metaBeforeProtect.status, 200);
+      const metaBeforeRestart = await readJson<{
+        name: string | null;
+        updatedAt: number | null;
+      }>(metaBeforeProtect);
+      assert.equal(metaBeforeRestart.name, "Persisted board");
+      assert.equal(typeof metaBeforeRestart.updatedAt, "number");
+
       const protect = await setAuth(room, token);
       assert.equal(protect.status, 200);
       await nextAuthState(a, { protected: true, role: "viewer" });
@@ -1885,6 +2337,9 @@ const tests: TestDefinition[] = [
       const authAfterRestart = await getAuth(room);
       assert.equal(authAfterRestart.status, 200);
       assert.deepEqual(await readJson(authAfterRestart), { protected: true });
+      const metaAfterRestart = await getMeta(room);
+      assert.equal(metaAfterRestart.status, 200);
+      assert.deepEqual(await readJson(metaAfterRestart), metaBeforeRestart);
       const fileAfterRestart = await fetchFile(room, "persist-ref");
       assert.equal(fileAfterRestart.status, 200);
       assert.deepEqual(
