@@ -2,6 +2,8 @@ import {
   BinaryFileSchema,
   ExcalidrawElementSchema,
   PROTOCOL_LIMITS,
+  StoredFileRefSchema,
+  type StoredFileRef,
   type SyncElement,
   type SyncFile,
 } from "./event.schema";
@@ -15,6 +17,7 @@ export interface PersistedScene {
   revision: number;
   elements: SyncElement[];
   files: Record<string, SyncFile>;
+  fileRefs: Record<string, StoredFileRef>;
 }
 
 export interface SceneStorageReader {
@@ -49,13 +52,30 @@ const sanitizeStoredFiles = (value: unknown): Record<string, SyncFile> => {
   return files;
 };
 
+const sanitizeStoredFileRefs = (
+  value: unknown
+): Record<string, StoredFileRef> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const fileRefs: Record<string, StoredFileRef> = {};
+  for (const item of Object.values(value as Record<string, unknown>)) {
+    const parsed = StoredFileRefSchema.safeParse(item);
+    if (parsed.success) {
+      fileRefs[parsed.data.id] = parsed.data;
+    }
+  }
+  return fileRefs;
+};
+
 /**
  * Load the canonical room scene.
  *
- * New rooms persist a `{ version, revision, elements, files }` object under
- * `"scene"`. Rooms created by older deployments stored only an elements array
- * under `"elements"`; when `"scene"` is absent we migrate that array into
- * memory (without deleting the legacy key) so existing drawings are kept.
+ * New rooms persist a `{ version, revision, elements, files, fileRefs }`
+ * object under `"scene"`. Rooms created by older deployments stored only an
+ * elements array under `"elements"`; when `"scene"` is absent we migrate that
+ * array into memory (without deleting the legacy key) so existing drawings are
+ * kept. Older `"scene"` records and legacy elements default `fileRefs` to `{}`.
  */
 export const loadSceneFromStorage = async (
   storage: SceneStorageReader
@@ -74,6 +94,7 @@ export const loadSceneFromStorage = async (
         revision,
         elements: sanitizeStoredElements(record.elements),
         files: sanitizeStoredFiles(record.files),
+        fileRefs: sanitizeStoredFileRefs(record.fileRefs),
       };
     }
   }
@@ -83,6 +104,7 @@ export const loadSceneFromStorage = async (
     revision: 0,
     elements: sanitizeStoredElements(legacyElements),
     files: {},
+    fileRefs: {},
   };
 };
 
@@ -91,6 +113,7 @@ export const toPersistedScene = (snapshot: SceneSnapshot): PersistedScene => ({
   revision: snapshot.revision,
   elements: snapshot.elements,
   files: snapshot.files,
+  fileRefs: snapshot.fileRefs,
 });
 
 /**
@@ -128,6 +151,14 @@ export const isSameFile = (a: SyncFile, b: SyncFile): boolean =>
   a.mimeType === b.mimeType &&
   a.dataURL === b.dataURL &&
   a.created === b.created &&
+  (a.version ?? 0) === (b.version ?? 0);
+
+export const isSameFileRef = (a: StoredFileRef, b: StoredFileRef): boolean =>
+  a.id === b.id &&
+  a.mimeType === b.mimeType &&
+  a.created === b.created &&
+  a.size === b.size &&
+  a.storage === b.storage &&
   (a.version ?? 0) === (b.version ?? 0);
 
 export const PERSISTENCE_RETRY_BASE_DELAY_MS = 500;
@@ -240,12 +271,22 @@ export interface SceneSnapshot {
   revision: number;
   elements: SyncElement[];
   files: Record<string, SyncFile>;
+  fileRefs: Record<string, StoredFileRef>;
 }
 
 export interface MergeSceneResult {
   snapshot: SceneSnapshot;
   changed: boolean;
 }
+
+type FileEntry =
+  | { kind: "file"; value: SyncFile; version: number }
+  | { kind: "ref"; value: StoredFileRef; version: number };
+
+const getFileVersion = (value: SyncFile | StoredFileRef): number =>
+  typeof (value as { version?: unknown }).version === "number"
+    ? ((value as { version: number }).version ?? 0)
+    : 0;
 
 /**
  * Merge an incoming (possibly partial/stale) element+files payload into the
@@ -254,14 +295,18 @@ export interface MergeSceneResult {
  * - Elements are merged per `id` using the Excalidraw conflict rule.
  * - Tombstones (`isDeleted: true`) are regular elements and are preserved.
  * - Elements missing from the incoming payload are kept.
- * - Files are merged per `id`; existing files are kept unless the incoming
- *   file has a strictly higher `version`.
+ * - Inline files and R2 file refs are merged per `id`; existing entries are
+ *   kept unless the incoming entry has a strictly higher `version`.
+ * - Inline file and R2 ref ids are resolved together: the higher version
+ *   wins across both maps, ties keep the existing entry, and the losing entry
+ *   is removed so an id lives in exactly one map.
  * - `revision` only increments when the canonical state actually changed.
  */
 export const mergeScene = (
   current: SceneSnapshot,
   incomingElements: readonly SyncElement[],
-  incomingFiles?: Record<string, SyncFile>
+  incomingFiles?: Record<string, SyncFile>,
+  incomingFileRefs?: Record<string, StoredFileRef>
 ): MergeSceneResult => {
   const nextElements = current.elements.slice();
   const indexById = new Map<string, number>();
@@ -286,30 +331,76 @@ export const mergeScene = (
     }
   }
 
-  let nextFiles = current.files;
-  let filesCloned = false;
-  if (incomingFiles) {
-    for (const incomingFile of Object.values(incomingFiles)) {
-      const existingFile = nextFiles[incomingFile.id];
-      const incomingVersion = incomingFile.version ?? 0;
-      const shouldAccept = !existingFile
-        ? true
-        : incomingVersion > (existingFile.version ?? 0);
-
-      if (!shouldAccept) {
-        continue;
-      }
-      if (!filesCloned) {
-        nextFiles = { ...current.files };
-        filesCloned = true;
-      }
-      nextFiles[incomingFile.id] = incomingFile;
-      changed = true;
+  const currentFiles = current.files ?? {};
+  const currentFileRefs = current.fileRefs ?? {};
+  const unifiedFiles = new Map<string, FileEntry>();
+  for (const file of Object.values(currentFiles)) {
+    unifiedFiles.set(file.id, {
+      kind: "file",
+      value: file,
+      version: getFileVersion(file),
+    });
+  }
+  for (const ref of Object.values(currentFileRefs)) {
+    const existing = unifiedFiles.get(ref.id);
+    if (!existing || getFileVersion(ref) > existing.version) {
+      unifiedFiles.set(ref.id, {
+        kind: "ref",
+        value: ref,
+        version: getFileVersion(ref),
+      });
     }
   }
 
-  if (!changed) {
+  let filesChanged = false;
+  const acceptFileEntry = (
+    incoming: SyncFile | StoredFileRef,
+    kind: FileEntry["kind"]
+  ): void => {
+    const existing = unifiedFiles.get(incoming.id);
+    const incomingVersion = getFileVersion(incoming);
+    if (existing && incomingVersion <= existing.version) {
+      return;
+    }
+    if (kind === "file") {
+      unifiedFiles.set(incoming.id, {
+        kind,
+        value: incoming as SyncFile,
+        version: incomingVersion,
+      });
+    } else {
+      unifiedFiles.set(incoming.id, {
+        kind,
+        value: incoming as StoredFileRef,
+        version: incomingVersion,
+      });
+    }
+    filesChanged = true;
+  };
+
+  if (incomingFiles) {
+    for (const incomingFile of Object.values(incomingFiles)) {
+      acceptFileEntry(incomingFile, "file");
+    }
+  }
+  if (incomingFileRefs) {
+    for (const incomingRef of Object.values(incomingFileRefs)) {
+      acceptFileEntry(incomingRef, "ref");
+    }
+  }
+
+  if (!changed && !filesChanged) {
     return { snapshot: current, changed: false };
+  }
+
+  const nextFiles: Record<string, SyncFile> = {};
+  const nextFileRefs: Record<string, StoredFileRef> = {};
+  for (const [id, entry] of unifiedFiles) {
+    if (entry.kind === "file") {
+      nextFiles[id] = entry.value;
+    } else {
+      nextFileRefs[id] = entry.value;
+    }
   }
 
   return {
@@ -318,6 +409,7 @@ export const mergeScene = (
       revision: current.revision + 1,
       elements: nextElements,
       files: nextFiles,
+      fileRefs: nextFileRefs,
     },
   };
 };

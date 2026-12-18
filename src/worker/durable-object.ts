@@ -57,6 +57,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     revision: 0,
     elements: [],
     files: {},
+    fileRefs: {},
   };
 
   /** Serializes message handling so reads/merges/writes are race-free. */
