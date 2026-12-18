@@ -176,6 +176,25 @@ describe("client feedback overlay layout", () => {
     expect(reducedMotionBlock).toContain("animation: none");
   });
 
+  test("loading indicator is non-blocking, centered, and respects reduced motion", () => {
+    const overlay = ruleBody(".excal-client-loading");
+    expect(overlay).toContain("position: fixed");
+    expect(overlay).toContain("inset: 0");
+    expect(overlay).toContain("pointer-events: none");
+    expect(overlay).toContain("display: flex");
+    expect(overlay).toContain("align-items: center");
+    expect(overlay).toContain("justify-content: center");
+    expect(overlay).toContain("animation: excal-client-loading-in");
+    expect(overlay).not.toContain("pointer-events: auto");
+
+    const leaving = ruleBody(".excal-client-loading--leaving");
+    expect(leaving).toContain("animation: excal-client-loading-out");
+
+    expect(reducedMotionBlock).toContain(".excal-client-loading {");
+    expect(reducedMotionBlock).toContain(".excal-client-loading--leaving {");
+    expect(reducedMotionBlock).toContain(".excal-client-loading__spinner {");
+  });
+
   test("notice cards stay interactive while the container ignores pointer events", () => {
     expect(ruleBody(".excal-client-notices")).toContain("pointer-events: none");
     expect(ruleBody(".excal-client-notice")).toContain("pointer-events: auto");

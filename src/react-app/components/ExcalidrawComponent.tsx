@@ -63,6 +63,7 @@ import { decodeRoomIdParam } from "../room-router";
 import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
 import NoticeToasts from "./NoticeToasts";
+import RoomLoading from "./RoomLoading";
 import {
   PointerEventSchema,
   type BufferEventType,
@@ -251,6 +252,7 @@ const ExcalidrawComponent = () => {
   const sendEventRef = useRef<((event: BufferEventType) => void) | null>(null);
 
   const hydratedRef = useRef(false);
+  const [hydrated, setHydrated] = useState(false);
   const pendingSnapshotRef = useRef<ExcalidrawElementChange | null>(null);
   const baseElementsRef = useRef<Map<string, SyncElement>>(new Map());
   const baseFilesRef = useRef<Map<string, SyncFile>>(new Map());
@@ -976,6 +978,7 @@ const ExcalidrawComponent = () => {
     }
 
     hydratedRef.current = true;
+    setHydrated(true);
     clearPersistenceRetry();
     persistenceRetryAttemptRef.current = 0;
     clearRecoveredServerNotices();
@@ -1371,6 +1374,7 @@ const ExcalidrawComponent = () => {
           onRemovePassphrase={handleRemovePassphrase}
         />
       </div>
+      <RoomLoading visible={!hydrated} />
       <NoticeToasts notices={notices} onDismiss={handleDismissNotice} />
       <Excalidraw
         excalidrawAPI={handleApiReady}
