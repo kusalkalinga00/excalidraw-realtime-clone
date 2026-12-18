@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import ExcalidrawComponent from "../../components/ExcalidrawComponent";
+import { decodeRoomIdParam } from "../../room-router";
 
 export const Route = createFileRoute("/excalidraw/$drawId")({
   component: RouteComponent,
@@ -7,5 +8,5 @@ export const Route = createFileRoute("/excalidraw/$drawId")({
 
 function RouteComponent() {
   const { drawId } = Route.useParams();
-  return <ExcalidrawComponent key={drawId} />;
+  return <ExcalidrawComponent key={decodeRoomIdParam(drawId)} />;
 }

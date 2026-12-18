@@ -13,6 +13,7 @@ import type {
   SocketId,
 } from "@excalidraw/excalidraw/types";
 import useBufferedWebSocket from "../hooks/socket";
+import { decodeRoomIdParam } from "../room-router";
 import {
   PointerEventSchema,
   type BufferEventType,
@@ -69,9 +70,10 @@ const toSyncElements = (elements: readonly unknown[]): SyncElement[] =>
   elements as SyncElement[];
 
 const ExcalidrawComponent = () => {
-  const { drawId } = useParams({
+  const { drawId: drawIdParam } = useParams({
     from: "/excalidraw/$drawId",
   });
+  const drawId = decodeRoomIdParam(drawIdParam);
 
   const [userId] = useState<string>(() => getTabUserId());
 
