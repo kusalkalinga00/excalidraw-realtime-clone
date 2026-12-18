@@ -898,6 +898,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
           protected: this.auth.protected,
           role: state.role,
           viewAccess: this.links.viewAccess,
+          ...(state.grant !== null ? { grant: state.grant } : {}),
         })
       );
     };
@@ -2021,12 +2022,13 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     return jsonResponse({ fileRef }, 201);
   }
 
-  private serializeAuthState(role: SocketRole): string {
+  private serializeAuthState(state: SocketAttachmentState): string {
     return JSON.stringify({
       type: "auth",
       protected: this.auth.protected,
-      role,
+      role: state.role,
       viewAccess: this.links.viewAccess,
+      ...(state.grant !== null ? { grant: state.grant } : {}),
     });
   }
 
@@ -2046,7 +2048,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       if (state.grant === null) {
         continue;
       }
-      this.sendSafely(session, this.serializeAuthState(state.role));
+      this.sendSafely(session, this.serializeAuthState(state));
     }
   }
 
@@ -2106,7 +2108,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         previous.grant !== after.grant ||
         previous.grantVersion !== after.grantVersion
       ) {
-        this.sendSafely(session, this.serializeAuthState(after.role));
+        this.sendSafely(session, this.serializeAuthState(after));
       }
     }
   }

@@ -296,12 +296,22 @@ export const RoomLinksMessageSchema = RoomLinksStateSchema.extend({
 });
 export type RoomLinksMessage = z.infer<typeof RoomLinksMessageSchema>;
 
+export const SocketGrantSchema = z.enum([
+  "passphrase",
+  "edit-link",
+  "view-link",
+  "public",
+]);
+export type SocketGrantName = z.infer<typeof SocketGrantSchema>;
+
 /** Server -> client auth state notification. */
 export const AuthStateMessageSchema = z.object({
   type: z.literal("auth"),
   protected: z.boolean(),
   role: z.enum(["editor", "viewer"]),
   viewAccess: ViewAccessSchema.optional(),
+  /** How the socket's current access was granted (auth replies/broadcasts). */
+  grant: SocketGrantSchema.optional(),
 });
 
 export type AuthStateMessage = z.infer<typeof AuthStateMessageSchema>;
