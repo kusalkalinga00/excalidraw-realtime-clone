@@ -129,12 +129,16 @@
 
 .excal-client-access__popover {
   position: absolute;
-  top: calc(100% + 8px);
+  /* Clear the centered Excalidraw toolbar below the top HUD strip. */
+  top: calc(100% + 36px);
   left: 0;
   z-index: 30;
   box-sizing: border-box;
   width: 330px;
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 200px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 12px;
@@ -421,12 +425,13 @@
 }
 
 /*
- * Narrow viewports: the centered Excalidraw toolbar reaches the top-left
- * badge and the bottom controls reach the bottom-center toasts. Keep the
- * badge in the 24px strip above the toolbar and lift toasts clear of the
- * bottom toolbar/zoom/undo controls.
+ * Narrow/compact viewports: the centered Excalidraw toolbar reaches the
+ * top-left HUD below ~1080px and the bottom controls reach the bottom-center
+ * toasts. Keep the HUD in the 24px strip above the toolbar, open the popover
+ * below the toolbar while leaving room for the mobile right-side controls and
+ * toasts, and lift toasts clear of the bottom toolbar/zoom/undo controls.
  */
-@media (max-width: 940px) {
+@media (max-width: 1080px) {
   .excal-client-hud {
     top: 2px;
     left: 8px;
@@ -460,11 +465,13 @@
 
   .excal-client-access__popover {
     position: fixed;
-    top: 30px;
-    right: 8px;
+    top: 72px;
+    right: auto;
     left: 8px;
-    width: auto;
+    width: min(330px, calc(100vw - 56px));
     max-width: none;
+    max-height: calc(100vh - 250px);
+    max-height: calc(100dvh - 250px);
   }
 
   .excal-client-notices {
