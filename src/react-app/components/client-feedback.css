@@ -1469,6 +1469,78 @@
   background: #1d4ed8;
 }
 
+@media (prefers-color-scheme: dark) {
+  .excal-route-page {
+    background: #0e1016;
+    color: #f3f4f8;
+    color-scheme: dark;
+  }
+
+  .excal-route-card {
+    border-color: #2a2f3d;
+    background: #171a23;
+    box-shadow: 0 24px 60px -30px rgba(0, 0, 0, 0.75);
+  }
+
+  .excal-route-card__description {
+    color: #9ba3b4;
+  }
+
+  .excal-route-card__action {
+    border-color: #3b4254;
+    background: #1b1f2a;
+    color: #f3f4f8;
+  }
+
+  .excal-route-card__action:hover {
+    background: #222736;
+  }
+
+  .excal-route-card__action:focus-visible {
+    outline-color: #a5b4fc;
+  }
+
+  .excal-route-card__action--primary {
+    border-color: #4f46e5;
+    background: #4f46e5;
+    color: #ffffff;
+  }
+
+  .excal-route-card__action--primary:hover {
+    background: #4338ca;
+  }
+
+  .excal-private-room__label {
+    color: #f3f4f8;
+  }
+
+  .excal-private-room__input {
+    border-color: #3b4254;
+    background: #11141c;
+    color: #f3f4f8;
+  }
+
+  .excal-private-room__input::placeholder {
+    color: #9ba3b4;
+    opacity: 0.85;
+  }
+
+  .excal-private-room__input:focus {
+    border-color: #a5b4fc;
+    box-shadow: 0 0 0 3px rgba(165, 180, 252, 0.25);
+  }
+
+  .excal-private-room__hint {
+    color: #9ba3b4;
+  }
+
+  .excal-private-room__error {
+    border-color: rgba(248, 113, 113, 0.35);
+    background: rgba(248, 113, 113, 0.12);
+    color: #fca5a5;
+  }
+}
+
 /*
  * Excalidraw 0.18 renders the "Generate" section heading in the extra-tools
  * dropdown unconditionally even when `aiEnabled={false}` hides its AI entry.
