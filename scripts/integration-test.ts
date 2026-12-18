@@ -2856,6 +2856,119 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "scene size cap rejects an oversized image once and accepts its tombstone without files",
+    run: async () => {
+      const room = uniqueRoom("scene-cap-recovery");
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+
+      const fillerId = "cap-recovery-filler";
+      const filler = {
+        ...makeElement(fillerId),
+        payload: "F".repeat(180 * 1024),
+      };
+      a.sendJson({ type: "elementChange", data: [filler] });
+      const fillerAccepted = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === fillerId)
+      );
+      assert.ok(fillerAccepted.type === "elementChange");
+      await b.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === fillerId)
+      );
+      const revisionBefore = fillerAccepted.revision;
+
+      const imageId = "cap-recovery-image";
+      const fileId = "cap-recovery-file";
+      const prefix = "data:image/png;base64,";
+      const dataUrl = `${prefix}${"A".repeat(360 * 1024 - prefix.length)}`;
+      const rejectedFile = {
+        id: fileId,
+        mimeType: "image/png",
+        dataURL: dataUrl,
+        created: 1700000000000,
+      };
+      const imageElement = {
+        ...makeElement(imageId),
+        type: "image",
+        fileId,
+      };
+      const tooLargeBefore = (
+        server.output().match(/"event":"scene\.too_large"/g) ?? []
+      ).length;
+      a.sendJson({
+        type: "elementChange",
+        data: [imageElement],
+        files: { [fileId]: rejectedFile },
+      });
+      const rejected = await expectErrorCode(a, "SCENE_TOO_LARGE");
+      assert.match(rejected.message, /maximum size/i);
+      await b.expectNoMessage(
+        (message) => message.type === "elementChange",
+        300
+      );
+      await a.expectNoMessage(
+        (message) => message.type === "error",
+        150
+      );
+      await sleep(50);
+      const tooLargeAfter = (
+        server.output().match(/"event":"scene\.too_large"/g) ?? []
+      ).length;
+      assert.equal(
+        tooLargeAfter - tooLargeBefore,
+        1,
+        "expected the oversized image change to be rejected exactly once"
+      );
+
+      // Real client sends a tombstone without the orphaned inline file.
+      const tombstone = {
+        ...imageElement,
+        version: 2,
+        versionNonce: 1,
+        isDeleted: true,
+      };
+      a.sendJson({ type: "elementChange", data: [tombstone] });
+      const deletedPredicate = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" &&
+        message.data.some(
+          (element) => element.id === imageId && element.isDeleted
+        );
+      const [aDeleted, bDeleted] = await Promise.all([
+        a.nextMessage(deletedPredicate),
+        b.nextMessage(deletedPredicate),
+      ]);
+      assert.ok(aDeleted.type === "elementChange");
+      assert.ok(bDeleted.type === "elementChange");
+      assert.equal(aDeleted.revision, revisionBefore + 1);
+      assert.equal(aDeleted.files?.[fileId], undefined);
+      assert.equal(bDeleted.files?.[fileId], undefined);
+
+      // Later edits sync to the peer without a reload.
+      const rectangleId = "cap-recovery-rect";
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement(rectangleId)],
+      });
+      const rectangleBroadcast = await b.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === rectangleId)
+      );
+      assert.ok(rectangleBroadcast.type === "elementChange");
+      assert.equal(rectangleBroadcast.revision, revisionBefore + 2);
+      const tooLargeFinal = (
+        server.output().match(/"event":"scene\.too_large"/g) ?? []
+      ).length;
+      assert.equal(tooLargeFinal - tooLargeBefore, 1);
+    },
+  },
+  {
     name: "share link lifecycle: create/rotate/revoke, validation, auth, and open-room management",
     run: async () => {
       const room = uniqueRoom("links-lifecycle");
