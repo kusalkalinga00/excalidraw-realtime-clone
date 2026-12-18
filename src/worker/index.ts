@@ -1,4 +1,9 @@
 import { Hono, type Context } from "hono";
+import {
+  buildCorsHeaders,
+  isOriginAllowed,
+  parseAllowedOrigins,
+} from "./cors";
 import { discardRequestBody, errorResponse, jsonResponse } from "./http";
 import { validateRoomId } from "./room-id";
 export { ExcalidrawWebSocketServer } from "./durable-object";
@@ -10,25 +15,25 @@ const getClientIp = (c: Context<{ Bindings: Env }>): string => {
   return headerIp && headerIp.length > 0 ? headerIp : "local";
 };
 
-const buildCorsHeaders = (origin: string | undefined): Record<string, string> => {
-  const allowOrigin = origin && origin !== "null" ? origin : "*";
-  return {
-    "Access-Control-Allow-Origin": allowOrigin,
-    "Access-Control-Allow-Methods": "GET,PUT,DELETE,HEAD,OPTIONS",
-    "Access-Control-Allow-Headers":
-      "Authorization, Content-Type, X-File-Created, X-File-Version",
-    "Access-Control-Max-Age": "86400",
-    ...(origin && origin !== "null" ? { Vary: "Origin" } : {}),
-  };
-};
-
 app.use("/api/*", async (c, next) => {
-  const corsHeaders = buildCorsHeaders(c.req.header("Origin"));
+  const origin = c.req.header("Origin");
+  const allowed = parseAllowedOrigins(c.env.ALLOWED_ORIGINS);
+  const originAllowed = isOriginAllowed(origin, c.req.url, allowed);
+  const corsHeaders = buildCorsHeaders(origin, c.req.url, allowed);
   if (c.req.method === "OPTIONS") {
+    if (!originAllowed) {
+      return errorResponse("ORIGIN_NOT_ALLOWED", "Origin not allowed", 403);
+    }
     return new Response(null, { status: 204, headers: corsHeaders });
   }
+  if (!originAllowed) {
+    const upgradeHeader = c.req.header("Upgrade");
+    if (upgradeHeader?.trim().toLowerCase() === "websocket") {
+      return errorResponse("ORIGIN_NOT_ALLOWED", "Origin not allowed", 403);
+    }
+  }
   await next();
-  if (c.res.status !== 101) {
+  if (c.res.status !== 101 && Object.keys(corsHeaders).length > 0) {
     const headers = new Headers(c.res.headers);
     for (const [key, value] of Object.entries(corsHeaders)) {
       headers.set(key, value);
