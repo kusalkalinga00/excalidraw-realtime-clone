@@ -131,8 +131,13 @@ export const normalizeCloseCode = (code: number): number => {
  *
  * Client -> server:
  * - `"setup"` (or `{ type: "setup" }`): request the canonical snapshot.
- * - `{ type: "pointer", data: { userId, x, y } }`: ephemeral cursor relay,
- *   not persisted, broadcast to every socket except the sender.
+ * - `{ type: "pointer", data: { userId, x, y, tool?, button?, username? } }`:
+ *   ephemeral cursor/laser relay, not persisted, broadcast to every socket
+ *   except the sender.
+ * - `{ type: "follow", data: { userId, targetUserId, action } }`: ephemeral
+ *   follow/unfollow relay, not persisted, broadcast to peers only.
+ * - `{ type: "viewport", data: { userId, bounds } }`: ephemeral viewport relay
+ *   for followers, not persisted, broadcast to peers only.
  * - `{ type: "auth", token }`: unlock editor role on a protected room.
  * - `{ type: "elementChange", data: Element[], files?: Record<id, File>,
  *   fileRefs?: Record<id, StoredFileRef> }`: merged per id into canonical
@@ -147,6 +152,8 @@ export const normalizeCloseCode = (code: number): number => {
  * - Room metadata update (all sockets): `{ type: "meta", name: string | null,
  *   updatedAt: number | null }`.
  * - Pointer relay (all sockets except sender): `{ type: "pointer", data }`.
+ * - Follow/viewport relay (all sockets except sender): `{ type: "follow", data }`
+ *   / `{ type: "viewport", data }`.
  * - Validation/rate-limit/persistence error (sender only):
  *   `{ type: "error", code, message, retryAfterMs? }`.
  */
@@ -508,8 +515,12 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       return;
     }
 
-    if (event.type === "pointer") {
-      const payload = JSON.stringify({ type: "pointer", data: event.data });
+    if (
+      event.type === "pointer" ||
+      event.type === "follow" ||
+      event.type === "viewport"
+    ) {
+      const payload = JSON.stringify({ type: event.type, data: event.data });
       for (const session of this.ctx.getWebSockets()) {
         if (session !== ws) {
           this.sendSafely(session, payload);

@@ -134,12 +134,53 @@ const FileRefsRecordSchema = z
     }
   );
 
+const CONTROL_CHARACTER_PATTERN = /\p{Cc}/u;
+const MAX_USERNAME_LENGTH = 64;
+
+export const UsernameSchema = z
+  .string()
+  .refine((value) => !CONTROL_CHARACTER_PATTERN.test(value), {
+    message: "username must not contain control characters",
+  })
+  .trim()
+  .min(1)
+  .max(MAX_USERNAME_LENGTH);
+
 export const PointerEventSchema = z.object({
   type: z.literal("pointer"),
   data: z.object({
     userId: z.string().min(1).max(PROTOCOL_LIMITS.maxIdLength),
     x: z.number().finite(),
     y: z.number().finite(),
+    tool: z.enum(["pointer", "laser"]).optional(),
+    button: z.enum(["up", "down"]).optional(),
+    username: UsernameSchema.optional(),
+  }),
+});
+
+export const FollowEventSchema = z.object({
+  type: z.literal("follow"),
+  data: z.object({
+    userId: z.string().min(1).max(PROTOCOL_LIMITS.maxIdLength),
+    targetUserId: z.string().min(1).max(PROTOCOL_LIMITS.maxIdLength),
+    action: z.enum(["follow", "unfollow"]),
+  }),
+});
+
+export const ViewportEventSchema = z.object({
+  type: z.literal("viewport"),
+  data: z.object({
+    userId: z.string().min(1).max(PROTOCOL_LIMITS.maxIdLength),
+    bounds: z
+      .tuple([
+        z.number().finite(),
+        z.number().finite(),
+        z.number().finite(),
+        z.number().finite(),
+      ])
+      .refine((bounds) => bounds[0] <= bounds[2] && bounds[1] <= bounds[3], {
+        message: "bounds must satisfy x1 <= x2 and y1 <= y2",
+      }),
   }),
 });
 
@@ -220,6 +261,8 @@ export const RoomMetaMessageSchema = z.object({
 });
 
 export type PointerEvent = z.infer<typeof PointerEventSchema>;
+export type FollowEvent = z.infer<typeof FollowEventSchema>;
+export type ViewportEvent = z.infer<typeof ViewportEventSchema>;
 export type ExcalidrawElementChange = z.infer<
   typeof ExcalidrawElementChangeSchema
 >;
@@ -227,6 +270,8 @@ export type ErrorMessage = z.infer<typeof ErrorMessageSchema>;
 
 export const BufferEvent = z.union([
   PointerEventSchema,
+  FollowEventSchema,
+  ViewportEventSchema,
   ExcalidrawElementChangeSchema,
 ]);
 
@@ -234,6 +279,8 @@ export type BufferEventType = z.infer<typeof BufferEvent>;
 
 export const ServerMessageSchema = z.union([
   PointerEventSchema,
+  FollowEventSchema,
+  ViewportEventSchema,
   ExcalidrawElementChangeSchema,
   ErrorMessageSchema,
   AuthStateMessageSchema,
@@ -245,6 +292,8 @@ export type ServerMessage = z.infer<typeof ServerMessageSchema>;
 export type ClientMessage =
   | { type: "setup" }
   | PointerEvent
+  | FollowEvent
+  | ViewportEvent
   | ExcalidrawElementChange
   | AuthMessage;
 
@@ -330,6 +379,30 @@ export const parseClientMessage = (
 
   if (type === "pointer") {
     const result = PointerEventSchema.safeParse(parsed);
+    if (!result.success) {
+      return {
+        ok: false,
+        code: "INVALID_PAYLOAD",
+        error: formatZodError(result.error),
+      };
+    }
+    return { ok: true, message: result.data };
+  }
+
+  if (type === "follow") {
+    const result = FollowEventSchema.safeParse(parsed);
+    if (!result.success) {
+      return {
+        ok: false,
+        code: "INVALID_PAYLOAD",
+        error: formatZodError(result.error),
+      };
+    }
+    return { ok: true, message: result.data };
+  }
+
+  if (type === "viewport") {
+    const result = ViewportEventSchema.safeParse(parsed);
     if (!result.success) {
       return {
         ok: false,
