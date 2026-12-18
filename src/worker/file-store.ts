@@ -7,6 +7,7 @@ import {
 
 export const FILE_ID_PATTERN = /^[A-Za-z0-9._~-]+$/;
 export const ROOM_FILE_LIST_PAGE_LIMIT = 1000;
+export const ROOM_HASH_STORAGE_KEY = "roomHash";
 
 export interface R2ListObjectLike {
   key: string;

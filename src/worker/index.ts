@@ -1,16 +1,53 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { errorResponse, jsonResponse } from "./http";
 import { validateRoomId } from "./room-id";
 export { ExcalidrawWebSocketServer } from "./durable-object";
 
 const app = new Hono<{ Bindings: Env }>();
 
-// app.get("/api", async (c) => {
-//   const id = c.env.DURABLE_OBJECT.idFromName("test-name");
-//   const stub = c.env.DURABLE_OBJECT.get(id);
-//   // const count = await stub.increment();
-//   // console.log("Count:", count);
-//   // return c.json({ count });
-// });
+const getClientIp = (c: Context<{ Bindings: Env }>): string => {
+  const headerIp = c.req.header("CF-Connecting-IP")?.trim();
+  return headerIp && headerIp.length > 0 ? headerIp : "local";
+};
+
+const buildCorsHeaders = (origin: string | undefined): Record<string, string> => {
+  const allowOrigin = origin && origin !== "null" ? origin : "*";
+  return {
+    "Access-Control-Allow-Origin": allowOrigin,
+    "Access-Control-Allow-Methods": "GET,PUT,DELETE,HEAD,OPTIONS",
+    "Access-Control-Allow-Headers":
+      "Authorization, Content-Type, X-File-Created, X-File-Version",
+    "Access-Control-Max-Age": "86400",
+    ...(origin && origin !== "null" ? { Vary: "Origin" } : {}),
+  };
+};
+
+app.use("/api/*", async (c, next) => {
+  const corsHeaders = buildCorsHeaders(c.req.header("Origin"));
+  if (c.req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+  await next();
+  if (c.res.status !== 101) {
+    for (const [key, value] of Object.entries(corsHeaders)) {
+      c.res.headers.set(key, value);
+    }
+  }
+});
+
+const forwardRequestToRoom = (
+  c: Context<{ Bindings: Env }>,
+  roomId: string
+): Promise<Response> => {
+  const headers = new Headers(c.req.raw.headers);
+  headers.set("x-room-client-ip", getClientIp(c));
+  const forwarded = new Request(c.req.raw, { headers });
+  const id = c.env.DURABLE_OBJECT.idFromName(roomId);
+  const stub = c.env.DURABLE_OBJECT.get(id);
+  return stub.fetch(forwarded);
+};
+
+app.get("/api/health", () => jsonResponse({ status: "ok" }));
 
 app.get("/api/ws/:drawingId", async (c) => {
   const roomId = validateRoomId(c.req.param("drawingId"));
@@ -23,10 +60,21 @@ app.get("/api/ws/:drawingId", async (c) => {
     return c.text("Expected Upgrade: websocket", 400);
   }
 
-  const id = c.env.DURABLE_OBJECT.idFromName(roomId.roomId);
-  const stub = c.env.DURABLE_OBJECT.get(id);
+  return forwardRequestToRoom(c, roomId.roomId);
+});
 
-  return stub.fetch(c.req.raw);
+app.all("/api/rooms/:roomId/auth", async (c) => {
+  const roomId = validateRoomId(c.req.param("roomId"));
+  if (!roomId.ok) {
+    return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
+  }
+  const method = c.req.method.toUpperCase();
+  if (method !== "GET" && method !== "PUT" && method !== "DELETE") {
+    return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+      headers: { Allow: "GET, PUT, DELETE" },
+    });
+  }
+  return forwardRequestToRoom(c, roomId.roomId);
 });
 
 export default app;
