@@ -130,3 +130,29 @@
   outline: 2px solid #93c5fd;
   outline-offset: 1px;
 }
+
+/*
+ * Narrow viewports: the centered Excalidraw toolbar reaches the top-left
+ * badge and the bottom controls reach the bottom-center toasts. Keep the
+ * badge in the 24px strip above the toolbar and lift toasts clear of the
+ * bottom toolbar/zoom/undo controls.
+ */
+@media (max-width: 940px) {
+  .excal-client-status {
+    top: 2px;
+    left: 8px;
+    gap: 5px;
+    padding: 2px 8px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  .excal-client-status__dot {
+    width: 6px;
+    height: 6px;
+  }
+
+  .excal-client-notices {
+    bottom: 64px;
+  }
+}
