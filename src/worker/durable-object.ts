@@ -530,7 +530,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     if (event.type === "auth") {
-      await this.handleWebSocketAuth(ws, state, event.token, roomHash);
+      const credential = "token" in event ? event.token : event.linkToken;
+      await this.handleWebSocketAuth(ws, state, credential, roomHash);
       return;
     }
 
