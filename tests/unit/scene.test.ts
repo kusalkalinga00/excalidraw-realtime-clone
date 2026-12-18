@@ -4,7 +4,7 @@ import type {
   SyncElement,
   SyncFile,
 } from "../../src/types/event.schema";
-import { PROTOCOL_LIMITS } from "../../src/types/event.schema";
+import { MAX_SCENE_BYTES, PROTOCOL_LIMITS } from "../../src/types/event.schema";
 import {
   buildPostApplyBaseMap,
   elementSignature,
@@ -12,6 +12,7 @@ import {
   isRetryableServerError,
   LEGACY_ELEMENTS_STORAGE_KEY,
   loadSceneFromStorage,
+  measurePersistedSceneBytes,
   mergeScene,
   nextPersistenceRetryDelayMs,
   omitElementsReferencingFiles,
@@ -21,6 +22,7 @@ import {
   SCENE_STORAGE_KEY,
   selectElementsToSend,
   selectFilesToSend,
+  shouldRejectSceneGrowth,
   toPersistedScene,
   type SceneSnapshot,
 } from "../../src/types/scene";
@@ -544,6 +546,52 @@ describe("oversized file filtering", () => {
   });
 });
 
+describe("scene size cap", () => {
+  test("measures persisted scene JSON as UTF-8 bytes for ASCII content", () => {
+    const scene = snapshot(
+      [makeElement("ascii")],
+      { "file-1": makeFile("file-1") }
+    );
+    const serialized = JSON.stringify(toPersistedScene(scene));
+    expect(measurePersistedSceneBytes(scene)).toBe(serialized.length);
+    expect(measurePersistedSceneBytes(scene)).toBeGreaterThan(0);
+  });
+
+  test("measures multi-byte UTF-8 characters by their byte length", () => {
+    const text = "café 日本語 🎨";
+    const scene = snapshot([
+      makeElement("unicode", {
+        text,
+      } as Partial<SyncElement>),
+    ]);
+    const serialized = JSON.stringify(toPersistedScene(scene));
+    const utf8Bytes = new TextEncoder().encode(serialized).byteLength;
+    expect(utf8Bytes).toBeGreaterThan(serialized.length);
+    expect(measurePersistedSceneBytes(scene)).toBe(utf8Bytes);
+  });
+
+  test("accepts growth within the cap", () => {
+    expect(shouldRejectSceneGrowth(100, 200, 300)).toBe(false);
+    expect(shouldRejectSceneGrowth(100, 300, 300)).toBe(false);
+    expect(
+      shouldRejectSceneGrowth(MAX_SCENE_BYTES - 10, MAX_SCENE_BYTES)
+    ).toBe(false);
+  });
+
+  test("rejects growth past the cap when the scene is getting larger", () => {
+    expect(shouldRejectSceneGrowth(100, 301, 300)).toBe(true);
+    expect(
+      shouldRejectSceneGrowth(MAX_SCENE_BYTES - 1, MAX_SCENE_BYTES + 1)
+    ).toBe(true);
+  });
+
+  test("accepts shrinking or same-size changes even when already over the cap", () => {
+    expect(shouldRejectSceneGrowth(400, 350, 300)).toBe(false);
+    expect(shouldRejectSceneGrowth(400, 400, 300)).toBe(false);
+    expect(shouldRejectSceneGrowth(400, 401, 300)).toBe(true);
+  });
+});
+
 describe("server error retry policy", () => {
   test("only persistence failures are retryable", () => {
     expect(isRetryableServerError("PERSISTENCE_FAILED")).toBe(true);
@@ -552,6 +600,7 @@ describe("server error retry policy", () => {
       "MESSAGE_TOO_LARGE",
       "INVALID_JSON",
       "UNKNOWN_MESSAGE_TYPE",
+      "SCENE_TOO_LARGE",
     ]) {
       expect(isRetryableServerError(code)).toBe(false);
     }
