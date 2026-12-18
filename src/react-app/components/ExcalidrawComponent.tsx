@@ -8,11 +8,11 @@ import {
   SocketId,
 } from "@excalidraw/excalidraw/types";
 import {
-  BufferEventType,
   ExcalidrawElementChange,
   ExcalidrawElementChangeSchema,
   PointerEvent,
   PointerEventSchema,
+  ServerMessage,
 } from "../../types/event.schema";
 
 const ExcalidrawComponent = () => {
@@ -37,7 +37,7 @@ const ExcalidrawComponent = () => {
     }
   }, []);
 
-  const handleMessage = (event: BufferEventType) => {
+  const handleMessage = (event: ServerMessage) => {
     if (event.type === "pointer") {
       handlePointerEvent(event);
     } else if (event.type === "elementChange") {
