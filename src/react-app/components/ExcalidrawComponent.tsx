@@ -1614,6 +1614,15 @@ const ExcalidrawComponent = () => {
           )
         );
       }
+      // A passive follower may never have moved its pointer; re-announcing
+      // the follow keeps it registered (and alive) on the leader's side.
+      const followed = followedUserIdRef.current;
+      if (followed) {
+        sendEventRef.current?.({
+          type: "follow",
+          data: { userId, targetUserId: followed, action: "follow" },
+        });
+      }
       if (followersRef.current.size > 0) {
         sendViewportNow();
       }
