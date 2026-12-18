@@ -11,6 +11,7 @@ import {
   collectFlushableBufferedEvents,
   type BufferedEvents,
 } from "./socket-buffer";
+import { resolveTerminalCloseReason } from "./socket-terminal";
 
 export type WebSocketLocationLike = ApiLocationLike;
 export { buildWebSocketUrl };
@@ -24,6 +25,7 @@ const AUTH_ATTEMPT_TIMEOUT_MS = 10000;
 const AUTH_RESPONSE_ERROR_CODES = new Set([
   "INVALID_TOKEN",
   "INVALID_PASSPHRASE",
+  "INVALID_LINK",
   "RATE_LIMITED",
 ]);
 
@@ -44,6 +46,7 @@ export interface AuthAttemptSuccess {
   ok: true;
   protected: boolean;
   role: "editor" | "viewer";
+  viewAccess?: "public" | "link";
 }
 
 export interface AuthAttemptFailure {
@@ -65,6 +68,11 @@ export interface BufferedWebSocketOptions {
    * before `"setup"` so the snapshot reflects the authenticated role.
    */
   getAuthToken?: () => string | null;
+  /**
+   * Read on every (re)open when no passphrase is stored. Sends
+   * `{ type: "auth", linkToken }` before `"setup"`.
+   */
+  getLinkToken?: () => string | null;
 }
 
 export interface BufferedWebSocketResult {
@@ -74,6 +82,17 @@ export interface BufferedWebSocketResult {
   requestSetup: () => boolean;
   /** Send a passphrase over the socket and resolve on its auth reply/error. */
   authenticate: (token: string) => Promise<AuthAttemptResult>;
+  /** Send a share-link token over the socket and resolve on its auth reply. */
+  authenticateLink: (linkToken: string) => Promise<AuthAttemptResult>;
+  /**
+   * Non-null after a terminal close (e.g. 4403 LINK_REQUIRED) or stop(); the
+   * hook will not reconnect until `reconnect()` is called.
+   */
+  terminalReason: string | null;
+  /** Re-enable connecting after a terminal state and open a fresh socket. */
+  reconnect: () => void;
+  /** Close the socket without reconnecting and surface a terminal reason. */
+  stop: (reason?: string) => void;
 }
 
 interface AuthWaiter {
@@ -116,22 +135,30 @@ const useBufferedWebSocket = (
 ): BufferedWebSocketResult => {
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("connecting");
+  const [terminalReason, setTerminalReason] = useState<string | null>(null);
+  const [connectionEpoch, setConnectionEpoch] = useState(0);
   const bufferedEventsRef = useRef<BufferedEvents>({});
   const lastPointerSentAtRef = useRef<Map<string, number>>(new Map());
   const socketRef = useRef<WebSocket | null>(null);
   const authWaitersRef = useRef<AuthWaiter[]>([]);
+  const controlRef = useRef<{ terminate: (reason: string) => void } | null>(
+    null
+  );
   const handleMessageRef = useRef(handleMessage);
   const onOpenRef = useRef(options.onOpen);
   const getAuthTokenRef = useRef(options.getAuthToken);
+  const getLinkTokenRef = useRef(options.getLinkToken);
   const bufferTimeRef = useRef(options.bufferTime ?? DEFAULT_BUFFER_TIME_MS);
 
   handleMessageRef.current = handleMessage;
   onOpenRef.current = options.onOpen;
   getAuthTokenRef.current = options.getAuthToken;
+  getLinkTokenRef.current = options.getLinkToken;
   bufferTimeRef.current = options.bufferTime ?? DEFAULT_BUFFER_TIME_MS;
 
   useEffect(() => {
     let disposed = false;
+    let terminated = false;
     let socket: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
@@ -179,8 +206,48 @@ const useBufferedWebSocket = (
       });
     };
 
+    const enterTerminal = (reason: string, closeSocket: boolean) => {
+      if (disposed || terminated) {
+        return;
+      }
+      terminated = true;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      const current = socket;
+      socket = null;
+      if (current && socketRef.current === current) {
+        socketRef.current = null;
+      }
+      autoAuthInFlight = false;
+      dropEphemeralBufferedEvents();
+      failPendingAuth();
+      if (current) {
+        current.onopen = null;
+        current.onmessage = null;
+        current.onerror = null;
+        current.onclose = null;
+        if (closeSocket) {
+          try {
+            current.close(1000, "Left room");
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (!disposed) {
+        setTerminalReason(reason);
+      }
+    };
+
+    const controls = {
+      terminate: (reason: string) => enterTerminal(reason, true),
+    };
+    controlRef.current = controls;
+
     const scheduleReconnect = () => {
-      if (disposed || reconnectTimer !== null) {
+      if (disposed || terminated || reconnectTimer !== null) {
         return;
       }
       if (isBrowserOffline()) {
@@ -221,7 +288,7 @@ const useBufferedWebSocket = (
     };
 
     const connect = () => {
-      if (disposed) {
+      if (disposed || terminated) {
         return;
       }
 
@@ -241,7 +308,7 @@ const useBufferedWebSocket = (
       socketRef.current = ws;
 
       ws.onopen = () => {
-        if (disposed || socket !== ws) {
+        if (disposed || terminated || socket !== ws) {
           try {
             ws.close();
           } catch {
@@ -257,6 +324,14 @@ const useBufferedWebSocket = (
             ws,
             JSON.stringify({ type: "auth", token })
           );
+        } else {
+          const linkToken = getLinkTokenRef.current?.();
+          if (typeof linkToken === "string" && linkToken.length > 0) {
+            autoAuthInFlight = sendTextSafely(
+              ws,
+              JSON.stringify({ type: "auth", linkToken })
+            );
+          }
         }
         sendTextSafely(ws, "setup");
         setStatus("connected");
@@ -264,7 +339,7 @@ const useBufferedWebSocket = (
       };
 
       ws.onmessage = (event) => {
-        if (disposed || socket !== ws) {
+        if (disposed || terminated || socket !== ws) {
           return;
         }
         if (typeof event.data !== "string") {
@@ -283,20 +358,20 @@ const useBufferedWebSocket = (
         }
         const message = parsed.data;
         if (message.type === "auth") {
-          // A successful WS auth reply is always editor; viewer broadcasts are
-          // from HTTP PUT/DELETE role changes and don't settle an in-flight
-          // auth request. If the automatic stored-token auth is still waiting
-          // for its reply, this editor auth frame is that reply.
-          if (message.role === "editor") {
-            if (autoAuthInFlight) {
-              autoAuthInFlight = false;
-            } else {
-              settleAuthWaiters(authWaitersRef, {
-                ok: true,
-                protected: message.protected,
-                role: message.role,
-              });
-            }
+          // Any WS auth reply (editor or viewer, e.g. a view link in a
+          // protected room) settles the pending automatic/manual attempt;
+          // unsolicited role broadcasts just flow to the message handler.
+          if (autoAuthInFlight) {
+            autoAuthInFlight = false;
+          } else if (authWaitersRef.current.length > 0) {
+            settleAuthWaiters(authWaitersRef, {
+              ok: true,
+              protected: message.protected,
+              role: message.role,
+              ...(message.viewAccess
+                ? { viewAccess: message.viewAccess }
+                : {}),
+            });
           }
           handleMessageRef.current(message);
           return;
@@ -326,7 +401,7 @@ const useBufferedWebSocket = (
       };
 
       ws.onerror = () => {
-        if (disposed || socket !== ws) {
+        if (disposed || terminated || socket !== ws) {
           return;
         }
         autoAuthInFlight = false;
@@ -341,7 +416,7 @@ const useBufferedWebSocket = (
         scheduleReconnect();
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (socket !== ws) {
           return;
         }
@@ -352,7 +427,15 @@ const useBufferedWebSocket = (
         }
         dropEphemeralBufferedEvents();
         failPendingAuth();
-        if (!disposed) {
+        if (disposed) {
+          return;
+        }
+        const terminal = resolveTerminalCloseReason(event.code, event.reason);
+        if (terminal) {
+          enterTerminal(terminal, false);
+          return;
+        }
+        if (!terminated) {
           setStatus("reconnecting");
           scheduleReconnect();
         }
@@ -360,7 +443,7 @@ const useBufferedWebSocket = (
     };
 
     const handleOffline = () => {
-      if (disposed) {
+      if (disposed || terminated) {
         return;
       }
       setStatus("reconnecting");
@@ -371,7 +454,7 @@ const useBufferedWebSocket = (
     };
 
     const handleOnline = () => {
-      if (disposed) {
+      if (disposed || terminated) {
         return;
       }
       const current = socket;
@@ -423,6 +506,9 @@ const useBufferedWebSocket = (
 
     return () => {
       disposed = true;
+      if (controlRef.current === controls) {
+        controlRef.current = null;
+      }
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
       clearInterval(flushTimer);
@@ -450,7 +536,7 @@ const useBufferedWebSocket = (
         }
       }
     };
-  }, [id]);
+  }, [id, connectionEpoch]);
 
   const sendEvent = useCallback((event: BufferEventType) => {
     if (event.type === "pointer" || event.type === "viewport") {
@@ -471,51 +557,78 @@ const useBufferedWebSocket = (
     return sendTextSafely(ws, "setup");
   }, []);
 
-  const authenticate = useCallback((token: string): Promise<AuthAttemptResult> => {
-    const ws = socketRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      return Promise.resolve({
-        ok: false,
-        code: "DISCONNECTED",
-        message: "Not connected",
-        network: true,
-      });
-    }
-    settleAuthWaiters(authWaitersRef, {
-      ok: false,
-      code: "CANCELLED",
-      message: "Superseded by a newer attempt",
-    });
-    return new Promise<AuthAttemptResult>((resolve) => {
-      const waiter: AuthWaiter = { resolve, timer: null };
-      waiter.timer = setTimeout(() => {
-        authWaitersRef.current = authWaitersRef.current.filter(
-          (candidate) => candidate !== waiter
-        );
-        resolve({
-          ok: false,
-          code: "TIMEOUT",
-          message: "Timed out waiting for the room",
-          network: true,
-        });
-      }, AUTH_ATTEMPT_TIMEOUT_MS);
-      authWaitersRef.current.push(waiter);
-      const sent = sendTextSafely(ws, JSON.stringify({ type: "auth", token }));
-      if (!sent) {
-        authWaitersRef.current = authWaitersRef.current.filter(
-          (candidate) => candidate !== waiter
-        );
-        if (waiter.timer !== null) {
-          clearTimeout(waiter.timer);
-        }
-        resolve({
+  const sendAuthPayload = useCallback(
+    (payload: { token: string } | { linkToken: string }): Promise<AuthAttemptResult> => {
+      const ws = socketRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        return Promise.resolve({
           ok: false,
           code: "DISCONNECTED",
           message: "Not connected",
           network: true,
         });
       }
-    });
+      settleAuthWaiters(authWaitersRef, {
+        ok: false,
+        code: "CANCELLED",
+        message: "Superseded by a newer attempt",
+      });
+      return new Promise<AuthAttemptResult>((resolve) => {
+        const waiter: AuthWaiter = { resolve, timer: null };
+        waiter.timer = setTimeout(() => {
+          authWaitersRef.current = authWaitersRef.current.filter(
+            (candidate) => candidate !== waiter
+          );
+          resolve({
+            ok: false,
+            code: "TIMEOUT",
+            message: "Timed out waiting for the room",
+            network: true,
+          });
+        }, AUTH_ATTEMPT_TIMEOUT_MS);
+        authWaitersRef.current.push(waiter);
+        const sent = sendTextSafely(
+          ws,
+          JSON.stringify({ type: "auth", ...payload })
+        );
+        if (!sent) {
+          authWaitersRef.current = authWaitersRef.current.filter(
+            (candidate) => candidate !== waiter
+          );
+          if (waiter.timer !== null) {
+            clearTimeout(waiter.timer);
+          }
+          resolve({
+            ok: false,
+            code: "DISCONNECTED",
+            message: "Not connected",
+            network: true,
+          });
+        }
+      });
+    },
+    []
+  );
+
+  const authenticate = useCallback(
+    (token: string): Promise<AuthAttemptResult> =>
+      sendAuthPayload({ token }),
+    [sendAuthPayload]
+  );
+
+  const authenticateLink = useCallback(
+    (linkToken: string): Promise<AuthAttemptResult> =>
+      sendAuthPayload({ linkToken }),
+    [sendAuthPayload]
+  );
+
+  const reconnect = useCallback(() => {
+    setTerminalReason(null);
+    setConnectionEpoch((epoch) => epoch + 1);
+  }, []);
+
+  const stop = useCallback((reason = "LINK_REQUIRED") => {
+    controlRef.current?.terminate(reason);
   }, []);
 
   return {
@@ -523,6 +636,10 @@ const useBufferedWebSocket = (
     connectionStatus,
     requestSetup,
     authenticate,
+    authenticateLink,
+    terminalReason,
+    reconnect,
+    stop,
   };
 };
 
