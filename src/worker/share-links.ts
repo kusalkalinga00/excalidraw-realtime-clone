@@ -436,9 +436,9 @@ export const resolveAccess = (
 };
 
 /**
- * Management (create/revoke links, change viewAccess) requires an editor
- * credential unless the room is fully open. In an unprotected room only the
- * edit link is an editor credential.
+ * A room is fully open when it has no passphrase, public viewing, and no
+ * active edit link. Management and auth mutations (create/revoke links,
+ * change viewAccess, set/remove passphrase) need no credential only then.
  */
 export const requiresEditorCredentialForManagement = (
   room: RoomAccessState
@@ -447,5 +447,28 @@ export const requiresEditorCredentialForManagement = (
   room.links.viewAccess === "link" ||
   room.links.edit !== null;
 
-export const isEditorGrant = (grant: SocketGrant): boolean =>
-  grant === "passphrase" || grant === "edit-link";
+/**
+ * Shared management/auth-mutation authorization rule: fully open rooms allow
+ * anonymous management; otherwise the presented credential must resolve to
+ * the editor role under the current room state. In an unprotected room a view
+ * link resolves to editor; in a protected room it resolves to viewer only.
+ * Missing and invalid credentials never qualify when a credential is required.
+ */
+export const isManagementAuthorized = (
+  room: RoomAccessState,
+  match: CredentialMatch
+): boolean => {
+  if (!requiresEditorCredentialForManagement(room)) {
+    return true;
+  }
+  if (match.kind === "none" || match.kind === "invalid") {
+    return false;
+  }
+  const decision = resolveAccess(room, match);
+  return decision.canView && decision.role === "editor";
+};
+
+export const isEditorGrant = (
+  grant: SocketGrant,
+  protectedRoom = true
+): boolean => roleForGrant(grant, protectedRoom) === "editor";

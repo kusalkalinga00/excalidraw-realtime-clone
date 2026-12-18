@@ -5,6 +5,7 @@ import {
   getShareLinkVersion,
   hashShareLinkToken,
   isEditorGrant,
+  isManagementAuthorized,
   isShareLinkTokenFormat,
   isValidShareLinkKind,
   LINK_AUTH_DEADLINE_MS,
@@ -267,14 +268,29 @@ describe("viewAccess update validation and kinds", () => {
 describe("credential resolution matrix", () => {
   const buildRoom = async (
     protectedRoom: boolean,
-    viewAccess: "public" | "link"
+    viewAccess: "public" | "link",
+    options: { editLink?: boolean; viewLink?: boolean } = {}
   ) => {
     const passphrase = "correct horse battery";
     const editToken = generateShareLinkToken();
     const viewToken = generateShareLinkToken();
     let links = createDefaultRoomLinksState();
-    links = withShareLink(links, "edit", await hashShareLinkToken(editToken), 1);
-    links = withShareLink(links, "view", await hashShareLinkToken(viewToken), 2);
+    if (options.editLink ?? true) {
+      links = withShareLink(
+        links,
+        "edit",
+        await hashShareLinkToken(editToken),
+        1
+      );
+    }
+    if (options.viewLink ?? true) {
+      links = withShareLink(
+        links,
+        "view",
+        await hashShareLinkToken(viewToken),
+        2
+      );
+    }
     links = withViewAccess(links, viewAccess);
     const auth = protectedRoom
       ? {
@@ -465,6 +481,82 @@ describe("credential resolution matrix", () => {
       await resolveRoomCredential({ auth: room.auth, links: revoked }, room.viewToken)
     ).toEqual({ kind: "invalid" });
   });
+
+  test("management authorization matrix across all room states, credentials, and endpoint classes", async () => {
+    const credentialKinds = [
+      "none",
+      "wrong",
+      "passphrase",
+      "edit-token",
+      "view-token",
+    ] as const;
+    const endpointClasses = [
+      "PUT /auth",
+      "DELETE /auth",
+      "POST /links/:kind",
+      "DELETE /links/:kind",
+      "PUT /access",
+    ] as const;
+
+    for (const protectedRoom of [false, true]) {
+      for (const viewAccess of ["public", "link"] as const) {
+        for (const editLink of [false, true]) {
+          for (const viewLink of [false, true]) {
+            const room = await buildRoom(protectedRoom, viewAccess, {
+              editLink,
+              viewLink,
+            });
+            const accessState = {
+              protected: room.auth.protected,
+              links: room.links,
+            };
+            const fullyOpen =
+              !protectedRoom && viewAccess === "public" && !editLink;
+            expect(requiresEditorCredentialForManagement(accessState)).toBe(
+              !fullyOpen
+            );
+
+            for (const credentialKind of credentialKinds) {
+              const rawCredential =
+                credentialKind === "none"
+                  ? null
+                  : credentialKind === "wrong"
+                    ? "wrong-credential"
+                    : credentialKind === "passphrase"
+                      ? room.passphrase
+                      : credentialKind === "edit-token"
+                        ? room.editToken
+                        : room.viewToken;
+              const match = await resolveRoomCredential(
+                { auth: room.auth, links: room.links },
+                rawCredential
+              );
+
+              let expected: boolean;
+              if (fullyOpen) {
+                expected = true;
+              } else if (protectedRoom) {
+                expected =
+                  credentialKind === "passphrase" ||
+                  (credentialKind === "edit-token" && editLink);
+              } else {
+                expected =
+                  (credentialKind === "edit-token" && editLink) ||
+                  (credentialKind === "view-token" && viewLink);
+              }
+
+              for (const endpointClass of endpointClasses) {
+                expect(
+                  isManagementAuthorized(accessState, match),
+                  `${endpointClass} protected=${protectedRoom} viewAccess=${viewAccess} editLink=${editLink} viewLink=${viewLink} credential=${credentialKind}`
+                ).toBe(expected);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
 });
 
 describe("role and management helpers", () => {
@@ -483,6 +575,10 @@ describe("role and management helpers", () => {
     expect(isEditorGrant("edit-link")).toBe(true);
     expect(isEditorGrant("view-link")).toBe(false);
     expect(isEditorGrant("public")).toBe(false);
+    expect(isEditorGrant("view-link", false)).toBe(true);
+    expect(isEditorGrant("public", false)).toBe(true);
+    expect(isEditorGrant("passphrase", true)).toBe(true);
+    expect(isEditorGrant("edit-link", true)).toBe(true);
   });
 
   test("requires editor credentials for management unless the room is fully open", () => {
