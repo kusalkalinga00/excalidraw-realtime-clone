@@ -459,11 +459,14 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     this.writeSocketState(server, attachment);
 
     try {
-      await this.ctx.storage.deleteAlarm();
+      const nextDeadline = await this.scheduleAuthDeadlineAlarm();
+      if (nextDeadline === null) {
+        await this.ctx.storage.deleteAlarm();
+      }
     } catch (error) {
       logError("persistence.failed", {
         roomHash,
-        operation: "deleteAlarm",
+        operation: "scheduleAlarm",
         error: getErrorMessage(error),
       });
     }
@@ -474,6 +477,32 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       connectionCount: this.ctx.getWebSockets().length,
     });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async scheduleAuthDeadlineAlarm(
+    exclude?: WebSocket,
+    nowMs = Date.now()
+  ): Promise<number | null> {
+    const deadlines: number[] = [];
+    for (const session of this.ctx.getWebSockets()) {
+      if (session === exclude) {
+        continue;
+      }
+      const state = this.readSocketState(session);
+      if (
+        state.grant === null &&
+        typeof state.authDeadlineAt === "number" &&
+        state.authDeadlineAt > nowMs
+      ) {
+        deadlines.push(state.authDeadlineAt);
+      }
+    }
+    if (deadlines.length === 0) {
+      return null;
+    }
+    const nextDeadline = Math.min(...deadlines);
+    await this.ctx.storage.setAlarm(nextDeadline);
+    return nextDeadline;
   }
 
   private writeSocketState(
@@ -1970,7 +1999,10 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       connectionCount: this.ctx.getWebSockets().length,
     });
     try {
-      await this.ctx.storage.setAlarm(Date.now() + ROOM_RETENTION_MS);
+      const nextDeadline = await this.scheduleAuthDeadlineAlarm(ws);
+      if (nextDeadline === null) {
+        await this.ctx.storage.setAlarm(Date.now() + ROOM_RETENTION_MS);
+      }
     } catch (error) {
       logError("persistence.failed", {
         roomHash: this.roomHash,
@@ -1990,8 +2022,28 @@ export class ExcalidrawWebSocketServer extends DurableObject {
 
   async alarm(): Promise<void> {
     await this.enqueue(async () => {
-      if (this.ctx.getWebSockets().length > 0) {
-        await this.ctx.storage.setAlarm(Date.now() + ROOM_RETENTION_MS);
+      const now = Date.now();
+      const sockets = this.ctx.getWebSockets();
+      if (sockets.length > 0) {
+        for (const session of sockets) {
+          const state = this.readSocketState(session);
+          if (
+            state.grant === null &&
+            typeof state.authDeadlineAt === "number" &&
+            now >= state.authDeadlineAt
+          ) {
+            this.sendError(
+              session,
+              "LINK_REQUIRED",
+              "A link token is required to access this room"
+            );
+            this.closeSafely(session, 4403, "LINK_REQUIRED");
+          }
+        }
+        const nextDeadline = await this.scheduleAuthDeadlineAlarm(undefined, now);
+        if (nextDeadline === null) {
+          await this.ctx.storage.setAlarm(now + ROOM_RETENTION_MS);
+        }
         return;
       }
       const roomHash =
