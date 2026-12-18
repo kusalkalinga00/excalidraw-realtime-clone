@@ -22,6 +22,7 @@ import {
   recordFixedWindowMapAttempt,
   refillTokenBucket,
   tryConsumeFixedWindow,
+  tryConsumeFixedWindowMap,
 } from "../../src/worker/rate-limit";
 
 describe("token bucket", () => {
@@ -233,6 +234,36 @@ describe("fixed window throttling", () => {
     );
     expect(existing.count).toBe(2);
     expect(map.size).toBe(2);
+
+    // tryConsumeFixedWindowMap enforces cap even when an existing key expired.
+    const uploadMap = new Map<string, { count: number; windowStartMs: number }>();
+    uploadMap.set("expired", { count: 30, windowStartMs: now - windowMs - 1 });
+    uploadMap.set("kept", { count: 1, windowStartMs: now });
+    const consumed = tryConsumeFixedWindowMap(
+      uploadMap,
+      "fresh",
+      30,
+      windowMs,
+      now,
+      2
+    );
+    expect(consumed.allowed).toBe(true);
+    expect(consumed.state.count).toBe(1);
+    expect(uploadMap.size).toBe(2);
+    expect(uploadMap.has("fresh")).toBe(true);
+    expect(uploadMap.has("expired")).toBe(false);
+
+    const updatedExisting = tryConsumeFixedWindowMap(
+      uploadMap,
+      "fresh",
+      30,
+      windowMs,
+      now,
+      2
+    );
+    expect(updatedExisting.allowed).toBe(true);
+    expect(updatedExisting.state.count).toBe(2);
+    expect(uploadMap.size).toBe(2);
   });
 
   test("exposes configured throttle defaults", () => {

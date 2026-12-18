@@ -233,18 +233,39 @@ export const recordFixedWindowMapAttempt = <T extends FixedWindowState>(
   nowMs: number,
   maxEntries = MAX_FIXED_WINDOW_ENTRIES
 ): FixedWindowState => {
-  const existing = map.get(key);
-  pruneFixedWindowMap(
-    map,
-    windowMs,
-    nowMs,
-    maxEntries,
-    existing ? 0 : 1
-  );
-  const previous = map.get(key) ?? createFixedWindowState(nowMs);
+  let existing = map.get(key);
+  if (existing && isFixedWindowExpired(existing, windowMs, nowMs)) {
+    map.delete(key);
+    existing = undefined;
+  }
+  pruneFixedWindowMap(map, windowMs, nowMs, maxEntries, existing ? 0 : 1);
+  const previous = existing ?? createFixedWindowState(nowMs);
   const next = recordFixedWindowAttempt(previous, windowMs, nowMs);
   map.set(key, next as T);
   return next;
+};
+
+/** Fixed-window check-and-increment stored in a bounded map. */
+export const tryConsumeFixedWindowMap = <T extends FixedWindowState>(
+  map: Map<string, T>,
+  key: string,
+  limit: number,
+  windowMs: number,
+  nowMs: number,
+  maxEntries = MAX_FIXED_WINDOW_ENTRIES
+): FixedWindowConsumeResult => {
+  let existing = map.get(key);
+  if (existing && isFixedWindowExpired(existing, windowMs, nowMs)) {
+    map.delete(key);
+    existing = undefined;
+  }
+  const result = tryConsumeFixedWindow(existing, limit, windowMs, nowMs);
+  if (!result.allowed) {
+    return result;
+  }
+  pruneFixedWindowMap(map, windowMs, nowMs, maxEntries, existing ? 0 : 1);
+  map.set(key, result.state as T);
+  return result;
 };
 
 export const createSocketRateLimitState = (

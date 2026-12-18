@@ -23,18 +23,16 @@ import {
   type SceneSnapshot,
 } from "../types/scene";
 import {
-  MAX_FIXED_WINDOW_ENTRIES,
   checkFixedWindowLimit,
   consumeSocketRateBudget,
   consumeTokenBucket,
   createSocketAttachmentState,
   getMessageTokenCost,
   isSocketAttachmentState,
-  pruneFixedWindowMap,
   recordFixedWindowAttempt,
   recordFixedWindowMapAttempt,
   resetFixedWindowState,
-  tryConsumeFixedWindow,
+  tryConsumeFixedWindowMap,
   type FixedWindowState,
   type SocketAttachmentState,
   type SocketRole,
@@ -1007,9 +1005,9 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       request.headers.get("x-room-client-ip")?.trim() || "local";
     const ipHash = await sha256Hex(clientIp);
     const now = Date.now();
-    const existingUpload = this.ipUploads.get(ipHash);
-    const uploadResult = tryConsumeFixedWindow(
-      existingUpload,
+    const uploadResult = tryConsumeFixedWindowMap(
+      this.ipUploads,
+      ipHash,
       UPLOAD_IP_RATE_LIMIT.maxUploads,
       UPLOAD_IP_RATE_LIMIT.windowMs,
       now
@@ -1030,14 +1028,6 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         })
       );
     }
-    pruneFixedWindowMap(
-      this.ipUploads,
-      UPLOAD_IP_RATE_LIMIT.windowMs,
-      now,
-      MAX_FIXED_WINDOW_ENTRIES,
-      existingUpload ? 0 : 1
-    );
-    this.ipUploads.set(ipHash, uploadResult.state);
 
     let buffer: ArrayBuffer;
     try {
