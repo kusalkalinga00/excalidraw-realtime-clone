@@ -2763,6 +2763,143 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "management auth requires an editor-resolving credential for auth and link endpoints",
+    run: async () => {
+      // (a) Unprotected link-only room: outsiders cannot set a passphrase;
+      // a view token resolves to editor there and may manage/set auth.
+      const openLinkRoom = uniqueRoom("management-open-link-only");
+      const openViewCreate = await createLink(openLinkRoom, "view");
+      assert.equal(openViewCreate.status, 200);
+      const openViewToken = (
+        await readJson<{ token: string }>(openViewCreate)
+      ).token;
+      assert.equal((await setViewAccess(openLinkRoom, "link")).status, 200);
+
+      const noCredSet = await setAuth(
+        openLinkRoom,
+        "outsider passphrase"
+      );
+      assert.equal(noCredSet.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredSet)).code,
+        "INVALID_TOKEN"
+      );
+      const noCredDelete = await deleteAuth(openLinkRoom);
+      assert.equal(noCredDelete.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredDelete)).code,
+        "INVALID_TOKEN"
+      );
+      const noCredCreate = await createLink(openLinkRoom, "edit");
+      assert.equal(noCredCreate.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredCreate)).code,
+        "INVALID_TOKEN"
+      );
+      const noCredDeleteLink = await deleteLink(openLinkRoom, "view");
+      assert.equal(noCredDeleteLink.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredDeleteLink)).code,
+        "INVALID_TOKEN"
+      );
+      const noCredAccess = await setViewAccess(openLinkRoom, "public");
+      assert.equal(noCredAccess.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredAccess)).code,
+        "INVALID_TOKEN"
+      );
+      const wrongSet = await setAuth(
+        openLinkRoom,
+        "outsider passphrase",
+        "wrong-management-credential"
+      );
+      assert.equal(wrongSet.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongSet)).code,
+        "INVALID_TOKEN"
+      );
+      const authStillUnprotected = await getAuth(openLinkRoom);
+      assert.equal(authStillUnprotected.status, 200);
+      assert.deepEqual(await readJson(authStillUnprotected), {
+        protected: false,
+      });
+
+      const viewCreateEdit = await createLink(
+        openLinkRoom,
+        "edit",
+        openViewToken
+      );
+      assert.equal(viewCreateEdit.status, 200);
+      const openEditToken = (
+        await readJson<{ token: string }>(viewCreateEdit)
+      ).token;
+      const viewAccessSwitch = await setViewAccess(
+        openLinkRoom,
+        "link",
+        openViewToken
+      );
+      assert.equal(viewAccessSwitch.status, 200);
+      const viewSetAuth = await setAuth(
+        openLinkRoom,
+        "view holder passphrase",
+        openViewToken
+      );
+      assert.equal(viewSetAuth.status, 200);
+      const authNowProtected = await getAuth(openLinkRoom);
+      assert.equal(authNowProtected.status, 200);
+      assert.deepEqual(await readJson(authNowProtected), { protected: true });
+
+      // (b) Protected link-only room: the view token is now a viewer and
+      // cannot manage access or links; the edit token/passphrase can.
+      const viewerAccessDenied = await setViewAccess(
+        openLinkRoom,
+        "public",
+        openViewToken
+      );
+      assert.equal(viewerAccessDenied.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(viewerAccessDenied)).code,
+        "INVALID_TOKEN"
+      );
+      const viewerCreateDenied = await createLink(
+        openLinkRoom,
+        "edit",
+        openViewToken
+      );
+      assert.equal(viewerCreateDenied.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(viewerCreateDenied)).code,
+        "INVALID_TOKEN"
+      );
+      const editManage = await setViewAccess(
+        openLinkRoom,
+        "link",
+        openEditToken
+      );
+      assert.equal(editManage.status, 200);
+
+      // (c) Fully open rooms still allow anonymous link creation and
+      // anonymous passphrase setting.
+      const openLinksRoom = uniqueRoom("management-open-links");
+      const anonymousView = await createLink(openLinksRoom, "view");
+      assert.equal(anonymousView.status, 200);
+      await anonymousView.arrayBuffer();
+      const anonymousEdit = await createLink(openLinksRoom, "edit");
+      assert.equal(anonymousEdit.status, 200);
+      await anonymousEdit.arrayBuffer();
+
+      const openAuthRoom = uniqueRoom("management-open-auth");
+      const anonymousSet = await setAuth(
+        openAuthRoom,
+        "anonymous passphrase"
+      );
+      assert.equal(anonymousSet.status, 200);
+      const openAuthAfter = await getAuth(openAuthRoom);
+      assert.equal(openAuthAfter.status, 200);
+      assert.deepEqual(await readJson(openAuthAfter), { protected: true });
+    },
+  },
+  {
     name: "edit link unlocks protected WS editing and HTTP meta/file, rotation downgrades live socket",
     run: async () => {
       const room = uniqueRoom("edit-link-flow");
