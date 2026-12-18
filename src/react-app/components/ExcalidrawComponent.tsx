@@ -81,6 +81,7 @@ import {
   consumeLinkFragment,
   getCreatedRoomLinks,
   getStoredLinkToken,
+  parseLinkFragment,
   parseShareLinkInput,
   removeStoredLinkToken,
   setStoredLinkToken,
@@ -299,9 +300,12 @@ const ExcalidrawComponent = () => {
     useState<ExcalidrawImperativeAPI | null>(null);
   const [initialLinkToken] = useState<string | null>(() => {
     try {
-      consumeLinkFragment(drawId, window);
+      const fragmentToken = parseLinkFragment(window.location.hash);
+      if (fragmentToken) {
+        return fragmentToken;
+      }
     } catch {
-      // Ignore environments without window history; storage lookup still works.
+      // Ignore environments without window location; storage lookup still works.
     }
     return getStoredLinkToken(drawId);
   });
@@ -398,27 +402,38 @@ const ExcalidrawComponent = () => {
     [persistCreatedLinks]
   );
 
-  const refreshLinks = useCallback(async () => {
+  const refreshLinks = useCallback(async (): Promise<RoomLinksState | null> => {
     const requestId = linksRequestIdRef.current + 1;
     linksRequestIdRef.current = requestId;
     setLinksLoading(true);
     const result = await fetchRoomLinks(drawId);
     if (requestId !== linksRequestIdRef.current) {
-      return;
+      return linksStateRef.current;
     }
     setLinksLoading(false);
     if (result.ok) {
       setLinksLoadError(null);
       applyLinksState(result.state);
-    } else if (!result.aborted) {
+      return result.state;
+    }
+    if (!result.aborted) {
       setLinksLoadError(mapShareLinksError(result, "load"));
     }
+    return null;
   }, [drawId, applyLinksState]);
 
   const getCredential = useCallback(
     () => getRoomCredential(accessTokenRef.current, linkTokenRef.current),
     []
   );
+
+  useEffect(() => {
+    try {
+      consumeLinkFragment(drawId, window);
+    } catch {
+      // Ignore environments without window history.
+    }
+  }, [drawId]);
 
   const updateAccessState = useCallback((next: RoomAccessState) => {
     accessRef.current = next;
@@ -1676,13 +1691,6 @@ const ExcalidrawComponent = () => {
   }, [requestSetup]);
 
   useEffect(() => {
-    if (metaFetchKey === 0) {
-      return;
-    }
-    void refreshLinks();
-  }, [metaFetchKey, refreshLinks]);
-
-  useEffect(() => {
     if (!terminalReason) {
       return;
     }
@@ -2004,21 +2012,40 @@ const ExcalidrawComponent = () => {
     }
     const controller = new AbortController();
     let active = true;
-    fetchRoomMeta(drawId, controller.signal, getCredential()?.token ?? null)
-      .then((meta) => {
+    const load = async () => {
+      // Fetch the open links state first so link-only rooms without a
+      // credential never fire an unauthenticated (401) meta request.
+      const state = await refreshLinks();
+      if (!active) {
+        return;
+      }
+      const credential = getCredential();
+      if (!credential && (state?.viewAccess ?? "link") === "link") {
+        return;
+      }
+      if (!state && !credential) {
+        return;
+      }
+      try {
+        const meta = await fetchRoomMeta(
+          drawId,
+          controller.signal,
+          credential?.token ?? null
+        );
         if (active) {
           applyServerRoomMeta(meta);
         }
-      })
-      .catch(() => {
+      } catch {
         // Best-effort: aborts and network failures keep the current label
         // until a live meta broadcast or the next reconnect.
-      });
+      }
+    };
+    void load();
     return () => {
       active = false;
       controller.abort();
     };
-  }, [drawId, metaFetchKey, applyServerRoomMeta, getCredential]);
+  }, [drawId, metaFetchKey, applyServerRoomMeta, getCredential, refreshLinks]);
 
   const roomName =
     pendingRoomName !== null ? pendingRoomName.name : roomMeta?.name ?? null;
@@ -2177,6 +2204,12 @@ const ExcalidrawComponent = () => {
     }
     applyLinksState(result.state);
     persistCreatedLinks({ ...createdLinksRef.current, [kind]: result.token });
+    if (credential === null && linkTokenRef.current === null) {
+      // Creating an edit link makes management require an editor credential;
+      // keep the token as this browser's own credential so the owner can
+      // continue managing the room.
+      updateLinkToken(result.token);
+    }
     return { ok: true };
   };
 
@@ -2208,6 +2241,8 @@ const ExcalidrawComponent = () => {
     const ownRotated =
       previousCached !== null && linkTokenRef.current === previousCached;
     if (ownRotated) {
+      updateLinkToken(result.token);
+    } else if (credential === null && linkTokenRef.current === null) {
       updateLinkToken(result.token);
     }
     if (terminalPending || (ownRotated && !accessTokenRef.current)) {
