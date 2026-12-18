@@ -129,6 +129,11 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       return;
     }
 
+    if (event.type === "auth") {
+      this.sendError(ws, "INVALID_TOKEN", "Room authentication is unavailable");
+      return;
+    }
+
     const mergeResult = mergeScene(this.scene, event.data, event.files);
     if (!mergeResult.changed) {
       return;
