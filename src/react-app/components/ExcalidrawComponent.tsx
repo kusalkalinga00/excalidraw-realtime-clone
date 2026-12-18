@@ -86,6 +86,7 @@ import { recordRecentRoom } from "../recent-rooms";
 import { createLibraryStorageAdapter } from "../library-storage";
 import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
+import DisplayNameControl from "./DisplayNameControl";
 import NoticeToasts from "./NoticeToasts";
 import RoomLoading from "./RoomLoading";
 import RoomName from "./RoomName";
@@ -1805,6 +1806,7 @@ const ExcalidrawComponent = () => {
           onSetPassphrase={handleSetPassphrase}
           onRemovePassphrase={handleRemovePassphrase}
         />
+        <DisplayNameControl userId={userId} displayName={displayName} />
         <ShareButton
           onCopied={() => pushNotice(createShareLinkCopiedNotice())}
         />
