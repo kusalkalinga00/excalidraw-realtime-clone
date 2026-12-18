@@ -1470,6 +1470,10 @@
 }
 
 @media (prefers-color-scheme: dark) {
+  body {
+    background: #0e1016;
+  }
+
   .excal-route-page {
     background: #0e1016;
     color: #f3f4f8;
