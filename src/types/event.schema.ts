@@ -218,6 +218,7 @@ export const ServerMessageSchema = z.union([
   PointerEventSchema,
   ExcalidrawElementChangeSchema,
   ErrorMessageSchema,
+  AuthStateMessageSchema,
 ]);
 
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;

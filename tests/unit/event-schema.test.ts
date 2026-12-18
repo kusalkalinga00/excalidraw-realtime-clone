@@ -378,6 +378,23 @@ describe("parseClientMessage auth and fileRefs", () => {
       protected: true,
       role: "viewer",
     });
+    expect(
+      ServerMessageSchema.safeParse({
+        type: "auth",
+        protected: false,
+        role: "editor",
+      })
+    ).toEqual({
+      success: true,
+      data: { type: "auth", protected: false, role: "editor" },
+    });
+    expect(
+      ServerMessageSchema.safeParse({
+        type: "auth",
+        protected: true,
+        role: "owner",
+      }).success
+    ).toBe(false);
   });
 
   test("accepts elementChange with fileRefs and optional server auth field", () => {
