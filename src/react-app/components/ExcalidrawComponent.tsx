@@ -11,6 +11,8 @@ import type {
   BinaryFileData,
   Collaborator,
   ExcalidrawImperativeAPI,
+  NormalizedZoomValue,
+  OnUserFollowedPayload,
   SocketId,
 } from "@excalidraw/excalidraw/types";
 import useBufferedWebSocket from "../hooks/socket";
@@ -49,6 +51,11 @@ import {
   type UploadCandidate,
 } from "../file-transfer";
 import {
+  VIEWPORT_MIN_SEND_INTERVAL_MS,
+  computeViewportBounds,
+  fitViewportBounds,
+} from "../follow";
+import {
   DISPLAY_NAME_CHANGE_EVENT,
   getDisplayName,
   getRemoteCollaboratorProfile,
@@ -73,11 +80,13 @@ import {
   PointerEventSchema,
   type BufferEventType,
   type ExcalidrawElementChange,
+  type FollowEvent,
   type PointerEvent,
   type ServerMessage,
   type StoredFileRef,
   type SyncElement,
   type SyncFile,
+  type ViewportEvent,
 } from "../../types/event.schema";
 import {
   buildPostApplyBaseMap,
@@ -307,6 +316,12 @@ const ExcalidrawComponent = () => {
     tool: "pointer" | "laser";
     button: "up" | "down";
   } | null>(null);
+  /** Remote users following this local user (from received `follow` frames). */
+  const followersRef = useRef<Set<string>>(new Set());
+  /** Remote user this local user is currently following. */
+  const followedUserIdRef = useRef<string | null>(null);
+  const viewportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastViewportSentAtRef = useRef(0);
 
   /**
    * Keep the local user in Excalidraw's collaborator map so the avatar list
@@ -1051,6 +1066,119 @@ const ExcalidrawComponent = () => {
     scheduleSync();
   };
 
+  const clearViewportTimer = () => {
+    if (viewportTimerRef.current !== null) {
+      clearTimeout(viewportTimerRef.current);
+      viewportTimerRef.current = null;
+    }
+  };
+
+  const sendViewportNow = () => {
+    const api = apiRef.current;
+    const send = sendEventRef.current;
+    if (!api || !send || followersRef.current.size === 0) {
+      return;
+    }
+    const appState = api.getAppState();
+    const bounds = computeViewportBounds({
+      scrollX: appState.scrollX,
+      scrollY: appState.scrollY,
+      zoom: appState.zoom.value,
+      width: appState.width,
+      height: appState.height,
+    });
+    lastViewportSentAtRef.current = Date.now();
+    send({
+      type: "viewport",
+      data: { userId, bounds },
+    });
+  };
+
+  /**
+   * Broadcast the local visible scene bounds while followers exist, at most
+   * once per VIEWPORT_MIN_SEND_INTERVAL_MS with a trailing send.
+   */
+  const scheduleViewportBroadcast = () => {
+    if (followersRef.current.size === 0) {
+      return;
+    }
+    const elapsed = Date.now() - lastViewportSentAtRef.current;
+    if (elapsed >= VIEWPORT_MIN_SEND_INTERVAL_MS) {
+      clearViewportTimer();
+      sendViewportNow();
+      return;
+    }
+    if (viewportTimerRef.current === null) {
+      viewportTimerRef.current = setTimeout(() => {
+        viewportTimerRef.current = null;
+        sendViewportNow();
+      }, VIEWPORT_MIN_SEND_INTERVAL_MS - elapsed);
+    }
+  };
+
+  const handleFollowEvent = (event: FollowEvent) => {
+    if (event.data.targetUserId !== userId) {
+      return;
+    }
+    if (event.data.action === "follow") {
+      followersRef.current.add(event.data.userId);
+      cursorTimestampsRef.current.set(event.data.userId, Date.now());
+      scheduleViewportBroadcast();
+      return;
+    }
+    followersRef.current.delete(event.data.userId);
+    if (followersRef.current.size === 0) {
+      clearViewportTimer();
+    }
+  };
+
+  const handleViewportEvent = (event: ViewportEvent) => {
+    if (followedUserIdRef.current !== event.data.userId) {
+      return;
+    }
+    const api = apiRef.current;
+    if (!api) {
+      return;
+    }
+    // Panning/zooming keeps the followed collaborator alive.
+    cursorTimestampsRef.current.set(event.data.userId, Date.now());
+    const appState = api.getAppState();
+    const fitted = fitViewportBounds({
+      bounds: event.data.bounds,
+      width: appState.width,
+      height: appState.height,
+    });
+    api.updateScene({
+      appState: {
+        scrollX: fitted.scrollX,
+        scrollY: fitted.scrollY,
+        zoom: { value: fitted.zoom as NormalizedZoomValue },
+      },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+  };
+
+  const handleUserFollow = (payload: OnUserFollowedPayload) => {
+    const targetUserId = payload.userToFollow.socketId;
+    if (!targetUserId || targetUserId === userId) {
+      return;
+    }
+    const followAction = payload.action === "FOLLOW" ? "follow" : "unfollow";
+    if (followAction === "follow") {
+      followedUserIdRef.current = targetUserId;
+    } else if (followedUserIdRef.current === targetUserId) {
+      followedUserIdRef.current = null;
+    }
+    sendEventRef.current?.({
+      type: "follow",
+      data: {
+        userId,
+        targetUserId,
+        action: followAction,
+      },
+    });
+  };
+
   const handlePointerEvent = (event: PointerEvent) => {
     const api = apiRef.current;
     if (!api || event.data.userId === userId) {
@@ -1099,6 +1227,10 @@ const ExcalidrawComponent = () => {
   const handleMessage = (event: ServerMessage) => {
     if (event.type === "pointer") {
       handlePointerEvent(event);
+    } else if (event.type === "follow") {
+      handleFollowEvent(event);
+    } else if (event.type === "viewport") {
+      handleViewportEvent(event);
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
     } else if (event.type === "auth") {
@@ -1421,8 +1553,15 @@ const ExcalidrawComponent = () => {
       for (const [id, timestamp] of cursorTimestampsRef.current) {
         if (now - timestamp > CURSOR_TTL_MS) {
           cursorTimestampsRef.current.delete(id);
+          const wasFollower = followersRef.current.delete(id);
+          if (id === followedUserIdRef.current) {
+            followedUserIdRef.current = null;
+          }
           if (collaborators.delete(id as SocketId)) {
             changed = true;
+          }
+          if (wasFollower && followersRef.current.size === 0) {
+            clearViewportTimer();
           }
         }
       }
@@ -1447,6 +1586,10 @@ const ExcalidrawComponent = () => {
         clearTimeout(persistenceRetryTimerRef.current);
         persistenceRetryTimerRef.current = null;
       }
+      if (viewportTimerRef.current !== null) {
+        clearTimeout(viewportTimerRef.current);
+        viewportTimerRef.current = null;
+      }
       abortAllTransfersRef.current();
     },
     []
@@ -1454,10 +1597,16 @@ const ExcalidrawComponent = () => {
 
   const handleApiReady = (api: ExcalidrawImperativeAPI) => {
     apiRef.current = api;
+    // Excalidraw 0.18 declares an `onUserFollow` prop but only emits follow
+    // changes through this imperative API callback.
+    api.onUserFollow(handleUserFollow);
     const pending = pendingSnapshotRef.current;
     if (pending) {
       pendingSnapshotRef.current = null;
       applyRemoteSnapshot(pending);
+    }
+    if (followersRef.current.size > 0) {
+      scheduleViewportBroadcast();
     }
   };
 
@@ -1494,6 +1643,9 @@ const ExcalidrawComponent = () => {
           sendEvent(
             buildLocalPointerEvent(userId, pointer, button, displayName)
           );
+        }}
+        onScrollChange={() => {
+          scheduleViewportBroadcast();
         }}
       />
     </div>

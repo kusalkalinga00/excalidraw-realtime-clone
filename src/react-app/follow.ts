@@ -1,5 +1,5 @@
 /** Visible scene rectangle `[minX, minY, maxX, maxY]` shared in viewport frames. */
-export type ViewportBounds = readonly [number, number, number, number];
+export type ViewportBounds = [number, number, number, number];
 
 /** Minimum interval between outgoing viewport frames (~10 per second). */
 export const VIEWPORT_MIN_SEND_INTERVAL_MS = 100;
