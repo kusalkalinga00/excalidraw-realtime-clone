@@ -25,6 +25,7 @@ Use this as a reference for building low‑latency, globally available realtime 
 - Hybrid image sync: small images inline, large images uploaded to R2 and fetched by peers/late joiners, with non-blocking notices for upload/download progress, blocked local-only images, access changes, and sync errors
 - Friendly remote cursors: deterministic `Guest XXXX` display names derived from the per-tab user id, deterministic colors, and 15s cursor expiry
 - SPA routing with URL rooms: `/excalidraw/:drawId`
+- Landing page to create or join rooms by ID or link, with a device-local list of recently visited rooms (last 20)
 - Type‑safe message contracts with Zod and strict payload validation/limits
 
 ## Architecture

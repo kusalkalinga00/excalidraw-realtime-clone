@@ -1,5 +1,7 @@
+import { useEffect } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import ExcalidrawComponent from "../../components/ExcalidrawComponent";
+import { recordRecentRoom } from "../../recent-rooms";
 import {
   ROOM_ID_MAX_LENGTH,
   decodeRoomIdParam,
@@ -13,7 +15,15 @@ export const Route = createFileRoute("/excalidraw/$drawId")({
 function RouteComponent() {
   const { drawId } = Route.useParams();
   const roomId = decodeRoomIdParam(drawId);
-  if (!isValidRoomId(roomId)) {
+  const valid = isValidRoomId(roomId);
+
+  useEffect(() => {
+    if (valid) {
+      recordRecentRoom(roomId);
+    }
+  }, [roomId, valid]);
+
+  if (!valid) {
     return (
       <main className="excal-route-page">
         <div className="excal-route-card">
