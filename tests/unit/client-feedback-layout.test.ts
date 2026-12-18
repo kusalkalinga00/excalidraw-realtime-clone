@@ -35,6 +35,26 @@ const narrowBlock = (() => {
   return "";
 })();
 
+const compactBlock = (() => {
+  const start = css.indexOf("@media (max-width: 480px)");
+  if (start === -1) {
+    return "";
+  }
+  const open = css.indexOf("{", start);
+  let depth = 0;
+  for (let index = open; index < css.length; index += 1) {
+    if (css[index] === "{") {
+      depth += 1;
+    } else if (css[index] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return css.slice(open + 1, index);
+      }
+    }
+  }
+  return "";
+})();
+
 const reducedMotionBlock = (() => {
   const start = css.lastIndexOf("@media (prefers-reduced-motion: reduce)");
   if (start === -1) {
@@ -180,6 +200,7 @@ describe("client feedback overlay layout", () => {
     const wrapper = ruleBody(".excal-client-room-name");
     expect(wrapper).toContain("position: relative");
     expect(wrapper).toContain("pointer-events: none");
+    expect(wrapper).toContain("max-width: 180px");
 
     const chip = ruleBody(".excal-client-room-name__chip");
     expect(chip).toContain("min-height: 24px");
@@ -187,7 +208,7 @@ describe("client feedback overlay layout", () => {
     expect(chip).toContain("pointer-events: auto");
     expect(chip).toContain("cursor: pointer");
     expect(chip).toContain("touch-action: manipulation");
-    expect(chip).toContain("max-width: 200px");
+    expect(chip).toContain("max-width: 100%");
     expect(ruleBody(".excal-client-room-name__chip:focus-visible")).toContain(
       "outline"
     );
@@ -206,15 +227,24 @@ describe("client feedback overlay layout", () => {
 
     const form = ruleBody(".excal-client-room-name__form");
     expect(form).toContain("pointer-events: auto");
+    expect(form).toContain("max-width: 100%");
     const input = ruleBody(".excal-client-room-name__input");
     expect(input).toContain("font: 500 16px");
     expect(input).toContain("max-width: 42vw");
+    expect(input).toContain("flex: 1 1 auto");
     const error = ruleBody(".excal-client-room-name__error");
     expect(error).toContain("position: absolute");
+    expect(error).toContain("top: calc(100% + 36px)");
     expect(error).toContain("z-index: 30");
+    const narrowError = ruleBody(".excal-client-room-name__error", narrowBlock);
+    expect(narrowError).toContain("position: fixed");
+    expect(narrowError).toContain("top: 72px");
+    expect(narrowError).toContain("left: 8px");
 
+    expect(ruleBody(".excal-client-room-name", narrowBlock)).toContain(
+      "max-width: 140px"
+    );
     const narrowChip = ruleBody(".excal-client-room-name__chip", narrowBlock);
-    expect(narrowChip).toContain("max-width: 140px");
     expect(narrowChip).toContain("min-height: 20px");
     expect(narrowChip).toContain("padding: 2px 8px");
     expect(narrowChip).toContain("font-size: 11px");
@@ -230,6 +260,7 @@ describe("client feedback overlay layout", () => {
     const wrapper = ruleBody(".excal-client-display-name");
     expect(wrapper).toContain("position: relative");
     expect(wrapper).toContain("pointer-events: auto");
+    expect(wrapper).toContain("max-width: 180px");
 
     const chip = ruleBody(".excal-client-display-name__chip");
     expect(chip).toContain("min-height: 24px");
@@ -237,7 +268,7 @@ describe("client feedback overlay layout", () => {
     expect(chip).toContain("pointer-events: auto");
     expect(chip).toContain("cursor: pointer");
     expect(chip).toContain("touch-action: manipulation");
-    expect(chip).toContain("max-width: 180px");
+    expect(chip).toContain("max-width: 100%");
     expect(
       ruleBody(".excal-client-display-name__chip:focus-visible")
     ).toContain("outline");
@@ -267,11 +298,13 @@ describe("client feedback overlay layout", () => {
       "border-radius"
     );
 
+    expect(ruleBody(".excal-client-display-name", narrowBlock)).toContain(
+      "max-width: 120px"
+    );
     const narrowChip = ruleBody(
       ".excal-client-display-name__chip",
       narrowBlock
     );
-    expect(narrowChip).toContain("max-width: 120px");
     expect(narrowChip).toContain("min-height: 20px");
     expect(narrowChip).toContain("padding: 2px 8px");
     expect(narrowChip).toContain("font-size: 11px");
@@ -293,6 +326,33 @@ describe("client feedback overlay layout", () => {
       ".excal-client-display-name__popover"
     );
     expect(reducedMotionBlock).toContain("animation: none");
+  });
+
+  test("compact phone HUD fits within 375px by hiding the status label visually", () => {
+    const narrowHud = ruleBody(".excal-client-hud", narrowBlock);
+    expect(narrowHud).toContain("max-width: calc(100vw - 16px)");
+    expect(ruleBody(".excal-client-status", narrowBlock)).toContain(
+      "flex: 0 0 auto"
+    );
+    expect(ruleBody(".excal-client-room-name", narrowBlock)).toContain(
+      "flex: 0 1 auto"
+    );
+    expect(ruleBody(".excal-client-display-name", narrowBlock)).toContain(
+      "flex: 0 1 auto"
+    );
+
+    expect(compactBlock.length).toBeGreaterThan(0);
+    expect(ruleBody(".excal-client-hud", compactBlock)).toContain("gap: 4px");
+    expect(ruleBody(".excal-client-status", compactBlock)).toContain(
+      "padding: 6px"
+    );
+    expect(compactBlock).toContain(".excal-client-room-name__chip");
+    expect(compactBlock).toContain(".excal-client-display-name__chip");
+    expect(compactBlock).toContain("padding: 2px 6px");
+    const hiddenLabel = ruleBody(".excal-client-status__label", compactBlock);
+    expect(hiddenLabel).toContain("position: absolute");
+    expect(hiddenLabel).toContain("overflow: hidden");
+    expect(hiddenLabel).toContain("clip: rect(0, 0, 0, 0)");
   });
 
   test("loading indicator is non-blocking, centered, and respects reduced motion", () => {

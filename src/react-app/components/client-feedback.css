@@ -467,7 +467,7 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: 100%;
+  max-width: 180px;
   pointer-events: none;
 }
 
@@ -475,7 +475,7 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: 200px;
+  max-width: 100%;
   min-height: 24px;
   box-sizing: border-box;
   padding: 4px 10px;
@@ -524,6 +524,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   min-height: 24px;
   box-sizing: border-box;
   padding: 1px 8px;
@@ -535,6 +537,7 @@
 }
 
 .excal-client-room-name__input {
+  flex: 1 1 auto;
   width: 160px;
   max-width: 42vw;
   min-width: 0;
@@ -566,7 +569,8 @@
 
 .excal-client-room-name__error {
   position: absolute;
-  top: calc(100% + 6px);
+  /* Clear the centered Excalidraw toolbar below the top HUD strip. */
+  top: calc(100% + 36px);
   left: 0;
   z-index: 30;
   box-sizing: border-box;
@@ -588,6 +592,7 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
+  max-width: 180px;
   pointer-events: auto;
 }
 
@@ -595,7 +600,7 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: 180px;
+  max-width: 100%;
   min-height: 24px;
   box-sizing: border-box;
   padding: 4px 10px;
@@ -968,13 +973,23 @@
     top: 2px;
     left: 8px;
     gap: 5px;
+    max-width: calc(100vw - 16px);
   }
 
   .excal-client-status {
+    flex: 0 0 auto;
     gap: 5px;
     padding: 2px 8px;
     font-size: 11px;
     line-height: 1.2;
+  }
+
+  .excal-client-access {
+    flex: 0 0 auto;
+  }
+
+  .excal-client-share {
+    flex: 0 0 auto;
   }
 
   .excal-client-status__dot {
@@ -1014,8 +1029,12 @@
     line-height: 1.2;
   }
 
-  .excal-client-room-name__chip {
+  .excal-client-room-name {
+    flex: 0 1 auto;
     max-width: 140px;
+  }
+
+  .excal-client-room-name__chip {
     min-height: 20px;
     padding: 2px 8px;
     font-size: 11px;
@@ -1032,13 +1051,24 @@
     min-height: 20px;
   }
 
+  .excal-client-room-name__error {
+    position: fixed;
+    top: 72px;
+    left: 8px;
+    max-width: min(280px, calc(100vw - 16px));
+  }
+
   .excal-client-share__icon {
     width: 11px;
     height: 11px;
   }
 
-  .excal-client-display-name__chip {
+  .excal-client-display-name {
+    flex: 0 1 auto;
     max-width: 120px;
+  }
+
+  .excal-client-display-name__chip {
     min-height: 20px;
     padding: 2px 8px;
     font-size: 11px;
@@ -1070,6 +1100,35 @@
 
   .excal-client-notices {
     bottom: 64px;
+  }
+}
+
+/* Compact phones: keep all HUD chips inside 375px-wide viewports. */
+@media (max-width: 480px) {
+  .excal-client-hud {
+    gap: 4px;
+  }
+
+  .excal-client-status {
+    position: relative;
+    padding: 6px;
+  }
+
+  .excal-client-room-name__chip,
+  .excal-client-display-name__chip {
+    padding: 2px 6px;
+  }
+
+  .excal-client-status__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 }
 
