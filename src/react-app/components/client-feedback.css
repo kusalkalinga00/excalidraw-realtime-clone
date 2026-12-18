@@ -1,0 +1,132 @@
+.excal-client-status {
+  position: fixed;
+  top: 12px;
+  left: 62px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(24, 26, 32, 0.82);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  color: #f8fafc;
+  font: 500 12px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  user-select: none;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.excal-client-status__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94a3b8;
+  flex: 0 0 auto;
+}
+
+.excal-client-status--success .excal-client-status__dot {
+  background: #22c55e;
+}
+
+.excal-client-status--pending .excal-client-status__dot {
+  background: #f59e0b;
+}
+
+.excal-client-status--danger .excal-client-status__dot {
+  background: #f87171;
+  animation: excal-client-status-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes excal-client-status-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .excal-client-status--danger .excal-client-status__dot {
+    animation: none;
+  }
+}
+
+.excal-client-notices {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(360px, calc(100vw - 24px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.excal-client-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid #94a3b8;
+  border-radius: 10px;
+  background: rgba(24, 26, 32, 0.92);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  color: #f8fafc;
+  font: 500 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  pointer-events: auto;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.excal-client-notice--warning {
+  border-left-color: #f59e0b;
+}
+
+.excal-client-notice--error {
+  border-left-color: #f87171;
+}
+
+.excal-client-notice__message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.excal-client-notice__close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font: 600 16px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.excal-client-notice__close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.excal-client-notice__close:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 1px;
+}
