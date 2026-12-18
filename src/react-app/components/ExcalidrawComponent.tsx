@@ -1369,6 +1369,11 @@ const ExcalidrawComponent = () => {
       sentFileRefsRef.current.clear();
       if (isRetryableServerError(event.code)) {
         schedulePersistenceRetry();
+      } else if (event.code === "SCENE_TOO_LARGE") {
+        // Retrying won't help until the user removes content; wait for the
+        // next local change instead of the PERSISTENCE_FAILED backoff loop.
+        clearPersistenceRetry();
+        persistenceRetryAttemptRef.current = 0;
       }
     }
   };

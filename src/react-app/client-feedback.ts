@@ -189,6 +189,14 @@ export const createServerErrorNotice = (
       message: "Couldn't save your latest changes. Retrying automatically…",
     };
   }
+  if (code === "SCENE_TOO_LARGE") {
+    return {
+      id: "server:SCENE_TOO_LARGE",
+      tone: "warning",
+      message:
+        "This room is full (scene too large). Remove images or elements to keep syncing — your latest changes aren't saved.",
+    };
+  }
   if (code === "READ_ONLY") {
     return {
       id: "server:READ_ONLY",
