@@ -646,6 +646,32 @@ describe("share link schemas", () => {
       }).success
     ).toBe(false);
   });
+
+  test("allows optional socket grant on auth state messages", () => {
+    expect(
+      AuthStateMessageSchema.parse({
+        type: "auth",
+        protected: true,
+        role: "viewer",
+        viewAccess: "public",
+        grant: "view-link",
+      })
+    ).toEqual({
+      type: "auth",
+      protected: true,
+      role: "viewer",
+      viewAccess: "public",
+      grant: "view-link",
+    });
+    expect(
+      ServerMessageSchema.safeParse({
+        type: "auth",
+        protected: true,
+        role: "viewer",
+        grant: "owner",
+      }).success
+    ).toBe(false);
+  });
 });
 
 describe("pointer metadata schema", () => {

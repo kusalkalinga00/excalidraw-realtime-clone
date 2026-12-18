@@ -80,13 +80,17 @@ import {
 import {
   consumeLinkFragment,
   getCreatedRoomLinks,
+  getStoredLinkKind,
   getStoredLinkToken,
   parseLinkFragment,
   parseShareLinkInput,
+  removeStoredLinkKind,
   removeStoredLinkToken,
+  setStoredLinkKind,
   setStoredLinkToken,
   writeCreatedRoomLinks,
   type CreatedRoomLinks,
+  type StoredLinkKind,
 } from "../link-tokens";
 import {
   createRoomLink,
@@ -98,6 +102,7 @@ import {
 import {
   mapShareLinksError,
   reconcileCreatedLinkTokens,
+  shouldDropStoredLinkToken,
 } from "../share-links-ui";
 import { decodeRoomIdParam } from "../room-router";
 import { formatRoomTitle } from "../room-title";
@@ -135,13 +140,19 @@ import {
 } from "../../types/event.schema";
 import {
   buildPostApplyBaseMap,
+  collectLiveReferencedFileIds,
+  createEmptyRejectedSceneChange,
   elementSignature,
+  hasRejectedSceneChange,
   isRetryableServerError,
   isSameFile,
   nextPersistenceRetryDelayMs,
   omitElementsReferencingFiles,
+  pruneRejectedSceneChange,
+  recordRejectedSceneChange,
   selectElementsToSend,
   selectFilesToSend,
+  type RejectedSceneChange,
 } from "../../types/scene";
 
 const SYNC_THROTTLE_MS = 50;
@@ -312,19 +323,43 @@ const ExcalidrawComponent = () => {
   const [initialAccessToken] = useState<string | null>(() =>
     readStoredAccessToken(drawId)
   );
+  const [initialStoredLinkKind] = useState<StoredLinkKind | null>(() =>
+    getStoredLinkKind(drawId)
+  );
+  const storedLinkKindRef = useRef<StoredLinkKind | null>(
+    initialStoredLinkKind
+  );
   const [linkToken, setLinkTokenState] = useState<string | null>(
     initialLinkToken
   );
   const linkTokenRef = useRef<string | null>(initialLinkToken);
   const updateLinkToken = useCallback(
-    (token: string | null) => {
+    (token: string | null, kind?: StoredLinkKind) => {
       linkTokenRef.current = token;
       setLinkTokenState(token);
       if (token) {
         setStoredLinkToken(drawId, token);
+        if (kind) {
+          storedLinkKindRef.current = kind;
+          setStoredLinkKind(drawId, kind);
+        } else {
+          storedLinkKindRef.current = null;
+          removeStoredLinkKind(drawId);
+        }
       } else {
+        storedLinkKindRef.current = null;
         removeStoredLinkToken(drawId);
       }
+    },
+    [drawId]
+  );
+  const rememberStoredLinkKind = useCallback(
+    (kind: StoredLinkKind) => {
+      if (storedLinkKindRef.current === kind) {
+        return;
+      }
+      storedLinkKindRef.current = kind;
+      setStoredLinkKind(drawId, kind);
     },
     [drawId]
   );
@@ -381,9 +416,34 @@ const ExcalidrawComponent = () => {
     }
   }, []);
 
+  const getCurrentLinkKind = useCallback((): StoredLinkKind | null => {
+    const token = linkTokenRef.current;
+    if (!token) {
+      return null;
+    }
+    const created = createdLinksRef.current;
+    if (created.view === token) {
+      return "view";
+    }
+    if (created.edit === token) {
+      return "edit";
+    }
+    return storedLinkKindRef.current;
+  }, []);
+
   const applyLinksState = useCallback(
     (next: RoomLinksState) => {
       const previous = linksStateRef.current;
+      if (
+        linkTokenRef.current &&
+        shouldDropStoredLinkToken({
+          kind: getCurrentLinkKind(),
+          previous,
+          next,
+        })
+      ) {
+        updateLinkToken(null);
+      }
       const reconciled = reconcileCreatedLinkTokens(
         createdLinksRef.current,
         previous,
@@ -399,7 +459,7 @@ const ExcalidrawComponent = () => {
       viewAccessRef.current = next.viewAccess;
       setLinksState(next);
     },
-    [persistCreatedLinks]
+    [getCurrentLinkKind, persistCreatedLinks, updateLinkToken]
   );
 
   const refreshLinks = useCallback(async (): Promise<RoomLinksState | null> => {
@@ -487,6 +547,9 @@ const ExcalidrawComponent = () => {
   const sentFileRefsRef = useRef<Map<string, StoredFileRef>>(new Map());
   const sentElementsRef = useRef<Map<string, string>>(new Map());
   const sentFilesRef = useRef<Map<string, SyncFile>>(new Map());
+  const rejectedSceneChangeRef = useRef<RejectedSceneChange>(
+    createEmptyRejectedSceneChange()
+  );
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistenceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -672,16 +735,47 @@ const ExcalidrawComponent = () => {
       validImageElements,
       uploadOmissionIds
     );
+    const liveReferencedFileIds = collectLiveReferencedFileIds(currentElements);
+    const hadRejectedChange = hasRejectedSceneChange(
+      rejectedSceneChangeRef.current
+    );
+    const rejectedChange = pruneRejectedSceneChange({
+      rejected: rejectedSceneChangeRef.current,
+      elements: currentElements,
+      files: rawCurrentFiles,
+      baseElements: baseElementsRef.current,
+      baseFiles: baseFilesRef.current,
+      baseFileRefs: baseFileRefsRef.current,
+    });
+    rejectedSceneChangeRef.current = rejectedChange;
 
     const elements = selectElementsToSend(
       currentElements,
       baseElementsRef.current,
       sentElementsRef.current
+    ).filter(
+      (element) =>
+        rejectedChange.elements.get(element.id) !== elementSignature(element)
     );
+    // Files may only accompany live elements selected in this outgoing change;
+    // this lets a changed/restored image resend its rejected file while a
+    // repeated onChange for an unchanged rejected payload stays blocked.
+    const selectedLiveFileIds = collectLiveReferencedFileIds(elements);
 
     const inlineFilesForSend: Record<string, SyncFile> = {};
     for (const [fileId, file] of Object.entries(partition.inline)) {
       if (baseFileRefsRef.current.has(fileId)) {
+        continue;
+      }
+      // Excalidraw retains image files for deleted elements (for undo);
+      // tombstone-only or orphaned files must not bloat the outgoing scene.
+      if (!liveReferencedFileIds.has(fileId)) {
+        continue;
+      }
+      if (
+        rejectedChange.files.has(fileId) &&
+        !selectedLiveFileIds.has(fileId)
+      ) {
         continue;
       }
       inlineFilesForSend[fileId] = file;
@@ -693,8 +787,16 @@ const ExcalidrawComponent = () => {
     );
     const fileList = Object.values(files);
 
+    const eligibleFileRefs = Array.from(
+      uploadedFileRefsRef.current.values()
+    ).filter(
+      (ref) =>
+        liveReferencedFileIds.has(ref.id) &&
+        (!rejectedChange.fileRefs.has(ref.id) ||
+          selectedLiveFileIds.has(ref.id))
+    );
     const fileRefs = selectFileRefsToSend(
-      uploadedFileRefsRef.current.values(),
+      eligibleFileRefs,
       baseFileRefsRef.current,
       sentFileRefsRef.current
     );
@@ -705,6 +807,11 @@ const ExcalidrawComponent = () => {
       fileList.length === 0 &&
       fileRefList.length === 0
     ) {
+      if (hadRejectedChange && !hasRejectedSceneChange(rejectedChange)) {
+        // The rejected content was removed (for example undoing the paste),
+        // so the local scene matches the server again.
+        clearRecoveredServerNotices();
+      }
       return;
     }
 
@@ -1115,6 +1222,7 @@ const ExcalidrawComponent = () => {
     sentFileRefsRef.current.clear();
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
+    rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
     pushNotice(createViewOnlyNotice());
     if (requestFreshSnapshot) {
       forceReplaceNextSnapshotRef.current = true;
@@ -1196,6 +1304,7 @@ const ExcalidrawComponent = () => {
       sentFileRefsRef.current.clear();
       sentElementsRef.current.clear();
       sentFilesRef.current.clear();
+      rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
     } else {
       baseElementsRef.current = buildPostApplyBaseMap(
         remoteElements,
@@ -1432,6 +1541,7 @@ const ExcalidrawComponent = () => {
     sentFileRefsRef.current.clear();
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
+    rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
     blockedFileWarningsRef.current.clear();
     abortAllTransfersRef.current();
     clearPersistenceRetry();
@@ -1480,6 +1590,25 @@ const ExcalidrawComponent = () => {
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
     } else if (event.type === "auth") {
+      if (
+        event.grant &&
+        accessTokenRef.current === null &&
+        linkTokenRef.current !== null
+      ) {
+        if (event.grant === "view-link") {
+          rememberStoredLinkKind("view");
+        } else if (event.grant === "edit-link") {
+          rememberStoredLinkKind("edit");
+        } else if (
+          event.grant === "public" &&
+          autoAuthPendingRef.current
+        ) {
+          // The stored link was presented for auto-auth and the server fell
+          // back to public access, so the token is no longer accepted.
+          lastAutoReconnectTokenRef.current = null;
+          updateLinkToken(null);
+        }
+      }
       if (event.viewAccess) {
         applyAuthViewAccess(event.viewAccess);
       }
@@ -1617,6 +1746,7 @@ const ExcalidrawComponent = () => {
           sentFileRefsRef.current.clear();
           sentElementsRef.current.clear();
           sentFilesRef.current.clear();
+          rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
         }
         return;
       }
@@ -1649,21 +1779,33 @@ const ExcalidrawComponent = () => {
           retryAfterMs: event.retryAfterMs,
         })
       );
-      // The server rejected the last elementChange without applying it. Clear
-      // optimistic sent markers so changes can be retried instead of staying
-      // silently marked as sent forever. Transient persistence failures get
-      // an automatic backoff retry; validation failures wait for the next
-      // local change/reconnect.
-      sentElementsRef.current.clear();
-      sentFilesRef.current.clear();
-      sentFileRefsRef.current.clear();
-      if (isRetryableServerError(event.code)) {
-        schedulePersistenceRetry();
-      } else if (event.code === "SCENE_TOO_LARGE") {
-        // Retrying won't help until the user removes content; wait for the
-        // next local change instead of the PERSISTENCE_FAILED backoff loop.
+      if (event.code === "SCENE_TOO_LARGE") {
+        // Remember the exact rejected payload so repeated onChange/sync
+        // triggers do not re-send it. A genuinely new local change (delete,
+        // edit, undo) has a different signature and is still sent.
+        rejectedSceneChangeRef.current = recordRejectedSceneChange(
+          rejectedSceneChangeRef.current,
+          sentElementsRef.current,
+          sentFilesRef.current,
+          sentFileRefsRef.current
+        );
+        sentElementsRef.current.clear();
+        sentFilesRef.current.clear();
+        sentFileRefsRef.current.clear();
         clearPersistenceRetry();
         persistenceRetryAttemptRef.current = 0;
+      } else {
+        // The server rejected the last elementChange without applying it.
+        // Clear optimistic sent markers so changes can be retried instead of
+        // staying silently marked as sent forever. Transient persistence
+        // failures get an automatic backoff retry; validation failures wait
+        // for the next local change/reconnect.
+        sentElementsRef.current.clear();
+        sentFilesRef.current.clear();
+        sentFileRefsRef.current.clear();
+        if (isRetryableServerError(event.code)) {
+          schedulePersistenceRetry();
+        }
       }
     }
   };
@@ -2208,7 +2350,7 @@ const ExcalidrawComponent = () => {
       // Creating an edit link makes management require an editor credential;
       // keep the token as this browser's own credential so the owner can
       // continue managing the room.
-      updateLinkToken(result.token);
+      updateLinkToken(result.token, kind);
     }
     return { ok: true };
   };
@@ -2218,6 +2360,10 @@ const ExcalidrawComponent = () => {
   ): Promise<ShareActionResult> => {
     const previousCached = createdLinksRef.current[kind] ?? null;
     const credential = getCredential();
+    const ownTokenBefore =
+      previousCached !== null && linkTokenRef.current === previousCached;
+    const hadNoCredential =
+      credential === null && linkTokenRef.current === null;
     inFlightLinkMutationRef.current = true;
     let result: Awaited<ReturnType<typeof createRoomLink>>;
     try {
@@ -2238,14 +2384,12 @@ const ExcalidrawComponent = () => {
     }
     applyLinksState(result.state);
     persistCreatedLinks({ ...createdLinksRef.current, [kind]: result.token });
-    const ownRotated =
-      previousCached !== null && linkTokenRef.current === previousCached;
-    if (ownRotated) {
-      updateLinkToken(result.token);
-    } else if (credential === null && linkTokenRef.current === null) {
-      updateLinkToken(result.token);
+    if (ownTokenBefore) {
+      updateLinkToken(result.token, kind);
+    } else if (hadNoCredential) {
+      updateLinkToken(result.token, kind);
     }
-    if (terminalPending || (ownRotated && !accessTokenRef.current)) {
+    if (terminalPending || (ownTokenBefore && !accessTokenRef.current)) {
       reconnectSocketRef.current?.();
     }
     return { ok: true };
@@ -2256,6 +2400,8 @@ const ExcalidrawComponent = () => {
   ): Promise<ShareActionResult> => {
     const previousCached = createdLinksRef.current[kind] ?? null;
     const credential = getCredential();
+    const ownTokenBefore =
+      previousCached !== null && linkTokenRef.current === previousCached;
     inFlightLinkMutationRef.current = true;
     let result: RoomLinksResponse;
     try {
@@ -2278,9 +2424,7 @@ const ExcalidrawComponent = () => {
     const nextCreated = { ...createdLinksRef.current };
     delete nextCreated[kind];
     persistCreatedLinks(nextCreated);
-    const ownRevoked =
-      previousCached !== null && linkTokenRef.current === previousCached;
-    if (ownRevoked) {
+    if (ownTokenBefore) {
       updateLinkToken(null);
     }
     if (terminalPending) {
@@ -2348,11 +2492,11 @@ const ExcalidrawComponent = () => {
           view: createResult.token,
         });
         if (needsOwnCredential) {
-          updateLinkToken(createResult.token);
+          updateLinkToken(createResult.token, "view");
           credentialToken = createResult.token;
         }
       } else if (needsOwnCredential && viewToken) {
-        updateLinkToken(viewToken);
+        updateLinkToken(viewToken, "view");
         credentialToken = viewToken;
       }
       accessResult = await updateRoomAccess(

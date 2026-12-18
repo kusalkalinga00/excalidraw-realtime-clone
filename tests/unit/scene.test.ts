@@ -7,8 +7,11 @@ import type {
 import { MAX_SCENE_BYTES, PROTOCOL_LIMITS } from "../../src/types/event.schema";
 import {
   buildPostApplyBaseMap,
+  collectLiveReferencedFileIds,
+  createEmptyRejectedSceneChange,
   elementSignature,
   elementWins,
+  hasRejectedSceneChange,
   isRetryableServerError,
   LEGACY_ELEMENTS_STORAGE_KEY,
   loadSceneFromStorage,
@@ -19,6 +22,8 @@ import {
   partitionUnsupportedFiles,
   PERSISTENCE_RETRY_BASE_DELAY_MS,
   PERSISTENCE_RETRY_MAX_DELAY_MS,
+  pruneRejectedSceneChange,
+  recordRejectedSceneChange,
   SCENE_STORAGE_KEY,
   selectElementsToSend,
   selectFilesToSend,
@@ -543,6 +548,145 @@ describe("oversized file filtering", () => {
     const untouched = omitElementsReferencingFiles([rect], new Set());
     expect(untouched).toEqual([rect]);
     expect(untouched).not.toBe([rect]);
+  });
+});
+
+describe("live file references", () => {
+  test("collects file ids only from non-deleted image elements", () => {
+    const liveImage = {
+      ...makeElement("live-image"),
+      type: "image",
+      fileId: "file-a",
+    };
+    const deletedImage = {
+      ...makeElement("deleted-image", { isDeleted: true }),
+      type: "image",
+      fileId: "file-b",
+    };
+    const placeholderImage = {
+      ...makeElement("placeholder-image"),
+      type: "image",
+      fileId: "",
+    };
+    const rectangle = makeElement("rect");
+    expect(
+      [...collectLiveReferencedFileIds([
+        liveImage,
+        deletedImage,
+        placeholderImage,
+        rectangle,
+      ])]
+    ).toEqual(["file-a"]);
+  });
+});
+
+describe("rejected scene changes", () => {
+  const imageElement = (id: string, fileId: string, overrides: Partial<SyncElement> = {}) => ({
+    ...makeElement(id),
+    type: "image",
+    fileId,
+    ...overrides,
+  });
+
+  test("records sent payload entries without dropping earlier rejections", () => {
+    const rejected = createEmptyRejectedSceneChange();
+    const element = makeElement("e1", { version: 2, versionNonce: 7 });
+    const file = makeFile("f1");
+    const ref = makeFileRef("r1");
+    const next = recordRejectedSceneChange(
+      rejected,
+      new Map([["e1", elementSignature(element)]]),
+      new Map([["f1", file]]),
+      new Map([["r1", ref]])
+    );
+    expect(hasRejectedSceneChange(rejected)).toBe(false);
+    expect(hasRejectedSceneChange(next)).toBe(true);
+    expect(next.elements.get("e1")).toBe(elementSignature(element));
+    expect(next.files.get("f1")).toEqual(file);
+    expect(next.fileRefs.get("r1")).toEqual(ref);
+
+    const merged = recordRejectedSceneChange(
+      next,
+      new Map([["e2", elementSignature(makeElement("e2"))]]),
+      new Map(),
+      new Map()
+    );
+    expect(merged.elements.get("e1")).toBe(elementSignature(element));
+    expect(merged.elements.has("e2")).toBe(true);
+  });
+
+  test("prunes unchanged entries only when still matching local, unconfirmed state", () => {
+    const element = imageElement("img", "f1");
+    const file = makeFile("f1");
+    const rejected = recordRejectedSceneChange(
+      createEmptyRejectedSceneChange(),
+      new Map([["img", elementSignature(element)]]),
+      new Map([["f1", file]]),
+      new Map()
+    );
+
+    const kept = pruneRejectedSceneChange({
+      rejected,
+      elements: [element],
+      files: { f1: file },
+      baseElements: new Map(),
+      baseFiles: new Map(),
+      baseFileRefs: new Map(),
+    });
+    expect(kept.elements.get("img")).toBe(elementSignature(element));
+    expect(kept.files.get("f1")).toEqual(file);
+
+    // Changed element signature releases both the element and its file.
+    const moved = { ...element, version: 2, versionNonce: 99 };
+    const movedPruned = pruneRejectedSceneChange({
+      rejected,
+      elements: [moved],
+      files: { f1: file },
+      baseElements: new Map(),
+      baseFiles: new Map(),
+      baseFileRefs: new Map(),
+    });
+    expect(movedPruned.elements.size).toBe(0);
+    // The file is still referenced by a live element, so it stays blocked
+    // until a selected element change needs it.
+    expect(movedPruned.files.get("f1")).toEqual(file);
+
+    // Base-confirmed entries are no longer blocked.
+    const confirmed = pruneRejectedSceneChange({
+      rejected,
+      elements: [element],
+      files: { f1: file },
+      baseElements: new Map([["img", element]]),
+      baseFiles: new Map([["f1", file]]),
+      baseFileRefs: new Map(),
+    });
+    expect(hasRejectedSceneChange(confirmed)).toBe(false);
+  });
+
+  test("releases rejected files once no live element references them", () => {
+    const element = imageElement("img", "f1");
+    const file = makeFile("f1");
+    const rejected = recordRejectedSceneChange(
+      createEmptyRejectedSceneChange(),
+      new Map([["img", elementSignature(element)]]),
+      new Map([["f1", file]]),
+      new Map()
+    );
+    const tombstone = {
+      ...element,
+      version: 2,
+      versionNonce: 1,
+      isDeleted: true,
+    };
+    const pruned = pruneRejectedSceneChange({
+      rejected,
+      elements: [tombstone],
+      files: { f1: file },
+      baseElements: new Map(),
+      baseFiles: new Map(),
+      baseFileRefs: new Map(),
+    });
+    expect(hasRejectedSceneChange(pruned)).toBe(false);
   });
 });
 

@@ -14,6 +14,7 @@ import {
   isRoomFullyOpen,
   mapShareLinksError,
   reconcileCreatedLinkTokens,
+  shouldDropStoredLinkToken,
 } from "../../src/react-app/share-links-ui";
 import type { RoomLinksState } from "../../src/types/event.schema";
 
@@ -29,6 +30,108 @@ const makeState = (
     edit: { active: false, createdAt: null },
   },
   ...overrides,
+});
+
+describe("stored link token staleness", () => {
+  const activeLinks = (viewCreatedAt: number | null, editCreatedAt: number | null) =>
+    makeState({
+      links: {
+        view: {
+          active: viewCreatedAt !== null,
+          createdAt: viewCreatedAt,
+        },
+        edit: {
+          active: editCreatedAt !== null,
+          createdAt: editCreatedAt,
+        },
+      },
+    });
+
+  test("drops known-kind tokens when that link is revoked or rotated", () => {
+    const previous = activeLinks(1000, 2000);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: "view",
+        previous,
+        next: makeState(),
+      })
+    ).toBe(true);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: "view",
+        previous,
+        next: activeLinks(1001, 2000),
+      })
+    ).toBe(true);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: "view",
+        previous,
+        next: activeLinks(1000, 3000),
+      })
+    ).toBe(false);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: "edit",
+        previous,
+        next: activeLinks(1000, 2001),
+      })
+    ).toBe(true);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: "edit",
+        previous,
+        next: activeLinks(1500, 2000),
+      })
+    ).toBe(false);
+    // First observed state: keep an active token, drop when kind inactive.
+    expect(
+      shouldDropStoredLinkToken({
+        kind: "view",
+        previous: null,
+        next: activeLinks(1000, null),
+      })
+    ).toBe(false);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: "view",
+        previous: null,
+        next: activeLinks(null, 2000),
+      })
+    ).toBe(true);
+  });
+
+  test("drops unknown-kind tokens on any links change or when none are active", () => {
+    const previous = activeLinks(1000, 2000);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: null,
+        previous,
+        next: activeLinks(1000, 2000),
+      })
+    ).toBe(false);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: null,
+        previous,
+        next: activeLinks(1001, 2000),
+      })
+    ).toBe(true);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: null,
+        previous: null,
+        next: activeLinks(1000, 2000),
+      })
+    ).toBe(false);
+    expect(
+      shouldDropStoredLinkToken({
+        kind: null,
+        previous: null,
+        next: makeState(),
+      })
+    ).toBe(true);
+  });
 });
 
 describe("share dialog copy constants", () => {

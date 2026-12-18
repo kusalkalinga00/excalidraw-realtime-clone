@@ -1,19 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import {
   CREATED_LINK_TOKENS_STORAGE_KEY,
+  LINK_TOKEN_KINDS_STORAGE_KEY,
   LINK_TOKENS_STORAGE_KEY,
   MAX_STORED_LINK_TOKENS,
   buildRoomPath,
   buildShareUrl,
   consumeLinkFragment,
   getCreatedRoomLinks,
+  getStoredLinkKind,
   getStoredLinkToken,
   isLinkTokenFormat,
   parseLinkFragment,
   parseShareLinkInput,
   removeCreatedRoomLink,
+  removeStoredLinkKind,
   removeStoredLinkToken,
   setCreatedRoomLink,
+  setStoredLinkKind,
   setStoredLinkToken,
   writeCreatedRoomLinks,
   type LinkTokenStorageLike,
@@ -174,6 +178,49 @@ describe("stored room link tokens", () => {
     expect(() => removeStoredLinkToken("room", throwing)).not.toThrow();
     expect(getStoredLinkToken("room", null)).toBeNull();
     expect(setStoredLinkToken("room", TOKEN_A, null)).toBe(false);
+  });
+});
+
+describe("stored room link token kinds", () => {
+  test("tracks kind metadata separately and clears it with the token", () => {
+    const storage = createMemoryStorage();
+    expect(getStoredLinkKind("room-1", storage)).toBeNull();
+    expect(setStoredLinkToken("room-1", TOKEN_A, storage)).toBe(true);
+    expect(getStoredLinkKind("room-1", storage)).toBeNull();
+    expect(setStoredLinkKind("room-1", "view", storage)).toBe(true);
+    expect(getStoredLinkKind("room-1", storage)).toBe("view");
+    expect(
+      JSON.parse(storage.data.get(LINK_TOKEN_KINDS_STORAGE_KEY) ?? "{}")
+    ).toEqual({ "room-1": "view" });
+
+    // Replacing the token drops the stale kind until it is learned again.
+    expect(setStoredLinkToken("room-1", TOKEN_B, storage)).toBe(true);
+    expect(getStoredLinkKind("room-1", storage)).toBeNull();
+    expect(setStoredLinkKind("room-1", "edit", storage)).toBe(true);
+
+    expect(setStoredLinkKind("room-1", "owner" as unknown as "view", storage)).toBe(false);
+    removeStoredLinkKind("room-1", storage);
+    expect(getStoredLinkKind("room-1", storage)).toBeNull();
+
+    setStoredLinkKind("room-1", "view", storage);
+    removeStoredLinkToken("room-1", storage);
+    expect(getStoredLinkKind("room-1", storage)).toBeNull();
+    expect(storage.data.has(LINK_TOKEN_KINDS_STORAGE_KEY)).toBe(false);
+  });
+
+  test("sanitizes stored kind maps and survives unavailable storage", () => {
+    const storage = createMemoryStorage();
+    storage.setItem(LINK_TOKEN_KINDS_STORAGE_KEY, "not json");
+    expect(getStoredLinkKind("room", storage)).toBeNull();
+    storage.setItem(
+      LINK_TOKEN_KINDS_STORAGE_KEY,
+      JSON.stringify({ good: "edit", bad: "owner", "": "view" })
+    );
+    expect(getStoredLinkKind("good", storage)).toBe("edit");
+    expect(getStoredLinkKind("bad", storage)).toBeNull();
+    expect(getStoredLinkKind("", storage)).toBeNull();
+    expect(setStoredLinkKind("room", "view", null)).toBe(false);
+    expect(getStoredLinkKind("room", null)).toBeNull();
   });
 });
 
