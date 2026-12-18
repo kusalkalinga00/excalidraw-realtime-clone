@@ -9,6 +9,7 @@ import { useParams } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   BinaryFileData,
+  Collaborator,
   ExcalidrawImperativeAPI,
   SocketId,
 } from "@excalidraw/excalidraw/types";
@@ -47,7 +48,12 @@ import {
   selectFileRefsToSend,
   type UploadCandidate,
 } from "../file-transfer";
-import { getRemoteCollaboratorProfile } from "../presence";
+import {
+  DISPLAY_NAME_CHANGE_EVENT,
+  getDisplayName,
+  getRemoteCollaboratorProfile,
+  type DisplayNameChangeDetail,
+} from "../presence";
 import {
   INITIAL_ROOM_ACCESS,
   canEditRoom,
@@ -121,6 +127,24 @@ const getTabUserId = (): string => {
 
 const toSyncElements = (elements: readonly unknown[]): SyncElement[] =>
   elements as SyncElement[];
+
+const buildLocalPointerEvent = (
+  userId: string,
+  pointer: { x: number; y: number; tool: "pointer" | "laser" },
+  button: "up" | "down",
+  displayName: string | null
+): PointerEvent =>
+  PointerEventSchema.parse({
+    type: "pointer",
+    data: {
+      userId,
+      x: pointer.x,
+      y: pointer.y,
+      tool: pointer.tool,
+      button,
+      ...(displayName ? { username: displayName } : {}),
+    },
+  });
 
 interface UploadTask {
   fileId: string;
@@ -199,6 +223,9 @@ const ExcalidrawComponent = () => {
   const drawId = decodeRoomIdParam(drawIdParam);
 
   const [userId] = useState<string>(() => getTabUserId());
+  const [displayName, setDisplayNameState] = useState<string | null>(() =>
+    getDisplayName()
+  );
   const [notices, setNotices] = useState<ClientNotice[]>([]);
   const [initialAccessToken] = useState<string | null>(() =>
     readStoredAccessToken(drawId)
@@ -274,6 +301,37 @@ const ExcalidrawComponent = () => {
   const activeDownloadsRef = useRef<Map<string, DownloadTask>>(new Map());
   const abortAllTransfersRef = useRef<() => void>(() => {});
   const cursorTimestampsRef = useRef<Map<string, number>>(new Map());
+  const lastPointerRef = useRef<{
+    x: number;
+    y: number;
+    tool: "pointer" | "laser";
+    button: "up" | "down";
+  } | null>(null);
+
+  /**
+   * Keep the local user in Excalidraw's collaborator map so the avatar list
+   * shows them with their current display name (or Guest fallback).
+   */
+  const syncLocalCollaborator = useCallback(
+    (api: ExcalidrawImperativeAPI, name: string | null) => {
+      const selfId = userId as SocketId;
+      const collaborators = new Map(api.getAppState().collaborators);
+      const existing = collaborators.get(selfId);
+      const profile = getRemoteCollaboratorProfile(userId, name);
+      const localCollaborator: Collaborator = {
+        ...existing,
+        ...profile,
+        socketId: selfId,
+        isCurrentUser: true,
+      };
+      collaborators.set(selfId, localCollaborator);
+      api.updateScene({
+        collaborators,
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+    },
+    [userId]
+  );
 
   const flushLocalChanges = () => {
     const api = apiRef.current;
@@ -1001,15 +1059,20 @@ const ExcalidrawComponent = () => {
     const collaborators = new Map(api.getAppState().collaborators);
     const socketId = event.data.userId as SocketId;
     const existing = collaborators.get(socketId);
-    const profile = getRemoteCollaboratorProfile(event.data.userId);
+    const profile = getRemoteCollaboratorProfile(
+      event.data.userId,
+      event.data.username
+    );
     collaborators.set(socketId, {
       ...existing,
       ...profile,
+      socketId,
       pointer: {
         x: event.data.x,
         y: event.data.y,
-        tool: "pointer",
+        tool: event.data.tool ?? "pointer",
       },
+      button: event.data.button ?? "up",
     });
     cursorTimestampsRef.current.set(event.data.userId, Date.now());
     api.updateScene({
@@ -1299,6 +1362,46 @@ const ExcalidrawComponent = () => {
   }, [sendEvent]);
 
   useEffect(() => {
+    const handleDisplayNameChange = (event: Event) => {
+      const detail = (event as CustomEvent<DisplayNameChangeDetail>).detail;
+      if (detail && typeof detail === "object" && "name" in detail) {
+        setDisplayNameState(detail.name ?? null);
+      } else {
+        setDisplayNameState(getDisplayName());
+      }
+    };
+    window.addEventListener(DISPLAY_NAME_CHANGE_EVENT, handleDisplayNameChange);
+    return () =>
+      window.removeEventListener(
+        DISPLAY_NAME_CHANGE_EVENT,
+        handleDisplayNameChange
+      );
+  }, []);
+
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api) {
+      return;
+    }
+    syncLocalCollaborator(api, displayName);
+  }, [displayName, syncLocalCollaborator]);
+
+  useEffect(() => {
+    const lastPointer = lastPointerRef.current;
+    if (!lastPointer) {
+      return;
+    }
+    sendEventRef.current?.(
+      buildLocalPointerEvent(
+        userId,
+        lastPointer,
+        lastPointer.button,
+        displayName
+      )
+    );
+  }, [displayName, userId]);
+
+  useEffect(() => {
     const handleOnline = () => {
       requeueNetworkFailedUploadsRef.current();
     };
@@ -1314,7 +1417,7 @@ const ExcalidrawComponent = () => {
       }
       const now = Date.now();
       const collaborators = new Map(api.getAppState().collaborators);
-      let changed = collaborators.delete(userId as SocketId);
+      let changed = false;
       for (const [id, timestamp] of cursorTimestampsRef.current) {
         if (now - timestamp > CURSOR_TTL_MS) {
           cursorTimestampsRef.current.delete(id);
@@ -1374,22 +1477,22 @@ const ExcalidrawComponent = () => {
       <NoticeToasts notices={notices} onDismiss={handleDismissNotice} />
       <Excalidraw
         excalidrawAPI={handleApiReady}
+        isCollaborating
         viewModeEnabled={!canEdit}
         onChange={() => {
           if (hydratedRef.current) {
             scheduleSync();
           }
         }}
-        onPointerUpdate={(payload) => {
+        onPointerUpdate={({ pointer, button }) => {
+          lastPointerRef.current = {
+            x: pointer.x,
+            y: pointer.y,
+            tool: pointer.tool,
+            button,
+          };
           sendEvent(
-            PointerEventSchema.parse({
-              type: "pointer",
-              data: {
-                userId,
-                x: payload.pointer.x,
-                y: payload.pointer.y,
-              },
-            })
+            buildLocalPointerEvent(userId, pointer, button, displayName)
           );
         }}
       />
