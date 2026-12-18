@@ -4,69 +4,28 @@ import {
   type BufferEventType,
   type ServerMessage,
 } from "../../types/event.schema";
+import { buildWebSocketUrl, type ApiLocationLike } from "../api-url";
 import type { ConnectionStatus } from "../client-feedback";
+import {
+  bufferOutgoingEvent,
+  collectFlushableBufferedEvents,
+  type BufferedEvents,
+} from "./socket-buffer";
+
+export type WebSocketLocationLike = ApiLocationLike;
+export { buildWebSocketUrl };
 
 const MIN_RECONNECT_DELAY_MS = 250;
 const BASE_RECONNECT_DELAY_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 30000;
 const DEFAULT_BUFFER_TIME_MS = 10;
+const AUTH_ATTEMPT_TIMEOUT_MS = 10000;
 
-export interface WebSocketLocationLike {
-  protocol: string;
-  host: string;
-}
-
-/**
- * Build the room WebSocket URL.
- *
- * By default this uses the current page origin (`ws:` for http, `wss:` for
- * https), which works in production and local dev without any .env file.
- * `VITE_API`, when set, may be a bare host, a protocol-relative URL, or a full
- * http(s)/ws(s) URL; it is normalized so a scheme is never duplicated.
- * Room ids are URL-encoded.
- */
-export const buildWebSocketUrl = (
-  id: string,
-  apiUrl?: string,
-  locationLike: WebSocketLocationLike = window.location
-): string => {
-  const path = `/api/ws/${encodeURIComponent(id)}`;
-  const raw = typeof apiUrl === "string" ? apiUrl.trim() : "";
-  const isSecure = locationLike.protocol === "https:";
-
-  if (!raw || raw === "undefined" || raw === "null") {
-    return `${isSecure ? "wss:" : "ws:"}//${locationLike.host}${path}`;
-  }
-
-  let candidate = raw;
-  if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(candidate)) {
-    if (candidate.startsWith("//")) {
-      candidate = `${isSecure ? "https:" : "http:"}${candidate}`;
-    } else {
-      candidate = `${isSecure ? "https:" : "http:"}//${candidate}`;
-    }
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    return `${isSecure ? "wss:" : "ws:"}//${locationLike.host}${path}`;
-  }
-
-  if (
-    parsed.protocol !== "http:" &&
-    parsed.protocol !== "https:" &&
-    parsed.protocol !== "ws:" &&
-    parsed.protocol !== "wss:"
-  ) {
-    return `${isSecure ? "wss:" : "ws:"}//${locationLike.host}${path}`;
-  }
-
-  const wsProtocol =
-    parsed.protocol === "https:" || parsed.protocol === "wss:" ? "wss:" : "ws:";
-  return `${wsProtocol}//${parsed.host}${path}`;
-};
+const AUTH_RESPONSE_ERROR_CODES = new Set([
+  "INVALID_TOKEN",
+  "INVALID_PASSPHRASE",
+  "RATE_LIMITED",
+]);
 
 const sendTextSafely = (ws: WebSocket, payload: string): boolean => {
   try {
@@ -81,23 +40,72 @@ const sendTextSafely = (ws: WebSocket, payload: string): boolean => {
   }
 };
 
+export interface AuthAttemptSuccess {
+  ok: true;
+  protected: boolean;
+  role: "editor" | "viewer";
+}
+
+export interface AuthAttemptFailure {
+  ok: false;
+  code: string;
+  message?: string;
+  retryAfterMs?: number;
+  network?: boolean;
+}
+
+export type AuthAttemptResult = AuthAttemptSuccess | AuthAttemptFailure;
+
 export interface BufferedWebSocketOptions {
   /** Called after each successful connection and after the "setup" frame. */
   onOpen?: () => void;
   bufferTime?: number;
+  /**
+   * Read on every (re)open. When present, `{ type: "auth", token }` is sent
+   * before `"setup"` so the snapshot reflects the authenticated role.
+   */
+  getAuthToken?: () => string | null;
 }
 
 export interface BufferedWebSocketResult {
   sendEvent: (event: BufferEventType) => void;
   connectionStatus: ConnectionStatus;
+  /** Request a fresh canonical snapshot immediately (`"setup"`). */
+  requestSetup: () => boolean;
+  /** Send a passphrase over the socket and resolve on its auth reply/error. */
+  authenticate: (token: string) => Promise<AuthAttemptResult>;
 }
+
+interface AuthWaiter {
+  resolve: (result: AuthAttemptResult) => void;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const settleAuthWaiters = (
+  waitersRef: { current: AuthWaiter[] },
+  result: AuthAttemptResult
+): void => {
+  const waiters = waitersRef.current;
+  if (waiters.length === 0) {
+    return;
+  }
+  waitersRef.current = [];
+  for (const waiter of waiters) {
+    if (waiter.timer !== null) {
+      clearTimeout(waiter.timer);
+    }
+    waiter.resolve(result);
+  }
+};
 
 /**
  * Room WebSocket client with:
  * - reconnect tied only to the room id (stable effect `[id]`)
  * - bounded exponential backoff with jitter (paused while browser is offline)
- * - "setup" handshake on every open
- * - buffered pointer/scene sends (scene updates merge per element id)
+ * - `"auth"` (when a token is available) then `"setup"` handshake on every open
+ * - pointer frame throttling (~30/s, trailing final position) and buffered
+ *   scene sends (element/files/fileRefs merged by id)
+ * - explicit `authenticate` / `requestSetup` controls for access flows
  * - tolerant message parsing (malformed/invalid server frames are ignored)
  * - connection status for unobtrusive UI feedback
  */
@@ -108,14 +116,18 @@ const useBufferedWebSocket = (
 ): BufferedWebSocketResult => {
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>("connecting");
-  const bufferedEventsRef = useRef<Record<string, BufferEventType>>({});
+  const bufferedEventsRef = useRef<BufferedEvents>({});
+  const lastPointerSentAtRef = useRef<Map<string, number>>(new Map());
   const socketRef = useRef<WebSocket | null>(null);
+  const authWaitersRef = useRef<AuthWaiter[]>([]);
   const handleMessageRef = useRef(handleMessage);
   const onOpenRef = useRef(options.onOpen);
+  const getAuthTokenRef = useRef(options.getAuthToken);
   const bufferTimeRef = useRef(options.bufferTime ?? DEFAULT_BUFFER_TIME_MS);
 
   handleMessageRef.current = handleMessage;
   onOpenRef.current = options.onOpen;
+  getAuthTokenRef.current = options.getAuthToken;
   bufferTimeRef.current = options.bufferTime ?? DEFAULT_BUFFER_TIME_MS;
 
   useEffect(() => {
@@ -123,8 +135,20 @@ const useBufferedWebSocket = (
     let socket: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
+    // True while an automatic (stored-token) auth request sent on open is
+    // awaiting its reply, so its errors go to handleMessage instead of an
+    // overlapping manual auth waiter.
+    let autoAuthInFlight = false;
 
+    const lastPointerSentAt = lastPointerSentAtRef.current;
     bufferedEventsRef.current = {};
+    lastPointerSentAt.clear();
+    settleAuthWaiters(authWaitersRef, {
+      ok: false,
+      code: "DISCONNECTED",
+      message: "Connection reset",
+      network: true,
+    });
     setConnectionStatus("connecting");
 
     const setStatus = (next: ConnectionStatus) => {
@@ -143,6 +167,16 @@ const useBufferedWebSocket = (
           delete buffered[key];
         }
       }
+      lastPointerSentAt.clear();
+    };
+
+    const failPendingAuth = () => {
+      settleAuthWaiters(authWaitersRef, {
+        ok: false,
+        code: "DISCONNECTED",
+        message: "Connection lost",
+        network: true,
+      });
     };
 
     const scheduleReconnect = () => {
@@ -216,6 +250,14 @@ const useBufferedWebSocket = (
           return;
         }
         attempt = 0;
+        autoAuthInFlight = false;
+        const token = getAuthTokenRef.current?.();
+        if (typeof token === "string" && token.length > 0) {
+          autoAuthInFlight = sendTextSafely(
+            ws,
+            JSON.stringify({ type: "auth", token })
+          );
+        }
         sendTextSafely(ws, "setup");
         setStatus("connected");
         onOpenRef.current?.();
@@ -239,14 +281,57 @@ const useBufferedWebSocket = (
           console.warn("Ignoring invalid server message");
           return;
         }
-        handleMessageRef.current(parsed.data);
+        const message = parsed.data;
+        if (message.type === "auth") {
+          // A successful WS auth reply is always editor; viewer broadcasts are
+          // from HTTP PUT/DELETE role changes and don't settle an in-flight
+          // auth request. If the automatic stored-token auth is still waiting
+          // for its reply, this editor auth frame is that reply.
+          if (message.role === "editor") {
+            if (autoAuthInFlight) {
+              autoAuthInFlight = false;
+            } else {
+              settleAuthWaiters(authWaitersRef, {
+                ok: true,
+                protected: message.protected,
+                role: message.role,
+              });
+            }
+          }
+          handleMessageRef.current(message);
+          return;
+        }
+        if (
+          message.type === "error" &&
+          AUTH_RESPONSE_ERROR_CODES.has(message.code)
+        ) {
+          if (autoAuthInFlight) {
+            autoAuthInFlight = false;
+            handleMessageRef.current(message);
+            return;
+          }
+          if (authWaitersRef.current.length > 0) {
+            // Consume auth-attempt errors so the caller can show them inline in
+            // the access dialog instead of a generic server-rejection notice.
+            settleAuthWaiters(authWaitersRef, {
+              ok: false,
+              code: message.code,
+              message: message.message,
+              retryAfterMs: message.retryAfterMs,
+            });
+            return;
+          }
+        }
+        handleMessageRef.current(message);
       };
 
       ws.onerror = () => {
         if (disposed || socket !== ws) {
           return;
         }
+        autoAuthInFlight = false;
         setStatus("reconnecting");
+        failPendingAuth();
         try {
           ws.close();
         } catch {
@@ -261,10 +346,12 @@ const useBufferedWebSocket = (
           return;
         }
         socket = null;
+        autoAuthInFlight = false;
         if (socketRef.current === ws) {
           socketRef.current = null;
         }
         dropBufferedPointers();
+        failPendingAuth();
         if (!disposed) {
           setStatus("reconnecting");
           scheduleReconnect();
@@ -313,13 +400,21 @@ const useBufferedWebSocket = (
         return;
       }
       const buffered = bufferedEventsRef.current;
-      const keys = Object.keys(buffered);
-      if (keys.length === 0) {
+      if (Object.keys(buffered).length === 0) {
         return;
       }
-      bufferedEventsRef.current = {};
-      for (const key of keys) {
-        sendTextSafely(ws, JSON.stringify(buffered[key]));
+      const now = Date.now();
+      const { ready, remaining } = collectFlushableBufferedEvents(
+        buffered,
+        now,
+        lastPointerSentAt
+      );
+      bufferedEventsRef.current = remaining;
+      for (const { key, event } of ready) {
+        const sent = sendTextSafely(ws, JSON.stringify(event));
+        if (sent && key.startsWith("pointer:")) {
+          lastPointerSentAt.set(key, now);
+        }
       }
     }, bufferTimeRef.current);
 
@@ -333,6 +428,8 @@ const useBufferedWebSocket = (
         reconnectTimer = null;
       }
       bufferedEventsRef.current = {};
+      lastPointerSentAt.clear();
+      failPendingAuth();
       const ws = socket;
       socket = null;
       if (socketRef.current === ws) {
@@ -353,50 +450,77 @@ const useBufferedWebSocket = (
   }, [id]);
 
   const sendEvent = useCallback((event: BufferEventType) => {
-    const buffered = bufferedEventsRef.current;
-
     if (event.type === "pointer") {
       const ws = socketRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
         // Ephemeral cursor positions are dropped while disconnected.
         return;
       }
-      buffered[`pointer:${event.data.userId}`] = event;
-      return;
     }
-
-    const existing = buffered["elementChange"];
-    if (existing && existing.type === "elementChange") {
-      const byId = new Map<
-        string,
-        (typeof existing.data)[number]
-      >();
-      for (const element of existing.data) {
-        byId.set(element.id, element);
-      }
-      for (const element of event.data) {
-        byId.set(element.id, element);
-      }
-      const files = {
-        ...(existing.files ?? {}),
-        ...(event.files ?? {}),
-      };
-      const hasFiles = Object.keys(files).length > 0;
-      buffered["elementChange"] = {
-        type: "elementChange",
-        data: Array.from(byId.values()),
-        ...(hasFiles ? { files } : {}),
-      };
-      return;
-    }
-
-    const hasFiles = event.files && Object.keys(event.files).length > 0;
-    if (event.data.length > 0 || hasFiles) {
-      buffered["elementChange"] = event;
-    }
+    bufferOutgoingEvent(bufferedEventsRef.current, event);
   }, []);
 
-  return { sendEvent, connectionStatus };
+  const requestSetup = useCallback((): boolean => {
+    const ws = socketRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    return sendTextSafely(ws, "setup");
+  }, []);
+
+  const authenticate = useCallback((token: string): Promise<AuthAttemptResult> => {
+    const ws = socketRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return Promise.resolve({
+        ok: false,
+        code: "DISCONNECTED",
+        message: "Not connected",
+        network: true,
+      });
+    }
+    settleAuthWaiters(authWaitersRef, {
+      ok: false,
+      code: "CANCELLED",
+      message: "Superseded by a newer attempt",
+    });
+    return new Promise<AuthAttemptResult>((resolve) => {
+      const waiter: AuthWaiter = { resolve, timer: null };
+      waiter.timer = setTimeout(() => {
+        authWaitersRef.current = authWaitersRef.current.filter(
+          (candidate) => candidate !== waiter
+        );
+        resolve({
+          ok: false,
+          code: "TIMEOUT",
+          message: "Timed out waiting for the room",
+          network: true,
+        });
+      }, AUTH_ATTEMPT_TIMEOUT_MS);
+      authWaitersRef.current.push(waiter);
+      const sent = sendTextSafely(ws, JSON.stringify({ type: "auth", token }));
+      if (!sent) {
+        authWaitersRef.current = authWaitersRef.current.filter(
+          (candidate) => candidate !== waiter
+        );
+        if (waiter.timer !== null) {
+          clearTimeout(waiter.timer);
+        }
+        resolve({
+          ok: false,
+          code: "DISCONNECTED",
+          message: "Not connected",
+          network: true,
+        });
+      }
+    });
+  }, []);
+
+  return {
+    sendEvent,
+    connectionStatus,
+    requestSetup,
+    authenticate,
+  };
 };
 
 export default useBufferedWebSocket;

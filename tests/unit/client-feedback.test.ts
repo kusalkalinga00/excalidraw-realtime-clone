@@ -2,8 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
   NOTICE_LIMITS,
   clearServerNotices,
+  createAccessSuccessNotice,
+  createBlockedFileNotice,
+  createDownloadFailedNotice,
   createOversizedFileNotice,
+  createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
+  createViewOnlyNotice,
   dismissNotice,
   formatCharacterLimit,
   getConnectionStatusMeta,
@@ -37,6 +42,68 @@ describe("notice helpers", () => {
   test("maps notice tones to accessible roles", () => {
     expect(noticeRole("warning")).toBe("status");
     expect(noticeRole("error")).toBe("alert");
+    expect(noticeRole("success")).toBe("status");
+  });
+
+  test("maps blocked large file notices and distinguishes oversized from unsupported", () => {
+    const tooLarge = createBlockedFileNotice("file-1", "too_large");
+    expect(tooLarge).toEqual({
+      id: "file-too-large:file-1",
+      tone: "warning",
+      message:
+        "Image too large to sync (over the 10 MiB limit). It stays local to this device.",
+      autoDismissMs: NOTICE_LIMITS.oversizedFileAutoDismissMs,
+    });
+    const unsupported = createBlockedFileNotice("file-2", "unsupported_mime");
+    expect(unsupported.id).toBe("file-unsupported:file-2");
+    expect(unsupported.message).toContain("Unsupported image type");
+    expect(createBlockedFileNotice("file-3", "malformed").message).toContain(
+      "stays local"
+    );
+  });
+
+  test("creates access notices and success notices", () => {
+    expect(createSavedPassphraseInvalidNotice()).toMatchObject({
+      id: "room-access:saved-invalid",
+      tone: "warning",
+      message: "Saved passphrase is no longer valid. You are viewing only.",
+    });
+    expect(createViewOnlyNotice()).toMatchObject({
+      id: "room-access:view-only",
+      tone: "warning",
+      message: "You now have view-only access.",
+    });
+    expect(createAccessSuccessNotice("Passphrase saved.")).toMatchObject({
+      id: "room-access:success",
+      tone: "success",
+      message: "Passphrase saved.",
+    });
+    expect(createDownloadFailedNotice("f1").id).toBe("file-download:f1");
+    expect(createDownloadFailedNotice().id).toBe("file-download");
+  });
+
+  test("maps access, file, and rate-limit server errors to friendly notices", () => {
+    expect(createServerErrorNotice("READ_ONLY")).toMatchObject({
+      id: "server:READ_ONLY",
+      tone: "warning",
+    });
+    expect(createServerErrorNotice("READ_ONLY").message).toContain("viewing only");
+    expect(createServerErrorNotice("INVALID_FILE_REF").id).toBe(
+      "server:INVALID_FILE_REF"
+    );
+    expect(createServerErrorNotice("FILE_NOT_FOUND").message).toContain(
+      "wasn't found"
+    );
+    expect(createServerErrorNotice("ROOM_STORAGE_LIMIT").message).toContain(
+      "storage is full"
+    );
+    expect(createServerErrorNotice("FILE_TOO_LARGE").message).toContain("10 MiB");
+    expect(
+      createServerErrorNotice("RATE_LIMITED", { retryAfterMs: 2400 }).message
+    ).toContain("3s");
+    expect(
+      createServerErrorNotice("INVALID_TOKEN").message
+    ).not.toContain("rejected by the server");
   });
 
   test("formats exact KiB limits and character fallbacks", () => {

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { SyncElement, SyncFile } from "../../src/types/event.schema";
+import type {
+  StoredFileRef,
+  SyncElement,
+  SyncFile,
+} from "../../src/types/event.schema";
 import { PROTOCOL_LIMITS } from "../../src/types/event.schema";
 import {
   buildPostApplyBaseMap,
@@ -43,11 +47,24 @@ const makeFile = (id: string, overrides: Partial<SyncFile> = {}): SyncFile => ({
   ...overrides,
 });
 
+const makeFileRef = (
+  id: string,
+  overrides: Partial<StoredFileRef> = {}
+): StoredFileRef => ({
+  id,
+  mimeType: "image/png",
+  created: 1000,
+  size: 1024,
+  storage: "r2",
+  ...overrides,
+});
+
 const snapshot = (
   elements: SyncElement[] = [],
   files: Record<string, SyncFile> = {},
-  revision = 0
-): SceneSnapshot => ({ elements, files, revision });
+  revision = 0,
+  fileRefs: Record<string, StoredFileRef> = {}
+): SceneSnapshot => ({ elements, files, revision, fileRefs });
 
 describe("elementWins", () => {
   test("higher version wins regardless of versionNonce", () => {
@@ -301,8 +318,156 @@ describe("scene storage migration", () => {
   });
 
   test("returns empty scene when nothing is stored", async () => {
-    const loaded = await loadSceneFromStorage(fakeStorage({}));
-    expect(loaded).toEqual({ revision: 0, elements: [], files: {} });
+    expect(
+      await loadSceneFromStorage(fakeStorage({}))
+    ).toEqual({ revision: 0, elements: [], files: {}, fileRefs: {} });
+  });
+
+  test("loads and persists fileRefs, defaulting missing legacy records to {}", async () => {
+    const ref = makeFileRef("ref-1", { version: 2, size: 4096 });
+    const persisted = toPersistedScene(
+      snapshot([makeElement("e1")], {}, 3, { [ref.id]: ref })
+    );
+    expect(persisted.fileRefs).toEqual({ [ref.id]: ref });
+    const storage = fakeStorage({ [SCENE_STORAGE_KEY]: persisted });
+    const loaded = await loadSceneFromStorage(storage);
+    expect(loaded.fileRefs).toEqual({ [ref.id]: ref });
+    expect(loaded.revision).toBe(3);
+
+    const legacyScene = {
+      version: 1,
+      revision: 2,
+      elements: [makeElement("old")],
+      files: {},
+    };
+    const legacyLoaded = await loadSceneFromStorage(
+      fakeStorage({ [SCENE_STORAGE_KEY]: legacyScene })
+    );
+    expect(legacyLoaded.fileRefs).toEqual({});
+    expect(legacyLoaded.revision).toBe(2);
+
+    const legacyElements = await loadSceneFromStorage(
+      fakeStorage({ [LEGACY_ELEMENTS_STORAGE_KEY]: [makeElement("legacy")] })
+    );
+    expect(legacyElements.fileRefs).toEqual({});
+  });
+
+  test("filters invalid stored fileRefs including dataURL refs", async () => {
+    const good = makeFileRef("good");
+    const loaded = await loadSceneFromStorage(
+      fakeStorage({
+        [SCENE_STORAGE_KEY]: {
+          version: 1,
+          revision: 1,
+          elements: [],
+          files: {},
+          fileRefs: {
+            good,
+            withData: {
+              ...makeFileRef("withData"),
+              dataURL: "data:image/png;base64,AAAA",
+            },
+            badMime: makeFileRef("badMime", { mimeType: "text/html" }),
+            tooBig: makeFileRef("tooBig", { size: Infinity }),
+            broken: { id: "broken" },
+          },
+        },
+      })
+    );
+    expect(Object.keys(loaded.fileRefs)).toEqual(["good"]);
+  });
+});
+
+describe("fileRefs merge rules", () => {
+  test("merges fileRefs by id using the strict version rule", () => {
+    const existing = makeFileRef("ref", { version: 2, size: 100 });
+    const current = snapshot([], {}, 0, { ref: existing });
+    const stale = makeFileRef("ref", { version: 1, size: 50 });
+    const staleResult = mergeScene(current, [], undefined, { ref: stale });
+    expect(staleResult.changed).toBe(false);
+    expect(staleResult.snapshot).toBe(current);
+
+    const sameVersion = makeFileRef("ref", { version: 2, size: 200 });
+    expect(
+      mergeScene(current, [], undefined, { ref: sameVersion }).changed
+    ).toBe(false);
+
+    const newer = makeFileRef("ref", { version: 3, size: 300 });
+    const fresh = makeFileRef("fresh", { version: 1 });
+    const result = mergeScene(current, [], undefined, {
+      ref: newer,
+      fresh,
+    });
+    expect(result.changed).toBe(true);
+    expect(result.snapshot.revision).toBe(1);
+    expect(result.snapshot.fileRefs.ref).toEqual(newer);
+    expect(result.snapshot.fileRefs.fresh).toEqual(fresh);
+    expect(result.snapshot.files).toEqual({});
+
+    const repeat = mergeScene(
+      result.snapshot,
+      [],
+      undefined,
+      { ref: newer, fresh }
+    );
+    expect(repeat.changed).toBe(false);
+    expect(repeat.snapshot).toBe(result.snapshot);
+  });
+
+  test("cross-map inline vs ref resolves by higher version and removes loser", () => {
+    const inline = makeFile("shared", { version: 2 });
+    const current = snapshot([], { shared: inline });
+    const lowerRef = makeFileRef("shared", { version: 1 });
+    const refLoses = mergeScene(current, [], undefined, { shared: lowerRef });
+    expect(refLoses.changed).toBe(false);
+    expect(refLoses.snapshot.files.shared).toEqual(inline);
+    expect(refLoses.snapshot.fileRefs).toEqual({});
+
+    const tieRef = makeFileRef("shared", { version: 2 });
+    const tieKeepsFile = mergeScene(current, [], undefined, { shared: tieRef });
+    expect(tieKeepsFile.changed).toBe(false);
+    expect(tieKeepsFile.snapshot.files.shared).toEqual(inline);
+    expect(tieKeepsFile.snapshot.fileRefs).toEqual({});
+
+    const higherRef = makeFileRef("shared", { version: 3 });
+    const refWins = mergeScene(current, [], undefined, { shared: higherRef });
+    expect(refWins.changed).toBe(true);
+    expect(refWins.snapshot.files.shared).toBeUndefined();
+    expect(refWins.snapshot.fileRefs.shared).toEqual(higherRef);
+    expect(refWins.snapshot.revision).toBe(1);
+
+    // Incoming inline file beats an existing lower-version ref.
+    const currentRef = snapshot([], {}, 0, {
+      shared: makeFileRef("shared", { version: 2 }),
+    });
+    const higherInline = makeFile("shared", { version: 4 });
+    const fileWins = mergeScene(currentRef, [], { shared: higherInline });
+    expect(fileWins.changed).toBe(true);
+    expect(fileWins.snapshot.files.shared).toEqual(higherInline);
+    expect(fileWins.snapshot.fileRefs.shared).toBeUndefined();
+
+    const lowerInline = makeFile("shared", { version: 1 });
+    const fileLoses = mergeScene(currentRef, [], { shared: lowerInline });
+    expect(fileLoses.changed).toBe(false);
+    expect(fileLoses.snapshot.fileRefs.shared.version).toBe(2);
+    expect(fileLoses.snapshot.files).toEqual({});
+  });
+
+  test("inline and ref changes in the same merge bump revision once", () => {
+    const current = snapshot([makeElement("a")], {}, 2, {
+      r1: makeFileRef("r1"),
+    });
+    const result = mergeScene(
+      current,
+      [makeElement("b")],
+      { f1: makeFile("f1") },
+      { r2: makeFileRef("r2") }
+    );
+    expect(result.changed).toBe(true);
+    expect(result.snapshot.revision).toBe(3);
+    expect(Object.keys(result.snapshot.files)).toEqual(["f1"]);
+    expect(Object.keys(result.snapshot.fileRefs).sort()).toEqual(["r1", "r2"]);
+    expect(result.snapshot.elements.map((el) => el.id)).toEqual(["a", "b"]);
   });
 });
 

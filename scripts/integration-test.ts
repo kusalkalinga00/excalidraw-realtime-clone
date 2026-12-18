@@ -15,8 +15,13 @@ import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
+  MAX_CONNECTIONS_PER_ROOM,
+  MAX_UPLOAD_FILE_BYTES,
+  PASSPHRASE_MAX_LENGTH,
   PROTOCOL_LIMITS,
+  type AuthStateMessage,
   type ServerMessage,
+  type StoredFileRef,
   type SyncElement,
 } from "../src/types/event.schema";
 
@@ -155,14 +160,16 @@ const startDevServer = async (port: number): Promise<DevServer> => {
   return { port, stop, output: () => output };
 };
 
+type WireServerMessage = ServerMessage | AuthStateMessage;
+
 interface Waiter {
-  predicate: (message: ServerMessage) => boolean;
-  deliver: (message: ServerMessage) => void;
+  predicate: (message: WireServerMessage) => boolean;
+  deliver: (message: WireServerMessage) => void;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
 class TestSocket {
-  private readonly messages: ServerMessage[] = [];
+  private readonly messages: WireServerMessage[] = [];
   private readonly waiters: Waiter[] = [];
   private readonly ws: WebSocket;
 
@@ -173,7 +180,7 @@ class TestSocket {
         return;
       }
       try {
-        const parsed = JSON.parse(event.data) as ServerMessage;
+        const parsed = JSON.parse(event.data) as WireServerMessage;
         this.onMessage(parsed);
       } catch {
         // ignore unparseable frames
@@ -181,7 +188,7 @@ class TestSocket {
     });
   }
 
-  private onMessage(message: ServerMessage): void {
+  private onMessage(message: WireServerMessage): void {
     const waiterIndex = this.waiters.findIndex((waiter) =>
       waiter.predicate(message)
     );
@@ -205,9 +212,9 @@ class TestSocket {
   }
 
   nextMessage(
-    predicate: (message: ServerMessage) => boolean = () => true,
+    predicate: (message: WireServerMessage) => boolean = () => true,
     timeoutMs = 3000
-  ): Promise<ServerMessage> {
+  ): Promise<WireServerMessage> {
     const existingIndex = this.messages.findIndex(predicate);
     if (existingIndex >= 0) {
       const [message] = this.messages.splice(existingIndex, 1);
@@ -233,7 +240,7 @@ class TestSocket {
   }
 
   async expectNoMessage(
-    predicate: (message: ServerMessage) => boolean = () => true,
+    predicate: (message: WireServerMessage) => boolean = () => true,
     timeoutMs = 300
   ): Promise<void> {
     const queued = this.messages.find(predicate);
@@ -312,6 +319,7 @@ type ElementChangeMessage = Extract<
   ServerMessage,
   { type: "elementChange" }
 >;
+type ErrorMessage = Extract<ServerMessage, { type: "error" }>;
 
 const requestSetup = async (
   socket: TestSocket
@@ -321,7 +329,138 @@ const requestSetup = async (
     (candidate) => candidate.type === "elementChange"
   );
   assert.equal(message.type, "elementChange");
+  return message as ElementChangeMessage;
+};
+
+const nextAuthState = async (
+  socket: TestSocket,
+  expected?: { protected: boolean; role: "editor" | "viewer" }
+): Promise<AuthStateMessage> => {
+  const message = await socket.nextMessage(
+    (candidate) =>
+      candidate.type === "auth" &&
+      (!expected ||
+        (candidate.protected === expected.protected &&
+          candidate.role === expected.role))
+  );
+  assert.equal(message.type, "auth");
+  return message as AuthStateMessage;
+};
+
+const nextError = async (socket: TestSocket): Promise<ErrorMessage> => {
+  const message = await socket.nextMessage(
+    (candidate) => candidate.type === "error"
+  );
+  assert.equal(message.type, "error");
+  return message as ErrorMessage;
+};
+
+const expectErrorCode = async (
+  socket: TestSocket,
+  code: string
+): Promise<ErrorMessage> => {
+  const message = await nextError(socket);
+  assert.equal(message.code, code);
   return message;
+};
+
+const baseUrl = (): string => `http://127.0.0.1:${port}`;
+
+const roomAuthUrl = (roomId: string): string =>
+  `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/auth`;
+
+const roomFileUrl = (roomId: string, fileId: string): string =>
+  `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}`;
+
+const readJson = async <T = Record<string, unknown>>(
+  response: Response
+): Promise<T> => {
+  const text = await response.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`Expected JSON response, got: ${text}`);
+  }
+};
+
+const setAuth = (
+  roomId: string,
+  token: string,
+  bearer?: string
+): Promise<Response> => {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (bearer !== undefined) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+  return fetch(roomAuthUrl(roomId), {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ token }),
+  });
+};
+
+const deleteAuth = (roomId: string, bearer?: string): Promise<Response> => {
+  const headers: Record<string, string> = {};
+  if (bearer !== undefined) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+  return fetch(roomAuthUrl(roomId), { method: "DELETE", headers });
+};
+
+const getAuth = (roomId: string): Promise<Response> =>
+  fetch(roomAuthUrl(roomId));
+
+const uploadFile = (
+  roomId: string,
+  fileId: string,
+  bytes: Uint8Array,
+  options: {
+    mimeType?: string | null;
+    created?: string | number | null;
+    version?: string | number | null;
+    bearer?: string;
+    extraHeaders?: Record<string, string>;
+  } = {}
+): Promise<Response> => {
+  const headers: Record<string, string> = {
+    ...(options.extraHeaders ?? {}),
+  };
+  if (options.mimeType !== null) {
+    headers["Content-Type"] = options.mimeType ?? "image/png";
+  }
+  if (options.created !== null) {
+    headers["X-File-Created"] = String(
+      options.created ?? 1700000000000
+    );
+  }
+  if (options.version !== undefined && options.version !== null) {
+    headers["X-File-Version"] = String(options.version);
+  }
+  if (options.bearer !== undefined) {
+    headers.Authorization = `Bearer ${options.bearer}`;
+  }
+  return fetch(roomFileUrl(roomId, fileId), {
+    method: "PUT",
+    headers,
+    body: bytes,
+  });
+};
+
+const fetchFile = (
+  roomId: string,
+  fileId: string,
+  method: "GET" | "HEAD" = "GET"
+): Promise<Response> =>
+  fetch(roomFileUrl(roomId, fileId), { method });
+
+const sampleBytes = (seed: number, length = 32): Uint8Array => {
+  const bytes = new Uint8Array(length);
+  for (let index = 0; index < length; index += 1) {
+    bytes[index] = (seed + index * 7) % 256;
+  }
+  return bytes;
 };
 
 const makeElement = (
@@ -906,6 +1045,880 @@ const tests: TestDefinition[] = [
       );
       assert.equal(broadcast.type, "elementChange");
       special.close();
+    },
+  },
+  {
+    name: "health endpoint, CORS preflight, and JSON room id validation for HTTP routes",
+    run: async () => {
+      const base = `http://127.0.0.1:${port}`;
+      const health = await fetch(`${base}/api/health`);
+      assert.equal(health.status, 200);
+      assert.match(
+        health.headers.get("content-type") ?? "",
+        /application\/json/
+      );
+      assert.deepEqual(await readJson(health), { status: "ok" });
+
+      const origin = "https://client.example";
+      const preflight = await fetch(`${base}/api/rooms/some-room/auth`, {
+        method: "OPTIONS",
+        headers: { Origin: origin, "Access-Control-Request-Method": "PUT" },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(
+        preflight.headers.get("access-control-allow-origin"),
+        origin
+      );
+      const allowedMethods =
+        preflight.headers.get("access-control-allow-methods") ?? "";
+      for (const method of ["GET", "PUT", "DELETE", "HEAD", "OPTIONS"]) {
+        assert.match(allowedMethods, new RegExp(method));
+      }
+      const allowedHeaders =
+        preflight.headers.get("access-control-allow-headers") ?? "";
+      for (const header of [
+        "Authorization",
+        "Content-Type",
+        "X-File-Created",
+        "X-File-Version",
+      ]) {
+        assert.match(allowedHeaders, new RegExp(header, "i"));
+      }
+
+      const withCors = await fetch(`${base}/api/health`, {
+        headers: { Origin: origin },
+      });
+      assert.equal(withCors.status, 200);
+      assert.equal(
+        withCors.headers.get("access-control-allow-origin"),
+        origin
+      );
+
+      const longRoom = "a".repeat(PROTOCOL_LIMITS.maxIdLength + 1);
+      const badAuth = await fetch(`${base}/api/rooms/${longRoom}/auth`);
+      assert.equal(badAuth.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badAuth)).code,
+        "INVALID_ROOM_ID"
+      );
+      const badFile = await fetch(
+        `${base}/api/rooms/${longRoom}/files/file-1`
+      );
+      assert.equal(badFile.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badFile)).code,
+        "INVALID_ROOM_ID"
+      );
+
+      const room = uniqueRoom("http-health");
+      const unprotected = await getAuth(room);
+      assert.equal(unprotected.status, 200);
+      assert.deepEqual(await readJson(unprotected), { protected: false });
+      const deleted = await deleteAuth(room);
+      assert.equal(deleted.status, 200);
+      assert.deepEqual(await readJson(deleted), {
+        protected: false,
+        authVersion: 0,
+      });
+    },
+  },
+  {
+    name: "file upload, download, HEAD, headers, validation errors, and upload rate limit",
+    run: async () => {
+      const room = uniqueRoom("files");
+      const bytes = sampleBytes(3, 48);
+      const created = 1700000000123;
+
+      const uploaded = await uploadFile(room, "upload-main", bytes, {
+        mimeType: "image/png",
+        created,
+        version: 1,
+      });
+      assert.equal(uploaded.status, 201);
+      const uploadBody = await readJson<{ fileRef: StoredFileRef }>(uploaded);
+      assert.equal(uploadBody.fileRef.id, "upload-main");
+      assert.equal(uploadBody.fileRef.mimeType, "image/png");
+      assert.equal(uploadBody.fileRef.created, created);
+      assert.equal(uploadBody.fileRef.version, 1);
+      assert.equal(uploadBody.fileRef.size, bytes.length);
+      assert.equal(uploadBody.fileRef.storage, "r2");
+
+      const download = await fetchFile(room, "upload-main");
+      assert.equal(download.status, 200);
+      const downloadBytes = new Uint8Array(await download.arrayBuffer());
+      assert.deepEqual(downloadBytes, bytes);
+      assert.equal(download.headers.get("content-type"), "image/png");
+      assert.equal(
+        download.headers.get("content-length"),
+        String(bytes.length)
+      );
+      assert.ok(download.headers.get("etag"));
+      assert.equal(
+        download.headers.get("cache-control"),
+        "private, max-age=3600"
+      );
+      assert.equal(
+        download.headers.get("x-content-type-options"),
+        "nosniff"
+      );
+      assert.equal(
+        download.headers.get("content-security-policy"),
+        "default-src 'none'; sandbox"
+      );
+      assert.equal(
+        download.headers.get("content-disposition"),
+        "attachment"
+      );
+
+      const head = await fetchFile(room, "upload-main", "HEAD");
+      assert.equal(head.status, 200);
+      assert.equal(await head.text(), "");
+      assert.equal(head.headers.get("content-type"), "image/png");
+      assert.equal(head.headers.get("content-length"), String(bytes.length));
+      assert.equal(head.headers.get("etag"), download.headers.get("etag"));
+      assert.equal(
+        head.headers.get("x-content-type-options"),
+        "nosniff"
+      );
+
+      const missing = await fetchFile(room, "missing-file");
+      assert.equal(missing.status, 404);
+      assert.equal(
+        (await readJson<{ code: string }>(missing)).code,
+        "FILE_NOT_FOUND"
+      );
+      const missingHead = await fetchFile(room, "missing-file", "HEAD");
+      assert.equal(missingHead.status, 404);
+
+      const badFileId = await fetchFile(room, "bad id");
+      assert.equal(badFileId.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badFileId)).code,
+        "INVALID_FILE_ID"
+      );
+
+      const badMime = await uploadFile(room, "bad-mime", bytes, {
+        mimeType: "text/plain",
+      });
+      assert.equal(badMime.status, 415);
+      assert.equal(
+        (await readJson<{ code: string }>(badMime)).code,
+        "UNSUPPORTED_MEDIA_TYPE"
+      );
+
+      const emptyLength = await uploadFile(room, "empty-file", new Uint8Array(0));
+      assert.equal(emptyLength.status, 411);
+      assert.equal(
+        (await readJson<{ code: string }>(emptyLength)).code,
+        "LENGTH_REQUIRED"
+      );
+
+      const missingLength = await fetch(roomFileUrl(room, "missing-length"), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "image/png",
+          "X-File-Created": String(created),
+        },
+      });
+      assert.equal(missingLength.status, 411);
+      assert.equal(
+        (await readJson<{ code: string }>(missingLength)).code,
+        "LENGTH_REQUIRED"
+      );
+
+      const missingCreated = await uploadFile(room, "no-created", bytes, {
+        created: null,
+      });
+      assert.equal(missingCreated.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(missingCreated)).code,
+        "INVALID_FILE_METADATA"
+      );
+      const badVersion = await uploadFile(room, "bad-version", bytes, {
+        version: "not-a-number",
+      });
+      assert.equal(badVersion.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badVersion)).code,
+        "INVALID_FILE_METADATA"
+      );
+
+      const tooLarge = await uploadFile(
+        room,
+        "too-large",
+        new Uint8Array(MAX_UPLOAD_FILE_BYTES + 1)
+      );
+      assert.equal(tooLarge.status, 413);
+      assert.equal(
+        (await readJson<{ code: string }>(tooLarge)).code,
+        "FILE_TOO_LARGE"
+      );
+
+      const bytesV2 = sampleBytes(9, 64);
+      const overwrite = await uploadFile(room, "upload-main", bytesV2, {
+        mimeType: "image/png",
+        created: created + 1,
+        version: 2,
+      });
+      assert.equal(overwrite.status, 201);
+      const overwriteBody = await readJson<{ fileRef: StoredFileRef }>(
+        overwrite
+      );
+      assert.equal(overwriteBody.fileRef.version, 2);
+      assert.equal(overwriteBody.fileRef.size, bytesV2.length);
+      const downloadV2 = await fetchFile(room, "upload-main");
+      assert.equal(downloadV2.status, 200);
+      assert.deepEqual(
+        new Uint8Array(await downloadV2.arrayBuffer()),
+        bytesV2
+      );
+
+      const rateRoom = uniqueRoom("upload-rate");
+      for (let index = 0; index < 30; index += 1) {
+        const response = await uploadFile(
+          rateRoom,
+          `rate-${index}`,
+          sampleBytes(index, 4)
+        );
+        assert.equal(response.status, 201);
+        await response.arrayBuffer();
+      }
+      const limited = await uploadFile(
+        rateRoom,
+        "rate-30",
+        sampleBytes(1, 4)
+      );
+      assert.equal(limited.status, 429);
+      const limitedBody = await readJson<{
+        code: string;
+        retryAfterSeconds: number;
+      }>(limited);
+      assert.equal(limitedBody.code, "RATE_LIMITED");
+      assert.ok(limitedBody.retryAfterSeconds >= 1);
+      assert.equal(
+        limited.headers.get("retry-after"),
+        String(limitedBody.retryAfterSeconds)
+      );
+    },
+  },
+  {
+    name: "fileRefs announce, validate, merge, broadcast, late join, and reject invalid refs",
+    run: async () => {
+      const room = uniqueRoom("file-refs");
+      const bytes = sampleBytes(21, 36);
+      const upload = await uploadFile(room, "img-ref-1", bytes, {
+        mimeType: "image/png",
+        created: 1700000000200,
+        version: 1,
+      });
+      assert.equal(upload.status, 201);
+      const ref = (await readJson<{ fileRef: StoredFileRef }>(upload)).fileRef;
+
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+
+      const imageElement = {
+        ...makeElement("ref-image", { version: 1, versionNonce: 22 }),
+        type: "image",
+        fileId: "img-ref-1",
+      };
+      a.sendJson({
+        type: "elementChange",
+        data: [imageElement],
+        fileRefs: { [ref.id]: ref },
+      });
+      const isRefBroadcast = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" &&
+        message.data.some((element) => element.id === "ref-image") &&
+        message.fileRefs?.["img-ref-1"]?.version === 1;
+      const [aBroadcast, bBroadcast] = await Promise.all([
+        a.nextMessage(isRefBroadcast),
+        b.nextMessage(isRefBroadcast),
+      ]);
+      assert.equal(aBroadcast.type, "elementChange");
+      assert.equal(bBroadcast.type, "elementChange");
+      if (aBroadcast.type !== "elementChange" || bBroadcast.type !== "elementChange") {
+        throw new Error("Expected elementChange broadcast");
+      }
+      assert.deepEqual(aBroadcast.fileRefs, { [ref.id]: ref });
+      assert.deepEqual(aBroadcast.files, {});
+      assert.deepEqual(aBroadcast.auth, {
+        protected: false,
+        role: "editor",
+      });
+      assert.equal(aBroadcast.revision, 1);
+      assert.equal(bBroadcast.revision, 1);
+
+      const c = track(await connect(port, room));
+      const cSnapshot = await requestSetup(c);
+      assert.equal(cSnapshot.revision, 1);
+      assert.deepEqual(cSnapshot.fileRefs, { [ref.id]: ref });
+      assert.ok(cSnapshot.data.some((element) => element.id === "ref-image"));
+
+      const missingRef = { ...ref, id: "missing-ref" };
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("should-not-apply")],
+        fileRefs: { "missing-ref": missingRef },
+      });
+      await expectErrorCode(a, "INVALID_FILE_REF");
+      await b.expectNoMessage();
+
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("bad-size-el")],
+        fileRefs: { [ref.id]: { ...ref, size: ref.size + 1 } },
+      });
+      await expectErrorCode(a, "INVALID_FILE_REF");
+      await b.expectNoMessage();
+
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("bad-mime-el")],
+        fileRefs: { [ref.id]: { ...ref, mimeType: "image/jpeg" } },
+      });
+      await expectErrorCode(a, "INVALID_FILE_REF");
+      await b.expectNoMessage();
+
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("overlap-el")],
+        files: { [ref.id]: makeFile(ref.id) },
+        fileRefs: { [ref.id]: ref },
+      });
+      await expectErrorCode(a, "INVALID_PAYLOAD");
+      await b.expectNoMessage();
+
+      const d = track(await connect(port, room));
+      const dSnapshot = await requestSetup(d);
+      assert.equal(dSnapshot.revision, 1);
+      assert.deepEqual(dSnapshot.fileRefs, { [ref.id]: ref });
+      assert.ok(
+        !dSnapshot.data.some(
+          (element) =>
+            element.id === "should-not-apply" ||
+            element.id === "bad-size-el" ||
+            element.id === "bad-mime-el" ||
+            element.id === "overlap-el"
+        )
+      );
+
+      const bytesV2 = sampleBytes(77, 52);
+      const uploadV2 = await uploadFile(room, "img-ref-1", bytesV2, {
+        mimeType: "image/png",
+        created: 1700000000999,
+        version: 2,
+      });
+      assert.equal(uploadV2.status, 201);
+      const refV2 = (await readJson<{ fileRef: StoredFileRef }>(uploadV2))
+        .fileRef;
+      a.sendJson({
+        type: "elementChange",
+        data: [],
+        fileRefs: { [refV2.id]: refV2 },
+      });
+      const [mergedA, mergedB] = await Promise.all([
+        a.nextMessage(
+          (message) =>
+            message.type === "elementChange" &&
+            message.fileRefs?.["img-ref-1"]?.version === 2
+        ),
+        b.nextMessage(
+          (message) =>
+            message.type === "elementChange" &&
+            message.fileRefs?.["img-ref-1"]?.version === 2
+        ),
+      ]);
+      assert.equal(mergedA.type, "elementChange");
+      assert.equal(mergedB.type, "elementChange");
+      if (mergedA.type === "elementChange") {
+        assert.equal(mergedA.revision, 2);
+        assert.equal(mergedA.fileRefs?.["img-ref-1"]?.size, bytesV2.length);
+      }
+      const late = track(await connect(port, room));
+      const lateSnapshot = await requestSetup(late);
+      assert.equal(lateSnapshot.revision, 2);
+      assert.equal(lateSnapshot.fileRefs?.["img-ref-1"]?.version, 2);
+      const downloadV2 = await fetchFile(room, "img-ref-1");
+      assert.equal(downloadV2.status, 200);
+      assert.deepEqual(
+        new Uint8Array(await downloadV2.arrayBuffer()),
+        bytesV2
+      );
+    },
+  },
+  {
+    name: "auth set/change/remove, WS auth roles, READ_ONLY enforcement, and protected file auth",
+    run: async () => {
+      const room = uniqueRoom("auth-flow");
+      const a = track(await connect(port, room));
+      const initial = await requestSetup(a);
+      assert.deepEqual(initial.auth, { protected: false, role: "editor" });
+
+      for (const bad of ["short", "        ", "good-pass\nword", "a".repeat(129)]) {
+        const response = await setAuth(room, bad);
+        assert.equal(response.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(response)).code,
+          "INVALID_PASSPHRASE"
+        );
+      }
+      const badType = await fetch(roomAuthUrl(room), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: 123 }),
+      });
+      assert.equal(badType.status, 400);
+      const badJson = await fetch(roomAuthUrl(room), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: "{not-json",
+      });
+      assert.equal(badJson.status, 400);
+      const stillOpen = await getAuth(room);
+      assert.deepEqual(await readJson(stillOpen), { protected: false });
+
+      const token1 = "correct horse battery";
+      const setResponse = await setAuth(room, `  ${token1}  `);
+      assert.equal(setResponse.status, 200);
+      assert.deepEqual(await readJson(setResponse), {
+        protected: true,
+        authVersion: 1,
+      });
+      await nextAuthState(a, { protected: true, role: "viewer" });
+      const protectedGet = await getAuth(room);
+      assert.deepEqual(await readJson(protectedGet), { protected: true });
+
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("viewer-blocked")],
+      });
+      const readOnly = await expectErrorCode(a, "READ_ONLY");
+      assert.equal(
+        readOnly.message,
+        "Editing requires the room passphrase"
+      );
+
+      const b = track(await connect(port, room));
+      const bSnapshot = await requestSetup(b);
+      assert.deepEqual(bSnapshot.auth, { protected: true, role: "viewer" });
+      assert.deepEqual(bSnapshot.data, []);
+
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("viewer-blocked-2")],
+      });
+      await expectErrorCode(a, "READ_ONLY");
+      await b.expectNoMessage();
+
+      a.sendJson({
+        type: "pointer",
+        data: { userId: "viewer-a", x: 3, y: 4 },
+      });
+      const relayed = await b.nextMessage(
+        (message) => message.type === "pointer"
+      );
+      assert.equal(relayed.type, "pointer");
+      await a.expectNoMessage();
+
+      b.sendJson({ type: "auth", token: "wrong passphrase" });
+      await expectErrorCode(b, "INVALID_TOKEN");
+      const afterWrong = await requestSetup(b);
+      assert.deepEqual(afterWrong.auth, {
+        protected: true,
+        role: "viewer",
+      });
+      b.sendJson({ type: "auth", token: "" });
+      await expectErrorCode(b, "INVALID_PASSPHRASE");
+      b.sendJson({ type: "auth", token: "x".repeat(PASSPHRASE_MAX_LENGTH + 1) });
+      await expectErrorCode(b, "INVALID_PASSPHRASE");
+
+      b.sendJson({ type: "auth", token: token1 });
+      await nextAuthState(b, { protected: true, role: "editor" });
+      b.sendJson({
+        type: "elementChange",
+        data: [makeElement("editor-created", { version: 1, versionNonce: 5 })],
+      });
+      const createdPredicate = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" &&
+        message.data.some((element) => element.id === "editor-created");
+      const [aCreated, bCreated] = await Promise.all([
+        a.nextMessage(createdPredicate),
+        b.nextMessage(createdPredicate),
+      ]);
+      assert.equal(aCreated.type, "elementChange");
+      assert.equal(bCreated.type, "elementChange");
+      if (aCreated.type === "elementChange" && bCreated.type === "elementChange") {
+        assert.deepEqual(aCreated.auth, {
+          protected: true,
+          role: "viewer",
+        });
+        assert.deepEqual(bCreated.auth, {
+          protected: true,
+          role: "editor",
+        });
+        assert.equal(aCreated.revision, 1);
+        assert.equal(bCreated.revision, 1);
+      }
+
+      const noBearer = await setAuth(room, "second secret phrase");
+      assert.equal(noBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noBearer)).code,
+        "INVALID_TOKEN"
+      );
+      const wrongBearer = await setAuth(
+        room,
+        "second secret phrase",
+        "wrong passphrase"
+      );
+      assert.equal(wrongBearer.status, 401);
+      const token2 = "second secret phrase";
+      const changed = await setAuth(room, token2, token1);
+      assert.equal(changed.status, 200);
+      assert.deepEqual(await readJson(changed), {
+        protected: true,
+        authVersion: 2,
+      });
+      await Promise.all([
+        nextAuthState(a, { protected: true, role: "viewer" }),
+        nextAuthState(b, { protected: true, role: "viewer" }),
+      ]);
+
+      b.sendJson({
+        type: "elementChange",
+        data: [makeElement("stale-editor-blocked")],
+      });
+      await expectErrorCode(b, "READ_ONLY");
+      await a.expectNoMessage();
+
+      b.sendJson({ type: "auth", token: token1 });
+      await expectErrorCode(b, "INVALID_TOKEN");
+      b.sendJson({ type: "auth", token: token2 });
+      await nextAuthState(b, { protected: true, role: "editor" });
+
+      const unauthorizedUpload = await uploadFile(
+        room,
+        "protected-file",
+        sampleBytes(5, 16)
+      );
+      assert.equal(unauthorizedUpload.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(unauthorizedUpload)).code,
+        "INVALID_TOKEN"
+      );
+      const protectedBytes = sampleBytes(6, 24);
+      const authorizedUpload = await uploadFile(
+        room,
+        "protected-file",
+        protectedBytes,
+        { bearer: token2, created: 1700000000300, version: 1 }
+      );
+      assert.equal(authorizedUpload.status, 201);
+      const openDownload = await fetchFile(room, "protected-file");
+      assert.equal(openDownload.status, 200);
+      assert.deepEqual(
+        new Uint8Array(await openDownload.arrayBuffer()),
+        protectedBytes
+      );
+
+      const deleteNoBearer = await deleteAuth(room);
+      assert.equal(deleteNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(deleteNoBearer)).code,
+        "INVALID_TOKEN"
+      );
+      const deleteWrong = await deleteAuth(room, "wrong passphrase");
+      assert.equal(deleteWrong.status, 401);
+      const removed = await deleteAuth(room, token2);
+      assert.equal(removed.status, 200);
+      assert.deepEqual(await readJson(removed), {
+        protected: false,
+        authVersion: 3,
+      });
+      await Promise.all([
+        nextAuthState(a, { protected: false, role: "editor" }),
+        nextAuthState(b, { protected: false, role: "editor" }),
+      ]);
+
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("after-remove")],
+      });
+      const afterRemovePredicate = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" &&
+        message.data.some((element) => element.id === "after-remove");
+      const [aAfter, bAfter] = await Promise.all([
+        a.nextMessage(afterRemovePredicate),
+        b.nextMessage(afterRemovePredicate),
+      ]);
+      assert.equal(aAfter.type, "elementChange");
+      assert.equal(bAfter.type, "elementChange");
+      if (aAfter.type === "elementChange") {
+        assert.deepEqual(aAfter.auth, {
+          protected: false,
+          role: "editor",
+        });
+        assert.equal(aAfter.revision, 2);
+      }
+
+      const idempotent = await deleteAuth(room);
+      assert.equal(idempotent.status, 200);
+      assert.deepEqual(await readJson(idempotent), {
+        protected: false,
+        authVersion: 3,
+      });
+      const finalGet = await getAuth(room);
+      assert.deepEqual(await readJson(finalGet), { protected: false });
+    },
+  },
+  {
+    name: "auth attempts throttle per socket, per IP, and for HTTP bearer with Retry-After",
+    run: async () => {
+      const room = uniqueRoom("auth-throttle");
+      const token = "throttle passphrase";
+      const protect = await setAuth(room, token);
+      assert.equal(protect.status, 200);
+
+      const s1 = track(await connect(port, room));
+      for (let index = 0; index < 5; index += 1) {
+        s1.sendJson({ type: "auth", token: "wrong passphrase" });
+        await expectErrorCode(s1, "INVALID_TOKEN");
+      }
+      s1.sendJson({ type: "auth", token });
+      const socketThrottled = await expectErrorCode(s1, "RATE_LIMITED");
+      assert.ok(
+        typeof socketThrottled.retryAfterMs === "number" &&
+          socketThrottled.retryAfterMs > 0
+      );
+
+      const s2 = track(await connect(port, room));
+      for (let index = 0; index < 5; index += 1) {
+        s2.sendJson({ type: "auth", token: "wrong passphrase" });
+        await expectErrorCode(s2, "INVALID_TOKEN");
+      }
+      const s3 = track(await connect(port, room));
+      s3.sendJson({ type: "auth", token });
+      const ipThrottled = await expectErrorCode(s3, "RATE_LIMITED");
+      assert.ok(
+        typeof ipThrottled.retryAfterMs === "number" &&
+          ipThrottled.retryAfterMs > 0
+      );
+
+      const httpThrottled = await setAuth(room, "new throttle pass", token);
+      assert.equal(httpThrottled.status, 429);
+      const throttledBody = await readJson<{
+        code: string;
+        retryAfterSeconds: number;
+      }>(httpThrottled);
+      assert.equal(throttledBody.code, "RATE_LIMITED");
+      assert.ok(throttledBody.retryAfterSeconds >= 1);
+      assert.equal(
+        httpThrottled.headers.get("retry-after"),
+        String(throttledBody.retryAfterSeconds)
+      );
+
+      const room2 = uniqueRoom("http-auth-throttle");
+      const protect2 = await setAuth(room2, "http throttle pass");
+      assert.equal(protect2.status, 200);
+      for (let index = 0; index < 10; index += 1) {
+        const failed = await setAuth(
+          room2,
+          "new pass phrase",
+          "wrong passphrase"
+        );
+        assert.equal(failed.status, 401);
+        assert.equal(
+          (await readJson<{ code: string }>(failed)).code,
+          "INVALID_TOKEN"
+        );
+      }
+      const blocked = await setAuth(
+        room2,
+        "another pass phrase",
+        "http throttle pass"
+      );
+      assert.equal(blocked.status, 429);
+      const blockedBody = await readJson<{
+        code: string;
+        retryAfterSeconds: number;
+      }>(blocked);
+      assert.equal(blockedBody.code, "RATE_LIMITED");
+      assert.ok(blockedBody.retryAfterSeconds >= 1);
+      assert.equal(
+        blocked.headers.get("retry-after"),
+        String(blockedBody.retryAfterSeconds)
+      );
+    },
+  },
+  {
+    name: "WS burst hits RATE_LIMITED with retryAfterMs and recovers after refill",
+    run: async () => {
+      const room = uniqueRoom("ws-rate");
+      const socket = track(await connect(port, room));
+      const pointerFrame = {
+        type: "pointer",
+        data: { userId: "burst-user", x: 1, y: 2 },
+      };
+      // Send faster than the bucket refill rate until limited, then stop.
+      // A fixed frame count is timing-dependent on slower CI runners because
+      // tokens refill while the burst is being processed.
+      let stopSending = false;
+      const sender = (async () => {
+        while (!stopSending) {
+          for (let index = 0; index < 100; index += 1) {
+            socket.sendJson(pointerFrame);
+          }
+          await sleep(5);
+        }
+      })();
+      let limited: ErrorMessage;
+      try {
+        limited = await expectErrorCode(socket, "RATE_LIMITED");
+      } finally {
+        stopSending = true;
+        await sender;
+      }
+      assert.ok(typeof limited.retryAfterMs === "number");
+      assert.ok(limited.retryAfterMs > 0);
+      await sleep(150);
+      const snapshot = await requestSetup(socket);
+      assert.equal(snapshot.revision, 0);
+      assert.deepEqual(snapshot.data, []);
+    },
+  },
+  {
+    name: "connection cap rejects the 51st socket and recovers after sockets close",
+    run: async () => {
+      const room = uniqueRoom("conn-cap");
+      const opened = await Promise.all(
+        Array.from({ length: MAX_CONNECTIONS_PER_ROOM }, async () =>
+          track(await connect(port, room))
+        )
+      );
+      assert.equal(opened.length, MAX_CONNECTIONS_PER_ROOM);
+
+      const rejected = await new Promise<boolean>((resolve, reject) => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${port}/api/ws/${encodeURIComponent(room)}`
+        );
+        const timer = setTimeout(() => {
+          ws.close();
+          reject(new Error("Timed out waiting for ROOM_FULL rejection"));
+        }, 5000);
+        ws.addEventListener(
+          "open",
+          () => {
+            clearTimeout(timer);
+            ws.close();
+            reject(new Error("51st WebSocket unexpectedly opened"));
+          },
+          { once: true }
+        );
+        ws.addEventListener(
+          "error",
+          () => {
+            clearTimeout(timer);
+            resolve(true);
+          },
+          { once: true }
+        );
+      });
+      assert.equal(rejected, true);
+
+      for (const socket of opened) {
+        socket.close();
+      }
+      await sleep(800);
+      const fresh = track(await connect(port, room));
+      const snapshot = await requestSetup(fresh);
+      assert.deepEqual(snapshot.data, []);
+    },
+  },
+  {
+    name: "auth and fileRefs persist across restart while files remain downloadable",
+    run: async () => {
+      const room = uniqueRoom("persist-sec");
+      const token = "persisted room passphrase";
+      const bytes = sampleBytes(42, 40);
+      const upload = await uploadFile(room, "persist-ref", bytes, {
+        created: 1700000000400,
+        version: 1,
+      });
+      assert.equal(upload.status, 201);
+      const ref = (await readJson<{ fileRef: StoredFileRef }>(upload)).fileRef;
+
+      const a = track(await connect(port, room));
+      await requestSetup(a);
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("persist-el")],
+        fileRefs: { [ref.id]: ref },
+      });
+      const initialBroadcast = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          elementIds(message).join(",") === "persist-el"
+      );
+      assert.equal(initialBroadcast.type, "elementChange");
+      if (initialBroadcast.type === "elementChange") {
+        assert.equal(initialBroadcast.revision, 1);
+        assert.deepEqual(initialBroadcast.fileRefs, { [ref.id]: ref });
+      }
+      const protect = await setAuth(room, token);
+      assert.equal(protect.status, 200);
+      await nextAuthState(a, { protected: true, role: "viewer" });
+
+      await restartServer();
+
+      const authAfterRestart = await getAuth(room);
+      assert.equal(authAfterRestart.status, 200);
+      assert.deepEqual(await readJson(authAfterRestart), { protected: true });
+      const fileAfterRestart = await fetchFile(room, "persist-ref");
+      assert.equal(fileAfterRestart.status, 200);
+      assert.deepEqual(
+        new Uint8Array(await fileAfterRestart.arrayBuffer()),
+        bytes
+      );
+
+      const b = track(await connect(port, room));
+      const snapshot = await requestSetup(b);
+      assert.equal(snapshot.revision, 1);
+      assert.deepEqual(elementIds(snapshot), ["persist-el"]);
+      assert.deepEqual(snapshot.fileRefs, { [ref.id]: ref });
+      assert.deepEqual(snapshot.auth, {
+        protected: true,
+        role: "viewer",
+      });
+
+      b.sendJson({
+        type: "elementChange",
+        data: [makeElement("viewer-after-restart")],
+      });
+      await expectErrorCode(b, "READ_ONLY");
+      b.sendJson({ type: "auth", token });
+      await nextAuthState(b, { protected: true, role: "editor" });
+      b.sendJson({
+        type: "elementChange",
+        data: [makeElement("editor-after-restart")],
+      });
+      const afterRestartBroadcast = await b.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) => element.id === "editor-after-restart"
+          )
+      );
+      assert.equal(afterRestartBroadcast.type, "elementChange");
+      if (afterRestartBroadcast.type === "elementChange") {
+        assert.equal(afterRestartBroadcast.revision, 2);
+        assert.deepEqual(afterRestartBroadcast.auth, {
+          protected: true,
+          role: "editor",
+        });
+      }
     },
   },
 ];
