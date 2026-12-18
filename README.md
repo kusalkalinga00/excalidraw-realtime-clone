@@ -31,7 +31,7 @@ Use this as a reference for building low‑latency, globally available realtime 
 - Edge runtime: Cloudflare Worker (Hono) serves `/api/ws/:drawingId`, `/api/health`, and `/api/rooms/:roomId/auth` + `/api/rooms/:roomId/files/:fileId`; `/api/*` is routed to the Worker before static assets (`run_worker_first`), so API requests never fall through to the SPA fallback; non-upgrade `/api/ws` requests get `400` text (`Expected Upgrade: websocket`) instead of `index.html`. The Worker validates room ids, overwrites the internal `x-room-client-ip` header from `CF-Connecting-IP` (fallback `local`), and forwards the request to the room's Durable Object.
 - Room id validation: the decoded `:drawingId` must be 1–256 characters (same limit as protocol ids) and may contain URL-encoded special characters; invalid ids get `400` text on `/api/ws` and `400` JSON `{ code: "INVALID_ROOM_ID" }` on `/api/rooms`. The Worker requires a case-insensitive `Upgrade: websocket` header and forwards the upgrade to the Durable Object identified by `idFromName(drawingId)`.
 - Durable Object: Holds the authoritative scene (elements including tombstones, inline files, R2 file refs) and auth record; validates and merges incoming changes, persists before broadcasting the canonical snapshot to every socket (including the sender), and enforces connection/rate/auth limits.
-- R2: `ROOM_FILES` binding stores uploaded images under `rooms/<sha256(roomId)>/files/<encodeURIComponent(fileId)>`; scene sync carries only validated `StoredFileRef` metadata.
+- R2 (optional): `ROOM_FILES` binding stores uploaded images under `rooms/<sha256(roomId)>/files/<encodeURIComponent(fileId)>`; scene sync carries only validated `StoredFileRef` metadata.
 
 Request/flow
 
@@ -66,7 +66,7 @@ Request/flow
 - `src/worker/file-store.ts` – R2 key derivation, file id validation, quota evaluation, upload metadata/download headers, head validation, paginated cleanup delete
 - `src/worker/http.ts`, `src/worker/log.ts`, `src/worker/env.d.ts` – JSON response/body-drain helpers, structured JSON logger, `ROOM_FILES` binding types
 - `tests/unit/` – `bun test` unit tests; `scripts/integration-test.ts` – end-to-end WebSocket, auth, file/R2, rate-limit, cap, cleanup-coverage, and persistence suite against the dev server
-- `wrangler.json` – Worker, Durable Object binding, R2 bucket binding `ROOM_FILES`, and assets config (`run_worker_first` for `/api/*`)
+- `wrangler.json` – Worker, Durable Object binding, and assets config (`run_worker_first` for `/api/*`); `wrangler.r2.json` – same plus the optional R2 bucket binding `ROOM_FILES` (selected with `ENABLE_R2=1`)
 - `vite.config.ts` – Vite + Cloudflare + TanStack Router plugins; dev `server.cors: false` lets the Worker own `/api/*` CORS/preflight in dev
 - `.env.example` – Documents the optional `VITE_API` override (no `.env` required)
 - `.github/workflows/ci.yml` – CI: lint, unit tests, integration tests, and `bun run check`
@@ -147,7 +147,7 @@ Storage layout and migration (Durable Object storage)
 - Canonical state is persisted under key `"scene"` as `{ version: 1, revision, elements, files, fileRefs }`. Older scene records without `fileRefs` load with `fileRefs: {}`.
 - Auth is persisted under key `"auth"` as `{ protected, authVersion, token?: { algorithm: "PBKDF2-SHA256", iterations, salt, hash }, updatedAt }` (hash only; token omitted when unprotected). `"roomHash"` stores the SHA-256 room hash for alarm cleanup.
 - Legacy rooms stored only the elements array under key `"elements"`. When `"scene"` is absent, the DO loads `"elements"` into memory without deleting or rewriting the legacy key, so existing drawings (for example `/excalidraw/1`) keep loading. The next accepted change persists the new `"scene"` record.
-- `ROOM_FILES` is an R2 bucket named `excalidraw-room-files`; local dev/tests use Miniflare's local R2 so no real bucket is required to run tests.
+- `ROOM_FILES` is an optional R2 bucket named `excalidraw-room-files` (only bound with `ENABLE_R2=1`); local dev/tests use Miniflare's local R2 so no real bucket is required to run tests.
 
 Buffering, reconnect, and presence
 
@@ -204,19 +204,27 @@ CI runs the same checks in `.github/workflows/ci.yml` on pull requests to `main`
 
 ## Deploy to Cloudflare
 
-Prerequisite for real deployment: enable R2 on the Cloudflare account and create the bucket **before** deploying, otherwise the Worker deploy/binding will fail:
+R2 large-image storage is **optional**. The default deploy needs only Workers + Durable Objects (no R2, no payment method):
 
 ```bash
-wrangler r2 bucket create excalidraw-room-files
-bun run deploy
+bun run deploy           # builds with wrangler.json (no R2) and deploys
 ```
 
-Local dev and the integration suite use Miniflare's local R2 implementation, so no real bucket or account is needed to test; `wrangler deploy --dry-run` passes without the bucket existing.
+Without R2, images up to 380 KiB still sync inline. Larger images stay local to the device that added them: `PUT /api/rooms/:roomId/files/:fileId` returns `501 FILE_STORAGE_UNAVAILABLE`, the client shows a "Large images aren't supported on this server" notice once and stops trying to upload them, and `GET /api/health` reports `fileStorage: false`.
+
+To turn on large-image storage, enable R2 in the Cloudflare dashboard, create the bucket, and deploy with the R2 config:
+
+```bash
+bunx wrangler r2 bucket create excalidraw-room-files
+bun run deploy:r2        # ENABLE_R2=1: builds with wrangler.r2.json (adds the ROOM_FILES binding)
+```
+
+`ENABLE_R2=1` also switches `bun run dev` to the R2 config, using Miniflare's local R2. The integration suite runs with local R2 for the main tests and then once more without R2. Neither needs a real bucket or account. `wrangler.r2.json` must stay identical to `wrangler.json` apart from `r2_buckets`, and `tests/unit/wrangler-config.test.ts` enforces that.
 
 Notes
 
 - The Durable Object is bound as `DURABLE_OBJECT` and class `ExcalidrawWebSocketServer`.
-- The R2 bucket is bound as `ROOM_FILES` to bucket `excalidraw-room-files`; keys are `rooms/<sha256(roomId)>/files/<encodeURIComponent(fileId)>`.
+- With `ENABLE_R2=1`, the R2 bucket is bound as `ROOM_FILES` to bucket `excalidraw-room-files`; keys are `rooms/<sha256(roomId)>/files/<encodeURIComponent(fileId)>`.
 - The current migration in `wrangler.json` uses tag `v2` with `new_sqlite_classes` for the Durable Object class (do not change the existing migration tag; it is already applied on deployments).
 - Static assets are served from `./dist/client` with SPA fallback. `"run_worker_first": ["/api/*"]` ensures `/api/*` (including WebSocket upgrades, auth/file endpoints, and health) always reaches the Worker instead of returning the SPA `index.html`.
 - No `.env` is needed for local dev or production: the client derives its WebSocket URL from the current origin. Set `VITE_API` only when the API lives on another host; copy `.env.example` to `.env.local` and use a bare host, protocol-relative, or full http/https/ws/wss URL (only the host is used; the path is always `/api/ws/:drawingId`). Invalid values fall back to same-origin. `.env*` files are ignored except `.env.example`.
@@ -232,9 +240,7 @@ Key `wrangler.json` entries
     ],
   },
   "migrations": [{ "tag": "v2", "new_sqlite_classes": ["ExcalidrawWebSocketServer"] }],
-  "r2_buckets": [
-    { "binding": "ROOM_FILES", "bucket_name": "excalidraw-room-files" },
-  ],
+  // wrangler.r2.json only: "r2_buckets": [{ "binding": "ROOM_FILES", "bucket_name": "excalidraw-room-files" }],
   "assets": {
     "directory": "./dist/client",
     "not_found_handling": "single-page-application",

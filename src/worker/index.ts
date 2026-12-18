@@ -53,7 +53,9 @@ const forwardRequestToRoom = (
   return stub.fetch(forwarded);
 };
 
-app.get("/api/health", () => jsonResponse({ status: "ok" }));
+app.get("/api/health", (c) =>
+  jsonResponse({ status: "ok", fileStorage: Boolean(c.env.ROOM_FILES) })
+);
 
 app.get("/api/ws/:drawingId", async (c) => {
   const roomId = validateRoomId(c.req.param("drawingId"));

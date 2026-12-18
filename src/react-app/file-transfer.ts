@@ -386,7 +386,11 @@ export const nextFileTransferRetryDelayMs = (
 export interface FileTransferFailureLike {
   status?: number;
   network?: boolean;
+  code?: string;
 }
+
+/** Server code returned when the deployment has no R2 bucket bound. */
+export const FILE_STORAGE_UNAVAILABLE_CODE = "FILE_STORAGE_UNAVAILABLE";
 
 export const isAuthStopStatus = (status?: number): boolean =>
   status === 401 || status === 403;
@@ -394,6 +398,9 @@ export const isAuthStopStatus = (status?: number): boolean =>
 export const isRetryableFileTransferFailure = (
   failure: FileTransferFailureLike
 ): boolean => {
+  if (failure.code === FILE_STORAGE_UNAVAILABLE_CODE) {
+    return false;
+  }
   if (failure.network) {
     return true;
   }

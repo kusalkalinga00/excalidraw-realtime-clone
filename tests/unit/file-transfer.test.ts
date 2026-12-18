@@ -12,6 +12,7 @@ import {
   classifyDownloadFailure,
   classifySyncFile,
   dataUrlToBytes,
+  FILE_STORAGE_UNAVAILABLE_CODE,
   isRetryableFileTransferFailure,
   isValidClientFileId,
   nextFileTransferRetryDelayMs,
@@ -363,6 +364,21 @@ describe("transfer retry helpers", () => {
     for (const status of [400, 401, 403, 404, 411, 413, 415]) {
       expect(isRetryableFileTransferFailure({ status })).toBe(false);
     }
+  });
+
+  test("never retries uploads when the server has no file storage", () => {
+    expect(
+      isRetryableFileTransferFailure({
+        status: 501,
+        code: FILE_STORAGE_UNAVAILABLE_CODE,
+      })
+    ).toBe(false);
+    expect(
+      isRetryableFileTransferFailure({
+        network: true,
+        code: FILE_STORAGE_UNAVAILABLE_CODE,
+      })
+    ).toBe(false);
   });
 
   test("classifies download failures with limited 404 retries", () => {

@@ -73,7 +73,11 @@ const waitForExit = (child: ChildProcess, timeoutMs: number): Promise<void> =>
     });
   });
 
-const startDevServer = async (port: number): Promise<DevServer> => {
+const startDevServer = async (
+  port: number,
+  options: { r2?: boolean } = {}
+): Promise<DevServer> => {
+  const r2 = options.r2 ?? true;
   const child = spawn(
     "bun",
     [
@@ -89,7 +93,12 @@ const startDevServer = async (port: number): Promise<DevServer> => {
     {
       cwd: repoRoot,
       detached: true,
-      env: { ...process.env, BROWSER: "none", CI: "1" },
+      env: {
+        ...process.env,
+        BROWSER: "none",
+        CI: "1",
+        ENABLE_R2: r2 ? "1" : "",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     }
   );
@@ -1057,7 +1066,7 @@ const tests: TestDefinition[] = [
         health.headers.get("content-type") ?? "",
         /application\/json/
       );
-      assert.deepEqual(await readJson(health), { status: "ok" });
+      assert.deepEqual(await readJson(health), { status: "ok", fileStorage: true });
 
       const origin = "https://client.example";
       const preflight = await fetch(`${base}/api/rooms/some-room/auth`, {
@@ -1919,6 +1928,66 @@ const tests: TestDefinition[] = [
           role: "editor",
         });
       }
+    },
+  },
+  {
+    // Must stay last: it swaps the shared server for one without R2.
+    name: "without R2 binding: health reports no file storage, uploads 501, fileRefs rejected, inline sync works",
+    run: async () => {
+      closeAllSockets();
+      await server.stop();
+      await sleep(500);
+      const nextPort = await getFreePort();
+      server = await startDevServer(nextPort, { r2: false });
+      port = nextPort;
+
+      const health = await fetch(`${baseUrl()}/api/health`);
+      assert.equal(health.status, 200);
+      assert.deepEqual(await readJson(health), {
+        status: "ok",
+        fileStorage: false,
+      });
+
+      const room = uniqueRoom("no-r2");
+      const upload = await uploadFile(room, "no-r2-file", sampleBytes(3));
+      assert.equal(upload.status, 501);
+      const uploadBody = await readJson<{ code: string }>(upload);
+      assert.equal(uploadBody.code, "FILE_STORAGE_UNAVAILABLE");
+
+      const download = await fetchFile(room, "no-r2-file");
+      assert.equal(download.status, 404);
+      await download.body?.cancel();
+
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("no-r2-ref")],
+        fileRefs: {
+          "no-r2-file": {
+            id: "no-r2-file",
+            mimeType: "image/png",
+            created: 1700000000000,
+            size: 32,
+            storage: "r2",
+          },
+        },
+      });
+      await expectErrorCode(a, "INVALID_FILE_REF");
+      await b.expectNoMessage();
+
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("no-r2-inline")],
+      });
+      const broadcast = await b.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "no-r2-inline")
+      );
+      assert.equal(broadcast.type, "elementChange");
     },
   },
 ];
