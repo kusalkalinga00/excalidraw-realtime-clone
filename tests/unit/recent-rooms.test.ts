@@ -3,7 +3,9 @@ import {
   MAX_RECENT_ROOMS,
   RECENT_ROOMS_STORAGE_KEY,
   clearRecentRooms,
+  generateRoomId,
   listRecentRooms,
+  parseRoomInput,
   recordRecentRoom,
   removeRecentRoom,
 } from "../../src/react-app/recent-rooms";
@@ -308,5 +310,179 @@ describe("unavailable storage", () => {
 
     expect(() => recordRecentRoom("room-a")).not.toThrow();
     expect(listRecentRooms()).toEqual([]);
+  });
+});
+
+describe("generateRoomId", () => {
+  test("returns 12 alphanumeric characters", () => {
+    for (let index = 0; index < 200; index += 1) {
+      expect(generateRoomId()).toMatch(/^[A-Za-z0-9]{12}$/);
+    }
+  });
+
+  test("produces unique ids", () => {
+    const ids = new Set(Array.from({ length: 500 }, () => generateRoomId()));
+    expect(ids.size).toBe(500);
+  });
+
+  test("does not use Math.random", () => {
+    const originalRandom = Math.random;
+    Math.random = () => {
+      throw new Error("Math.random must not be used");
+    };
+    try {
+      expect(() => generateRoomId()).not.toThrow();
+      expect(generateRoomId()).toMatch(/^[A-Za-z0-9]{12}$/);
+    } finally {
+      Math.random = originalRandom;
+    }
+  });
+});
+
+describe("parseRoomInput", () => {
+  test("accepts a bare room id and trims whitespace", () => {
+    expect(parseRoomInput("my-room")).toEqual({ ok: true, id: "my-room" });
+    expect(parseRoomInput("  my-room  ")).toEqual({ ok: true, id: "my-room" });
+    expect(parseRoomInput("excalidraw")).toEqual({
+      ok: true,
+      id: "excalidraw",
+    });
+    expect(parseRoomInput("meeting:123")).toEqual({
+      ok: true,
+      id: "meeting:123",
+    });
+  });
+
+  test("keeps special characters in bare ids untouched", () => {
+    expect(parseRoomInput("a b/ç?#%")).toEqual({ ok: true, id: "a b/ç?#%" });
+  });
+
+  test("extracts the room id from absolute URLs", () => {
+    expect(parseRoomInput("https://example.com/excalidraw/my-room")).toEqual({
+      ok: true,
+      id: "my-room",
+    });
+    expect(
+      parseRoomInput(
+        "  http://localhost:5173/base/excalidraw/room-1/?x=1#frag  "
+      )
+    ).toEqual({ ok: true, id: "room-1" });
+    expect(
+      parseRoomInput("https://excalidraw.example.com/excalidraw/room-2")
+    ).toEqual({ ok: true, id: "room-2" });
+  });
+
+  test("extracts the room id from relative URLs", () => {
+    expect(parseRoomInput("/excalidraw/my-room")).toEqual({
+      ok: true,
+      id: "my-room",
+    });
+    expect(parseRoomInput("/excalidraw/my-room?x=1#frag")).toEqual({
+      ok: true,
+      id: "my-room",
+    });
+    expect(parseRoomInput("excalidraw/my-room")).toEqual({
+      ok: true,
+      id: "my-room",
+    });
+    expect(parseRoomInput("//example.com/excalidraw/my-room")).toEqual({
+      ok: true,
+      id: "my-room",
+    });
+  });
+
+  test("decodes percent-encoded room ids in links", () => {
+    const encoded = encodeURIComponent("a b/ç?#%");
+    expect(parseRoomInput(`https://example.com/excalidraw/${encoded}`)).toEqual(
+      { ok: true, id: "a b/ç?#%" }
+    );
+    expect(parseRoomInput(`/excalidraw/${encoded}`)).toEqual({
+      ok: true,
+      id: "a b/ç?#%",
+    });
+    expect(parseRoomInput("/excalidraw/a%3Fb%23c%2520d")).toEqual({
+      ok: true,
+      id: "a?b#c%20d",
+    });
+    expect(parseRoomInput("/excalidraw/%E2%9C%A8")).toEqual({
+      ok: true,
+      id: "✨",
+    });
+    expect(parseRoomInput("/excalidraw/caf%C3%A9")).toEqual({
+      ok: true,
+      id: "café",
+    });
+  });
+
+  test("trims decoded link ids", () => {
+    expect(parseRoomInput("/excalidraw/%20room%20")).toEqual({
+      ok: true,
+      id: "room",
+    });
+  });
+
+  test("rejects empty and whitespace-only input", () => {
+    for (const input of ["", "   ", "\t\n"]) {
+      const result = parseRoomInput(input);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test("enforces the 1-256 character limit after decoding", () => {
+    const maxId = "a".repeat(256);
+    expect(parseRoomInput(maxId)).toEqual({ ok: true, id: maxId });
+    expect(parseRoomInput(`/excalidraw/${maxId}`)).toEqual({
+      ok: true,
+      id: maxId,
+    });
+
+    const tooLong = "a".repeat(257);
+    for (const input of [
+      tooLong,
+      `/excalidraw/${tooLong}`,
+      `https://example.com/excalidraw/${tooLong}`,
+    ]) {
+      const result = parseRoomInput(input);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toContain("256");
+      }
+    }
+  });
+
+  test("rejects links that are not room links", () => {
+    for (const input of [
+      "https://example.com/rooms/abc",
+      "https://example.com",
+      "http://",
+      "/rooms/abc",
+      "excalidraw/",
+      "/excalidraw/",
+      "https://example.com/excalidraw/",
+      "https://example.com/other?next=/excalidraw/abc",
+      "/other?next=/excalidraw/abc",
+    ]) {
+      const result = parseRoomInput(input);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  test("rejects malformed percent-encoding in links", () => {
+    for (const input of [
+      "/excalidraw/%ZZ",
+      "https://example.com/excalidraw/%E0%A4%A",
+    ]) {
+      const result = parseRoomInput(input);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.length).toBeGreaterThan(0);
+      }
+    }
   });
 });
