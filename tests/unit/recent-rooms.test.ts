@@ -199,6 +199,7 @@ describe("corrupt and invalid stored data", () => {
         { id: "bad-name", name: 42, lastVisitedAt: 10 },
         { id: "bad-time", name: null, lastVisitedAt: "yesterday" },
         { id: "negative-time", name: null, lastVisitedAt: -1 },
+        { id: "huge-time", name: null, lastVisitedAt: 1e300 },
         { id: "valid-old", name: null, lastVisitedAt: 10 },
         {
           id: "valid-new",
