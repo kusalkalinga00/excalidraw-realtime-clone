@@ -3,7 +3,8 @@ export {};
 declare global {
   namespace Cloudflare {
     interface Env {
-      ROOM_FILES: R2Bucket;
+      /** Optional: only bound when deployed with wrangler.r2.json (ENABLE_R2=1). */
+      ROOM_FILES?: R2Bucket;
     }
   }
 }

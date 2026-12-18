@@ -1,4 +1,4 @@
-import { MAX_UPLOAD_FILE_BYTES } from "../types/event.schema";
+import { MAX_UPLOAD_FILE_BYTES, PROTOCOL_LIMITS } from "../types/event.schema";
 
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting";
 
@@ -83,6 +83,11 @@ export const formatCharacterLimit = (maxChars: number): string => {
   }
   return `${Math.round(maxChars)} characters`;
 };
+
+/** Largest image that still syncs inline when no R2 bucket is configured. */
+export const INLINE_LIMIT_LABEL = formatCharacterLimit(
+  PROTOCOL_LIMITS.maxFileDataUrlChars
+);
 
 /**
  * Notice shown when an embedded image/file exceeds the sync dataURL limit and

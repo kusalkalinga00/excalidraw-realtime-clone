@@ -15,6 +15,7 @@ import type {
 import useBufferedWebSocket from "../hooks/socket";
 import {
   MAX_UPLOAD_LIMIT_LABEL,
+  INLINE_LIMIT_LABEL,
   clearServerNotices,
   createAccessSuccessNotice,
   createBlockedFileNotice,
@@ -39,6 +40,7 @@ import {
   classifyDownloadFailure,
   isAuthStopStatus,
   isRetryableFileTransferFailure,
+  FILE_STORAGE_UNAVAILABLE_CODE,
   nextFileTransferRetryDelayMs,
   partitionFilesForSync,
   pruneConfirmedFileRefs,
@@ -149,6 +151,9 @@ const mapUploadFailureMessage = (failure: {
   status?: number;
   code?: string;
 }): string => {
+  if (failure.code === FILE_STORAGE_UNAVAILABLE_CODE) {
+    return `Large images (over ${INLINE_LIMIT_LABEL}) aren't supported on this server. The image stays local to this device.`;
+  }
   if (failure.code === "ROOM_STORAGE_LIMIT") {
     return "Room image storage is full. The image stays local to this device.";
   }
@@ -261,6 +266,8 @@ const ExcalidrawComponent = () => {
   const persistenceRetryAttemptRef = useRef(0);
   const blockedFileWarningsRef = useRef<Map<string, string>>(new Map());
   const uploadTasksRef = useRef<Map<string, UploadTask>>(new Map());
+  // Set once the server reports it has no large-image storage (no R2 bucket).
+  const fileStorageUnavailableRef = useRef(false);
   const uploadQueueRef = useRef<UploadTask[]>([]);
   const activeUploadsRef = useRef(0);
   const uploadNoticeSignatureRef = useRef("");
@@ -558,6 +565,15 @@ const ExcalidrawComponent = () => {
       ) {
         return;
       }
+      if (fileStorageUnavailableRef.current) {
+        task.status = "failed";
+        task.failedDueToNetwork = false;
+        task.errorMessage = mapUploadFailureMessage({
+          code: FILE_STORAGE_UNAVAILABLE_CODE,
+        });
+        updateUploadNotice();
+        return;
+      }
       task.attempt += 1;
       task.status = task.attempt > 1 ? "retrying" : "uploading";
       updateUploadNotice();
@@ -614,6 +630,9 @@ const ExcalidrawComponent = () => {
           pumpUploadQueue();
         }, delay);
         return;
+      }
+      if (result.code === FILE_STORAGE_UNAVAILABLE_CODE) {
+        fileStorageUnavailableRef.current = true;
       }
       task.status = "failed";
       task.failedDueToNetwork = Boolean(result.network);

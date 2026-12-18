@@ -940,6 +940,17 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       return response;
     };
 
+    if (!this.env.ROOM_FILES) {
+      logEvent("file.storage_unavailable", { roomHash, fileId });
+      return earlyReturn(
+        errorResponse(
+          "FILE_STORAGE_UNAVAILABLE",
+          "Large image storage is not enabled on this deployment",
+          501
+        )
+      );
+    }
+
     if (this.auth.protected) {
       const denied = await this.authorizeProtectedAction(
         request,
