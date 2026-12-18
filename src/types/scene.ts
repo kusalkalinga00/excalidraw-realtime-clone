@@ -1,4 +1,96 @@
-import type { SyncElement, SyncFile } from "./event.schema";
+import {
+  BinaryFileSchema,
+  ExcalidrawElementSchema,
+  type SyncElement,
+  type SyncFile,
+} from "./event.schema";
+
+export const SCENE_STORAGE_KEY = "scene";
+export const LEGACY_ELEMENTS_STORAGE_KEY = "elements";
+export const PERSISTED_SCENE_VERSION = 1;
+
+export interface PersistedScene {
+  version: number;
+  revision: number;
+  elements: SyncElement[];
+  files: Record<string, SyncFile>;
+}
+
+export interface SceneStorageReader {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+}
+
+const sanitizeStoredElements = (value: unknown): SyncElement[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const elements: SyncElement[] = [];
+  for (const item of value) {
+    const parsed = ExcalidrawElementSchema.safeParse(item);
+    if (parsed.success) {
+      elements.push(parsed.data);
+    }
+  }
+  return elements;
+};
+
+const sanitizeStoredFiles = (value: unknown): Record<string, SyncFile> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const files: Record<string, SyncFile> = {};
+  for (const item of Object.values(value as Record<string, unknown>)) {
+    const parsed = BinaryFileSchema.safeParse(item);
+    if (parsed.success) {
+      files[parsed.data.id] = parsed.data;
+    }
+  }
+  return files;
+};
+
+/**
+ * Load the canonical room scene.
+ *
+ * New rooms persist a `{ version, revision, elements, files }` object under
+ * `"scene"`. Rooms created by older deployments stored only an elements array
+ * under `"elements"`; when `"scene"` is absent we migrate that array into
+ * memory (without deleting the legacy key) so existing drawings are kept.
+ */
+export const loadSceneFromStorage = async (
+  storage: SceneStorageReader
+): Promise<SceneSnapshot> => {
+  const stored = await storage.get<unknown>(SCENE_STORAGE_KEY);
+  if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+    const record = stored as Partial<PersistedScene>;
+    const revision =
+      typeof record.revision === "number" &&
+      Number.isInteger(record.revision) &&
+      record.revision >= 0
+        ? record.revision
+        : 0;
+    if (Array.isArray(record.elements)) {
+      return {
+        revision,
+        elements: sanitizeStoredElements(record.elements),
+        files: sanitizeStoredFiles(record.files),
+      };
+    }
+  }
+
+  const legacyElements = await storage.get<unknown>(LEGACY_ELEMENTS_STORAGE_KEY);
+  return {
+    revision: 0,
+    elements: sanitizeStoredElements(legacyElements),
+    files: {},
+  };
+};
+
+export const toPersistedScene = (snapshot: SceneSnapshot): PersistedScene => ({
+  version: PERSISTED_SCENE_VERSION,
+  revision: snapshot.revision,
+  elements: snapshot.elements,
+  files: snapshot.files,
+});
 
 /**
  * Element conflict rule matching @excalidraw/excalidraw's reconcileElements:

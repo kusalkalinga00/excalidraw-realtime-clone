@@ -14,7 +14,7 @@ const app = new Hono<{ Bindings: Env }>();
 app.get("/api/ws/:drawingId", async (c) => {
   const drawingId = c.req.param("drawingId");
   const upgradeHeader = c.req.header("Upgrade");
-  if (!upgradeHeader || upgradeHeader !== "websocket") {
+  if (!upgradeHeader || upgradeHeader.trim().toLowerCase() !== "websocket") {
     return c.text("Expected Upgrade: websocket", 400);
   }
 

@@ -3,9 +3,13 @@ import type { SyncElement, SyncFile } from "../../src/types/event.schema";
 import {
   elementSignature,
   elementWins,
+  LEGACY_ELEMENTS_STORAGE_KEY,
+  loadSceneFromStorage,
   mergeScene,
+  SCENE_STORAGE_KEY,
   selectElementsToSend,
   selectFilesToSend,
+  toPersistedScene,
   type SceneSnapshot,
 } from "../../src/types/scene";
 
@@ -200,6 +204,60 @@ describe("selectElementsToSend", () => {
     const duplicate = makeElement("dup");
     const result = selectElementsToSend([duplicate, duplicate], base, new Map());
     expect(result).toHaveLength(1);
+  });
+});
+
+describe("scene storage migration", () => {
+  const fakeStorage = (data: Record<string, unknown>) => ({
+    get: async <T,>(key: string): Promise<T | undefined> =>
+      data[key] as T | undefined,
+  });
+
+  test("loads legacy elements array from 'elements' key", async () => {
+    const legacy = [makeElement("legacy-1"), makeElement("legacy-2")];
+    const storage = fakeStorage({ [LEGACY_ELEMENTS_STORAGE_KEY]: legacy });
+    const loaded = await loadSceneFromStorage(storage);
+    expect(loaded.elements.map((el) => el.id)).toEqual([
+      "legacy-1",
+      "legacy-2",
+    ]);
+    expect(loaded.files).toEqual({});
+    expect(loaded.revision).toBe(0);
+    // legacy data is read, never rewritten/deleted by loading
+    expect(storage).not.toHaveProperty("put");
+  });
+
+  test("prefers canonical 'scene' key including files and revision", async () => {
+    const file = makeFile("img");
+    const persisted = toPersistedScene(
+      snapshot([makeElement("e1")], { img: file }, 7)
+    );
+    const storage = fakeStorage({
+      [SCENE_STORAGE_KEY]: persisted,
+      [LEGACY_ELEMENTS_STORAGE_KEY]: [makeElement("legacy")],
+    });
+    const loaded = await loadSceneFromStorage(storage);
+    expect(loaded.revision).toBe(7);
+    expect(loaded.elements.map((el) => el.id)).toEqual(["e1"]);
+    expect(loaded.files.img.id).toBe("img");
+    expect(persisted.version).toBe(1);
+  });
+
+  test("filters invalid stored entries without throwing", async () => {
+    const storage = fakeStorage({
+      [LEGACY_ELEMENTS_STORAGE_KEY]: [
+        makeElement("ok"),
+        { id: "broken" },
+        null,
+      ],
+    });
+    const loaded = await loadSceneFromStorage(storage);
+    expect(loaded.elements.map((el) => el.id)).toEqual(["ok"]);
+  });
+
+  test("returns empty scene when nothing is stored", async () => {
+    const loaded = await loadSceneFromStorage(fakeStorage({}));
+    expect(loaded).toEqual({ revision: 0, elements: [], files: {} });
   });
 });
 
