@@ -25,7 +25,12 @@ export interface RemoteCollaboratorProfile {
 }
 
 export const DISPLAY_NAME_STORAGE_KEY = "excalidraw-display-name";
+export const DISPLAY_NAME_CHANGE_EVENT = "excalidraw-display-name-change";
 export const DISPLAY_NAME_MAX_LENGTH = 64;
+
+export interface DisplayNameChangeDetail {
+  name: string | null;
+}
 
 const CONTROL_CHARACTER_PATTERN = /\p{Cc}/u;
 
@@ -82,29 +87,49 @@ export const getDisplayName = (): string | null => {
   }
 };
 
+const notifyDisplayNameChange = (name: string | null): void => {
+  if (
+    typeof window === "undefined" ||
+    typeof window.dispatchEvent !== "function" ||
+    typeof CustomEvent === "undefined"
+  ) {
+    return;
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent<DisplayNameChangeDetail>(DISPLAY_NAME_CHANGE_EVENT, {
+        detail: { name },
+      })
+    );
+  } catch {
+    // Listener errors or unavailable event constructors are non-fatal.
+  }
+};
+
 /**
- * Persist (or clear with null) the local display name. Invalid values are
+ * Persist (or clear with null) the local display name and notify the mounted
+ * room component through `DISPLAY_NAME_CHANGE_EVENT`. Invalid values are
  * ignored; callers that show inline errors should run `validateDisplayName`
  * first. Storage failures are swallowed so the room still works.
  */
 export const setDisplayName = (name: string | null): void => {
+  const validation = validateDisplayName(name);
+  if (!validation.ok) {
+    return;
+  }
   try {
     const storage = globalThis.localStorage;
-    if (!storage) {
-      return;
+    if (storage) {
+      if (validation.name === null) {
+        storage.removeItem(DISPLAY_NAME_STORAGE_KEY);
+      } else {
+        storage.setItem(DISPLAY_NAME_STORAGE_KEY, validation.name);
+      }
     }
-    const validation = validateDisplayName(name);
-    if (!validation.ok) {
-      return;
-    }
-    if (validation.name === null) {
-      storage.removeItem(DISPLAY_NAME_STORAGE_KEY);
-      return;
-    }
-    storage.setItem(DISPLAY_NAME_STORAGE_KEY, validation.name);
   } catch {
     // localStorage may be unavailable (private mode, quota, disabled storage).
   }
+  notifyDisplayNameChange(validation.name);
 };
 
 const hashString = (value: string): number => {

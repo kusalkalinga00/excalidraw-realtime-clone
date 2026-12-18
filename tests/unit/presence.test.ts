@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   CURSOR_COLOR_PALETTE,
+  DISPLAY_NAME_CHANGE_EVENT,
   DISPLAY_NAME_MAX_LENGTH,
   DISPLAY_NAME_STORAGE_KEY,
   getCursorColor,
@@ -224,5 +225,68 @@ describe("display name storage", () => {
       expect(() => setDisplayName("Alice")).not.toThrow();
       expect(() => setDisplayName(null)).not.toThrow();
     });
+  });
+
+  test("emits a change event even when storage is unavailable", () => {
+    const events: Array<{ type: string; detail: unknown }> = [];
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const originalCustomEvent = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "CustomEvent"
+    );
+    class TestCustomEvent {
+      readonly type: string;
+      readonly detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    }
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        dispatchEvent: (event: { type: string; detail: unknown }) => {
+          events.push(event);
+          return true;
+        },
+      },
+    });
+    Object.defineProperty(globalThis, "CustomEvent", {
+      configurable: true,
+      value: TestCustomEvent,
+    });
+    try {
+      withStorage(
+        () => {
+          throw new Error("storage blocked");
+        },
+        () => {
+          setDisplayName("  Alice  ");
+          setDisplayName("bad\nname");
+          setDisplayName(null);
+        }
+      );
+    } finally {
+      if (originalWindow) {
+        Object.defineProperty(globalThis, "window", originalWindow);
+      } else {
+        delete (globalThis as { window?: unknown }).window;
+      }
+      if (originalCustomEvent) {
+        Object.defineProperty(globalThis, "CustomEvent", originalCustomEvent);
+      } else {
+        delete (globalThis as { CustomEvent?: unknown }).CustomEvent;
+      }
+    }
+    expect(events).toEqual([
+      {
+        type: DISPLAY_NAME_CHANGE_EVENT,
+        detail: { name: "Alice" },
+      },
+      {
+        type: DISPLAY_NAME_CHANGE_EVENT,
+        detail: { name: null },
+      },
+    ]);
   });
 });
