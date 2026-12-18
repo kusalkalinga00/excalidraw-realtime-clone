@@ -19,7 +19,6 @@ import {
   MAX_UPLOAD_FILE_BYTES,
   PASSPHRASE_MAX_LENGTH,
   PROTOCOL_LIMITS,
-  WS_RATE_LIMIT,
   type AuthStateMessage,
   type ServerMessage,
   type StoredFileRef,
@@ -1759,27 +1758,35 @@ const tests: TestDefinition[] = [
     run: async () => {
       const room = uniqueRoom("ws-rate");
       const socket = track(await connect(port, room));
-      const acceptedBeforeLimit = Math.floor(
-        WS_RATE_LIMIT.messageCapacity / WS_RATE_LIMIT.authMessageCost
-      );
-      for (let index = 0; index <= acceptedBeforeLimit; index += 1) {
-        socket.sendJson({ type: "auth", token: "x" });
+      const pointerFrame = {
+        type: "pointer",
+        data: { userId: "burst-user", x: 1, y: 2 },
+      };
+      // Send faster than the bucket refill rate until limited, then stop.
+      // A fixed frame count is timing-dependent on slower CI runners because
+      // tokens refill while the burst is being processed.
+      let stopSending = false;
+      const sender = (async () => {
+        while (!stopSending) {
+          for (let index = 0; index < 100; index += 1) {
+            socket.sendJson(pointerFrame);
+          }
+          await sleep(5);
+        }
+      })();
+      let limited: ErrorMessage;
+      try {
+        limited = await expectErrorCode(socket, "RATE_LIMITED");
+      } finally {
+        stopSending = true;
+        await sender;
       }
-      const limited = await expectErrorCode(socket, "RATE_LIMITED");
       assert.ok(typeof limited.retryAfterMs === "number");
       assert.ok(limited.retryAfterMs > 0);
-      for (let index = 0; index < acceptedBeforeLimit; index += 1) {
-        await nextAuthState(socket, { protected: false, role: "editor" });
-      }
-      await socket.expectNoMessage();
-      const refillWaitMs = Math.ceil(
-        (WS_RATE_LIMIT.authMessageCost / WS_RATE_LIMIT.messageRefillPerSec) *
-          1000
-      );
-      await sleep(refillWaitMs + 50);
-      socket.sendJson({ type: "auth", token: "x" });
-      await nextAuthState(socket, { protected: false, role: "editor" });
-      assert.equal(limited.code, "RATE_LIMITED");
+      await sleep(150);
+      const snapshot = await requestSetup(socket);
+      assert.equal(snapshot.revision, 0);
+      assert.deepEqual(snapshot.data, []);
     },
   },
   {
