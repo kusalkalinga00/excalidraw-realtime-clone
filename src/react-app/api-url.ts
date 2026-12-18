@@ -5,6 +5,11 @@ export interface ApiLocationLike {
 
 export type ApiUrlKind = "http" | "websocket";
 
+const defaultLocation = (): ApiLocationLike =>
+  typeof window !== "undefined"
+    ? window.location
+    : { protocol: "http:", host: "localhost" };
+
 const RAW_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//;
 const SUPPORTED_PROTOCOLS = new Set([
   "http:",
@@ -23,7 +28,7 @@ const SUPPORTED_PROTOCOLS = new Set([
 export const resolveApiOrigin = (
   kind: ApiUrlKind,
   apiUrl?: string,
-  locationLike: ApiLocationLike = window.location
+  locationLike: ApiLocationLike = defaultLocation()
 ): string => {
   const isSecure = locationLike.protocol === "https:";
   const secureScheme = kind === "websocket" ? "wss:" : "https:";
@@ -78,7 +83,7 @@ export const resolveApiOrigin = (
 export const buildApiUrl = (
   path: string,
   apiUrl?: string,
-  locationLike: ApiLocationLike = window.location
+  locationLike: ApiLocationLike = defaultLocation()
 ): string => {
   const origin = resolveApiOrigin("http", apiUrl, locationLike);
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
@@ -89,7 +94,7 @@ export const buildApiUrl = (
 export const buildWebSocketUrl = (
   id: string,
   apiUrl?: string,
-  locationLike: ApiLocationLike = window.location
+  locationLike: ApiLocationLike = defaultLocation()
 ): string =>
   `${resolveApiOrigin("websocket", apiUrl, locationLike)}/api/ws/${encodeURIComponent(
     id
@@ -98,7 +103,7 @@ export const buildWebSocketUrl = (
 export const buildRoomAuthUrl = (
   roomId: string,
   apiUrl?: string,
-  locationLike: ApiLocationLike = window.location
+  locationLike: ApiLocationLike = defaultLocation()
 ): string =>
   buildApiUrl(`/api/rooms/${encodeURIComponent(roomId)}/auth`, apiUrl, locationLike);
 
@@ -106,7 +111,7 @@ export const buildRoomFileUrl = (
   roomId: string,
   fileId: string,
   apiUrl?: string,
-  locationLike: ApiLocationLike = window.location
+  locationLike: ApiLocationLike = defaultLocation()
 ): string =>
   buildApiUrl(
     `/api/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}`,
