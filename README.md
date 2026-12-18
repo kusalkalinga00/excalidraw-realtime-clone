@@ -10,26 +10,29 @@ Use this as a reference for building low‑latency, globally available realtime 
 
 ## Key features
 
-- Realtime collaboration over WebSockets (live cursors and scene updates)
+- Realtime collaboration over WebSockets (live cursors, scene elements, embedded image files)
 - Room-per-drawing via Durable Objects (`idFromName(drawId)`) for isolated state
-- Initial state sync on connect from DO storage ("cold start" resume)
-- Client‑side event buffering (10ms) to reduce network chatter
+- Authoritative, per-element server merge using Excalidraw's conflict rule (converges concurrent edits, deletes/tombstones, undo/redo, and text/style changes)
+- Initial state sync on connect from DO storage ("cold start" resume) with legacy `"elements"` storage migration
+- Client‑side scene diffing + throttling, event buffering, and reconnect with bounded exponential backoff
 - SPA routing with URL rooms: `/excalidraw/:drawId`
-- Type‑safe message contracts with Zod
+- Type‑safe message contracts with Zod and strict payload validation/limits
 
 ## Architecture
 
-- Client: React app (Vite + TanStack Router) renders Excalidraw and opens a WebSocket to `/api/ws/:drawingId`.
+- Client: React app (Vite + TanStack Router) renders Excalidraw and opens a WebSocket to `/api/ws/:drawingId` (same-origin `ws:`/`wss:` by default; optional `VITE_API` override).
 - Edge runtime: Cloudflare Worker (Hono) upgrades the request and forwards it to a Durable Object instance identified by `drawingId`.
-- Durable Object: Holds the authoritative scene (array of elements), broadcasts messages to all connected sockets, and persists element changes to DO storage.
+- Durable Object: Holds the authoritative scene (elements including tombstones + image files), validates and merges incoming changes per element id, persists before broadcasting the canonical snapshot to every socket (including the sender).
 
 Request/flow
 
-1. Client connects → sends a `"setup"` message.
-2. Durable Object responds with the current scene `{ type: "elementChange", data: [...] }`.
+1. Client connects → sends a raw `"setup"` message (re-sent on every reconnect).
+2. Durable Object replies to the requester with the canonical snapshot `{ type: "elementChange", data: [...], files: {...}, revision }`.
 3. Clients send two kinds of events:
-   - `pointer` (live cursor), not persisted; broadcast only.
-   - `elementChange` (scene elements), persisted and broadcast.
+   - `pointer` (live cursor), not persisted and not validated into room state; relayed to peers except the sender.
+   - `elementChange` (changed/new elements including tombstones + new files), validated, merged per element id, persisted, then broadcast canonically to all sockets including the sender.
+4. Local scene changes are sent from Excalidraw's `onChange` (not pointer up) with a short throttle, only sending elements/files that differ from the last server-known state and skipping remote-applied updates.
+5. Remote/initial snapshots are applied via `restoreElements` + `reconcileElements(local, remote, appState)` + `updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER })`; incoming files are added with `addFiles`. Hydration and remote updates never enter local undo history, and local in-progress/pre-hydration edits are preserved and sent once hydrated.
 
 ## Tech stack
 
@@ -41,33 +44,58 @@ Request/flow
 
 ## Project structure (high‑level)
 
-- `src/react-app/components/ExcalidrawComponent.tsx` – Canvas UI, socket integration, scene updates
-- `src/react-app/hooks/socket.tsx` – Buffered WebSocket client (`ws://localhost:5173/api/ws/:id` in dev)
-- `src/react-app/routes/excalidraw/$drawId.tsx` – Route that provides the `drawId` room param
-- `src/types/event.schema.ts` – Zod schemas and TypeScript types for socket payloads
-- `src/worker/index.ts` – Hono app and `/api/ws/:drawingId` upgrade endpoint
-- `src/worker/durable-object.ts` – `ExcalidrawWebSocketServer` DO: broadcast + persistence
+- `src/react-app/components/ExcalidrawComponent.tsx` – Canvas UI, hydration/reconciliation, scene diffing, files, presence, socket integration
+- `src/react-app/hooks/socket.tsx` – Reconnecting WebSocket client, URL resolution, buffered sends (`ws://localhost:5173/api/ws/:id` in dev)
+- `src/react-app/routes/excalidraw/$drawId.tsx` – Route that mounts a fresh component (keyed by `drawId`) per room
+- `src/types/event.schema.ts` – Zod schemas, protocol limits, and `parseClientMessage` validation
+- `src/types/scene.ts` – Per-element/file merge rules, storage load/migration, client diff helpers
+- `src/worker/index.ts` – Hono app and `/api/ws/:drawingId` upgrade endpoint (case-insensitive `Upgrade` check)
+- `src/worker/durable-object.ts` – `ExcalidrawWebSocketServer` DO: validate → merge → persist → broadcast
+- `tests/unit/` – `bun test` unit tests; `scripts/integration-test.ts` – end-to-end raw WebSocket test against the dev server
 - `wrangler.json` – Worker, Durable Object binding and assets config
 - `vite.config.ts` – Vite + Cloudflare + TanStack Router plugins
 
 ## How it works (contract)
 
-Messages
+Wire messages (room WebSocket `/api/ws/:drawingId`). All client frames are validated before any state mutation or broadcast; invalid frames get an error to the sender only and the socket stays connected.
 
-- Pointer event
-  - Shape: `{ type: "pointer", data: { userId: string, x: number, y: number } }`
-  - Behavior: broadcast to all clients in the room; not stored.
-- Element change
-  - Shape: `{ type: "elementChange", data: any[] }` (Excalidraw elements array)
-  - Behavior: stored in DO storage under the room, and broadcast.
+Client → server
 
-On connect
+- `"setup"` (raw string) or `{ "type": "setup" }` – request the canonical snapshot for this socket only.
+- Pointer:
+  - Shape: `{ "type": "pointer", "data": { "userId": string, "x": number, "y": number } }`
+  - Behavior: ephemeral cursor relay; broadcast to every other socket in the room (never echoed to the sender) and never persisted or merged into room state.
+- Element change:
+  - Shape: `{ "type": "elementChange", "data": Element[], "files"?: Record<string, BinaryFileData> }`
+  - Legacy shape `{ "type": "elementChange", "data": Element[] }` (no `files`) is still accepted.
+  - `Element` requires `id`, `type`, `version`, `versionNonce`, `isDeleted` (extra Excalidraw fields are preserved). Deleted elements are tombstones and are sent/persisted like any other element.
+  - Behavior: merged into canonical room state per element `id`; files merged by file `id`; persisted with `await storage.put`; then broadcast as the canonical snapshot to ALL sockets including the sender.
+- Practical limits: 512 KiB max UTF-8 message, 5000 elements per message, 100 files per message, 380 KiB max dataURL chars per file.
 
-- Client sends `"setup"` → DO replies with `{ type: "elementChange", data: <persisted elements> }` so the canvas hydrates immediately.
+Server → client
 
-Buffering
+- Setup reply (requester only): `{ "type": "elementChange", "data": canonicalElements, "files": filesMap, "revision": number }`
+- Accepted scene change (all sockets): same shape as setup reply; `data` is the full canonical array (including tombstones), `files` is the full files map, and `revision` increments monotonically only when canonical state actually changed. No-op updates produce no write and no broadcast. This shape remains readable by older clients that only parse `{ type: "elementChange", data: [...] }`.
+- Pointer relay (other sockets): `{ "type": "pointer", "data": { "userId", "x", "y" } }`
+- Error (sender only): `{ "type": "error", "code": string, "message": string }` with codes such as `INVALID_JSON`, `INVALID_MESSAGE`, `UNKNOWN_MESSAGE_TYPE`, `INVALID_PAYLOAD`, `MESSAGE_TOO_LARGE`, `BINARY_NOT_SUPPORTED`, `PERSISTENCE_FAILED`.
 
-- The client buffers frequent events for ~10ms and flushes them together to lower socket pressure. Pointer events are keyed by user, element changes by a fixed key (latest wins per tick).
+Merge rule
+
+- Server is authoritative and convergent. For the same element `id`, the incoming element wins when its `version` is higher; if versions are equal, the one with the lowest `versionNonce` wins (matching `@excalidraw/excalidraw`'s `reconcileElements`). Equal version + nonce is a no-op (idempotent).
+- Existing elements absent from an incoming (partial/stale) payload are kept. Tombstones are never dropped, so stale non-deleted sends cannot resurrect deleted elements.
+- Files are keyed by `id`: missing files are added, existing files are only replaced by a strictly higher `version`.
+- If persistence fails, the in-memory canonical state is not advanced and the sender receives a `PERSISTENCE_FAILED` error; no uncommitted state is broadcast.
+
+Storage layout and migration (Durable Object storage)
+
+- Canonical state is persisted under key `"scene"` as `{ version: 1, revision, elements, files }`.
+- Legacy rooms stored only the elements array under key `"elements"`. When `"scene"` is absent, the DO loads `"elements"` into memory without deleting or rewriting the legacy key, so existing drawings (for example `/excalidraw/1`) keep loading. The next accepted change persists the new `"scene"` record.
+
+Buffering, reconnect, and presence
+
+- The client buffers outgoing events for ~10ms; pointer events are keyed per user and merged, scene events merge per element id.
+- The socket effect is keyed only on the room id, reconnects with bounded exponential backoff + jitter, sends `"setup"` on every open, and clears sent tracking/re-sends unsynced local edits after reconnect. Parsing of incoming messages is guarded with `try/catch`.
+- Per-tab identity is stored in `sessionStorage`/lazily initialized (never null in pointer events). Remote cursors expire after a 15s TTL. Collaborator updates use `CaptureUpdateAction.NEVER`.
 
 ## Getting started
 
@@ -99,12 +127,17 @@ bun run build
 bun run preview
 ```
 
-Quality checks
+Quality checks and tests
 
 ```bash
-bun run lint      # eslint
-bun run check     # typecheck + build + wrangler dry-run
+bun run lint             # eslint
+bun run test             # unit tests (bun test)
+bun run test:integration # starts dev server on a free port, raw WebSocket scenario suite
+bun run build            # typecheck + production bundle
+bun run check            # typecheck + build + wrangler deploy dry-run
 ```
+
+The integration test uses persisted DO state under `.wrangler/` (removed afterwards if it did not exist before the run) and exercises concurrent edits, conflicts, tombstones, malformed/binary/oversized frames, pointer relay, no-op updates, legacy `"elements"` migration, and restart persistence.
 
 ## Deploy to Cloudflare
 
@@ -117,8 +150,9 @@ bun run deploy
 Notes
 
 - The Durable Object is bound as `DURABLE_OBJECT` and class `ExcalidrawWebSocketServer`.
-- First deploy applies the migration `v1` that registers the DO class.
+- The current migration in `wrangler.json` uses tag `v2` with `new_sqlite_classes` for the Durable Object class (do not change the existing migration tag; it is already applied on deployments).
 - Static assets are served from `./dist/client` with SPA fallback.
+- No `.env` is needed for local dev or production: the client derives its WebSocket URL from the current origin; set `VITE_API` only when the API lives on another host (bare host or full http/https/ws/wss URL).
 
 Key `wrangler.json` entries
 
@@ -130,7 +164,7 @@ Key `wrangler.json` entries
       { "class_name": "ExcalidrawWebSocketServer", "name": "DURABLE_OBJECT" },
     ],
   },
-  "migrations": [{ "tag": "v1", "new_classes": ["ExcalidrawWebSocketServer"] }],
+  "migrations": [{ "tag": "v2", "new_sqlite_classes": ["ExcalidrawWebSocketServer"] }],
   "assets": {
     "directory": "./dist/client",
     "not_found_handling": "single-page-application",
@@ -141,16 +175,16 @@ Key `wrangler.json` entries
 ## Limitations and next steps
 
 - No authentication or access control (all users can join with a URL)
-- Writes send the full elements array on pointer up; you may want granular diffs/OT/CRDTs
-- No persistence history or versioning; last write wins
-- Basic error handling on sockets; add retries/backoff and analytics
-- Production hardening: rate limiting, payload limits, room limits, and observability
+- Per-element merge uses Excalidraw `version`/`versionNonce` rather than a server-side operation log/CRDT; tombstones are retained forever and the canonical payload is bounded by the message size limits
+- No persistence history or snapshots beyond the latest canonical room state
+- Basic error logging on sockets; add analytics/observability
+- Production hardening: rate limiting, room limits, and per-user quotas
 
 Potential enhancements
 
 - Presence and avatars, names, and colors
-- Element‑level deltas, undo/redo across clients
-- Persist to KV / D1 / R2 depending on needs; snapshot + incremental journal
+- Element‑level deltas/journal, undo/redo across clients
+- Persist large assets to R2 instead of inline dataURLs
 - Share links with tokens and permissions
 
 ## Acknowledgements
