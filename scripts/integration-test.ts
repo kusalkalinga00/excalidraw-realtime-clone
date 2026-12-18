@@ -3229,6 +3229,42 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "auth state exposes link grant and revocation falls back to public grant",
+    run: async () => {
+      const room = uniqueRoom("link-grant");
+      const passphrase = "grant test passphrase";
+      assert.equal((await setAuth(room, passphrase)).status, 200);
+      const viewCreate = await createLink(room, "view", passphrase);
+      assert.equal(viewCreate.status, 200);
+      const viewToken = (await readJson<{ token: string }>(viewCreate)).token;
+
+      const viewer = track(await connect(port, room));
+      await requestSetup(viewer);
+      viewer.sendJson({ type: "auth", linkToken: viewToken });
+      const initialAuth = await nextAuthState(viewer, {
+        protected: true,
+        role: "viewer",
+      });
+      assert.equal(initialAuth.grant, "view-link");
+
+      const revoked = await deleteLink(room, "view", passphrase);
+      assert.equal(revoked.status, 200);
+      const linksMessage = await nextLinks(viewer);
+      assert.equal(linksMessage.links.view.active, false);
+      const fallbackAuth = await nextAuthState(viewer, {
+        protected: true,
+        role: "viewer",
+      });
+      assert.equal(fallbackAuth.grant, "public");
+
+      const snapshot = await requestSetup(viewer);
+      assert.deepEqual(snapshot.auth, {
+        protected: true,
+        role: "viewer",
+      });
+    },
+  },
+  {
     name: "management auth requires an editor-resolving credential for auth and link endpoints",
     run: async () => {
       // (a) Unprotected link-only room: outsiders cannot set a passphrase;
