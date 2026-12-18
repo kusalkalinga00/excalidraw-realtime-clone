@@ -132,6 +132,7 @@ interface UploadTask {
   retryTimer: ReturnType<typeof setTimeout> | null;
   cancelled: boolean;
   errorMessage: string | null;
+  failedDueToNetwork: boolean;
 }
 
 interface DownloadTask {
@@ -352,6 +353,7 @@ const ExcalidrawComponent = () => {
         retryTimer: null,
         cancelled: false,
         errorMessage: null,
+        failedDueToNetwork: false,
       };
       uploadTasksRef.current.set(fileId, task);
       uploadQueueRef.current.push(task);
@@ -614,6 +616,7 @@ const ExcalidrawComponent = () => {
         return;
       }
       task.status = "failed";
+      task.failedDueToNetwork = Boolean(result.network);
       task.errorMessage = mapUploadFailureMessage({
         status: result.status,
         code: result.code,
@@ -628,6 +631,8 @@ const ExcalidrawComponent = () => {
       }
       console.error("Failed to upload room image", error);
       task.status = "failed";
+      task.failedDueToNetwork =
+        typeof navigator !== "undefined" && navigator.onLine === false;
       task.errorMessage =
         "Couldn't upload image. It stays local to this device.";
       updateUploadNotice();
@@ -653,6 +658,41 @@ const ExcalidrawComponent = () => {
       void runUploadTask(task);
     }
   };
+
+  /**
+   * Retry uploads that exhausted their attempts while the network was down
+   * once connectivity returns (browser online event or socket reconnect).
+   * Server/HTTP terminal failures stay local-only until the file changes or the
+   * room reloads.
+   */
+  const requeueNetworkFailedUploads = () => {
+    if (!canEditRoom(accessRef.current)) {
+      return;
+    }
+    let requeued = false;
+    for (const task of uploadTasksRef.current.values()) {
+      if (
+        task.status !== "failed" ||
+        !task.failedDueToNetwork ||
+        task.cancelled
+      ) {
+        continue;
+      }
+      task.failedDueToNetwork = false;
+      task.attempt = 0;
+      task.errorMessage = null;
+      task.status = "queued";
+      task.controller = new AbortController();
+      uploadQueueRef.current.push(task);
+      requeued = true;
+    }
+    if (requeued) {
+      updateUploadNotice();
+      pumpUploadQueue();
+    }
+  };
+  const requeueNetworkFailedUploadsRef = useRef(requeueNetworkFailedUploads);
+  requeueNetworkFailedUploadsRef.current = requeueNetworkFailedUploads;
 
   const abortDownloadTasks = () => {
     const tasks = Array.from(activeDownloadsRef.current.values());
@@ -968,6 +1008,7 @@ const ExcalidrawComponent = () => {
     clearPersistenceRetry();
     persistenceRetryAttemptRef.current = 0;
     clearRecoveredServerNotices();
+    requeueNetworkFailedUploadsRef.current();
     if (hydratedRef.current) {
       scheduleSync();
     }
@@ -1237,6 +1278,14 @@ const ExcalidrawComponent = () => {
   useEffect(() => {
     sendEventRef.current = sendEvent;
   }, [sendEvent]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      requeueNetworkFailedUploadsRef.current();
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, []);
 
   useEffect(() => {
     const sweep = () => {
