@@ -1118,6 +1118,21 @@ const ExcalidrawComponent = () => {
     }
   };
 
+  const syncFollowedByState = () => {
+    const api = apiRef.current;
+    if (!api) {
+      return;
+    }
+    api.updateScene({
+      appState: {
+        followedBy: new Set<SocketId>(
+          Array.from(followersRef.current, (id) => id as SocketId)
+        ),
+      },
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+  };
+
   const handleFollowEvent = (event: FollowEvent) => {
     if (event.data.targetUserId !== userId) {
       return;
@@ -1125,10 +1140,12 @@ const ExcalidrawComponent = () => {
     if (event.data.action === "follow") {
       followersRef.current.add(event.data.userId);
       cursorTimestampsRef.current.set(event.data.userId, Date.now());
+      syncFollowedByState();
       scheduleViewportBroadcast();
       return;
     }
     followersRef.current.delete(event.data.userId);
+    syncFollowedByState();
     if (followersRef.current.size === 0) {
       clearViewportTimer();
     }
@@ -1552,10 +1569,14 @@ const ExcalidrawComponent = () => {
       const now = Date.now();
       const collaborators = new Map(api.getAppState().collaborators);
       let changed = false;
+      let followersChanged = false;
       for (const [id, timestamp] of cursorTimestampsRef.current) {
         if (now - timestamp > CURSOR_TTL_MS) {
           cursorTimestampsRef.current.delete(id);
           const wasFollower = followersRef.current.delete(id);
+          if (wasFollower) {
+            followersChanged = true;
+          }
           if (id === followedUserIdRef.current) {
             followedUserIdRef.current = null;
           }
@@ -1567,9 +1588,18 @@ const ExcalidrawComponent = () => {
           }
         }
       }
-      if (changed) {
+      if (changed || followersChanged) {
         api.updateScene({
           collaborators,
+          ...(followersChanged
+            ? {
+                appState: {
+                  followedBy: new Set<SocketId>(
+                    Array.from(followersRef.current, (id) => id as SocketId)
+                  ),
+                },
+              }
+            : {}),
           captureUpdate: CaptureUpdateAction.NEVER,
         });
       }
@@ -1616,6 +1646,7 @@ const ExcalidrawComponent = () => {
       }
       syncLocalCollaborator(api, displayNameRef.current);
       if (followersRef.current.size > 0) {
+        syncFollowedByState();
         scheduleViewportBroadcast();
       }
     }, 0);
