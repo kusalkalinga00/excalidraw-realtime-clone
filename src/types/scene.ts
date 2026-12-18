@@ -1,6 +1,7 @@
 import {
   BinaryFileSchema,
   ExcalidrawElementSchema,
+  PROTOCOL_LIMITS,
   type SyncElement,
   type SyncFile,
 } from "./event.schema";
@@ -128,6 +129,70 @@ export const isSameFile = (a: SyncFile, b: SyncFile): boolean =>
   a.dataURL === b.dataURL &&
   a.created === b.created &&
   (a.version ?? 0) === (b.version ?? 0);
+
+export const PERSISTENCE_RETRY_BASE_DELAY_MS = 500;
+export const PERSISTENCE_RETRY_MAX_DELAY_MS = 30000;
+
+/** Only transient server storage failures should be retried automatically. */
+export const isRetryableServerError = (code: string): boolean =>
+  code === "PERSISTENCE_FAILED";
+
+/** Exponential backoff delay for PERSISTENCE_FAILED retries. */
+export const nextPersistenceRetryDelayMs = (attempt: number): number =>
+  Math.min(
+    PERSISTENCE_RETRY_MAX_DELAY_MS,
+    PERSISTENCE_RETRY_BASE_DELAY_MS * 2 ** Math.min(Math.max(attempt, 0), 6)
+  );
+
+/**
+ * Split local files into those within the protocol dataURL limit and the ids
+ * of oversized files that the server would reject. Keeping oversized files
+ * out of outgoing frames prevents one rejected image from poisoning valid
+ * element changes batched with it.
+ */
+export const partitionUnsupportedFiles = (
+  currentFiles: Record<string, SyncFile> | readonly SyncFile[]
+): { supported: Record<string, SyncFile>; unsupportedIds: Set<string> } => {
+  const supported: Record<string, SyncFile> = {};
+  const unsupportedIds = new Set<string>();
+  const files = Array.isArray(currentFiles)
+    ? currentFiles
+    : Object.values(currentFiles);
+
+  for (const file of files) {
+    if (file.dataURL.length > PROTOCOL_LIMITS.maxFileDataUrlChars) {
+      unsupportedIds.add(file.id);
+      continue;
+    }
+    supported[file.id] = file;
+  }
+
+  return { supported, unsupportedIds };
+};
+
+/**
+ * Drop image elements that reference files too large to sync so they are not
+ * persisted on the server without their image data.
+ */
+export const omitElementsReferencingFiles = (
+  elements: readonly SyncElement[],
+  unsupportedFileIds: ReadonlySet<string>
+): SyncElement[] => {
+  if (unsupportedFileIds.size === 0) {
+    return elements.slice();
+  }
+  return elements.filter((element) => {
+    const candidate = element as {
+      type?: unknown;
+      fileId?: unknown;
+    };
+    return !(
+      candidate.type === "image" &&
+      typeof candidate.fileId === "string" &&
+      unsupportedFileIds.has(candidate.fileId)
+    );
+  });
+};
 
 /**
  * Build the server-known base element map after applying a remote snapshot.
