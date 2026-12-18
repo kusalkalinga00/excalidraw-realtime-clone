@@ -213,6 +213,13 @@ describe("client feedback overlay layout", () => {
     );
   });
 
+  test("hides the orphan Generate heading in the extra-tools menu", () => {
+    const rule = ruleBody(
+      '.App-toolbar__extra-tools-dropdown div[style*="font-weight: 600"]'
+    );
+    expect(rule).toContain("display: none");
+  });
+
   test("notice cards stay interactive while the container ignores pointer events", () => {
     expect(ruleBody(".excal-client-notices")).toContain("pointer-events: none");
     expect(ruleBody(".excal-client-notice")).toContain("pointer-events: auto");

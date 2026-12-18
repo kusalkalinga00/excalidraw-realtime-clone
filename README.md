@@ -141,7 +141,7 @@ Merge rule
 - **Routing fallbacks**: the root route renders friendly not-found and error pages (link home; error page also offers Reload) and mounts TanStack Router devtools only when `import.meta.env.DEV` (tree-shaken from production builds). `/excalidraw/$drawId` decodes the param and validates it with the server's 1–256 character rule (`isValidRoomId`); out-of-range ids render an "Invalid room link" page instead of mounting Excalidraw.
 - **Tab title**: `formatRoomTitle(roomId, name?)` uses a non-empty room name when available (otherwise the room id), truncates the label to 60 characters with `…`, and appends `· Excalidraw Realtime`. The room sets `document.title` and restores the previous title on unmount.
 - **Personal shape library**: `useHandleLibrary` with the `library-storage.ts` adapter persists the library in `localStorage` under `excalidraw-library`; storage access is wrapped in `try/catch` and corrupt/unknown stored data is ignored. The library is personal to the browser and is not synced to the room.
-- **AI actions hidden**: `<Excalidraw aiEnabled={false}>` hides the non-functional Generate/text-to-diagram/AI entries; Mermaid-to-Excalidraw remains available as its own item in the extra-tools menu.
+- **AI actions hidden**: `<Excalidraw aiEnabled={false}>` hides the non-functional Generate/text-to-diagram/AI entries; Mermaid-to-Excalidraw remains available as its own item in the extra-tools menu. Excalidraw 0.18 still renders the "Generate" section heading unconditionally, so a small CSS rule hides that orphan label.
 
 ### Large-file HTTP endpoints
 

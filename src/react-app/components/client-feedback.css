@@ -795,3 +795,12 @@
 .excal-route-card__action--primary:hover {
   background: #1d4ed8;
 }
+
+/*
+ * Excalidraw 0.18 renders the "Generate" section heading in the extra-tools
+ * dropdown unconditionally even when `aiEnabled={false}` hides its AI entry.
+ * Hide that orphan label so only Mermaid to Excalidraw remains.
+ */
+.App-toolbar__extra-tools-dropdown div[style*="font-weight: 600"] {
+  display: none;
+}
