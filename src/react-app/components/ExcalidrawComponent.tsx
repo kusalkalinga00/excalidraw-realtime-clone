@@ -76,11 +76,19 @@ import {
 } from "../room-access";
 import { decodeRoomIdParam } from "../room-router";
 import { formatRoomTitle } from "../room-title";
+import { fetchRoomMeta, updateRoomMeta } from "../room-meta-api";
+import {
+  mapRoomNameErrorMessage,
+  mergeRoomMeta,
+  type RoomNameSaveResult,
+} from "../room-name";
+import { recordRecentRoom } from "../recent-rooms";
 import { createLibraryStorageAdapter } from "../library-storage";
 import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
 import NoticeToasts from "./NoticeToasts";
 import RoomLoading from "./RoomLoading";
+import RoomName from "./RoomName";
 import ShareButton from "./ShareButton";
 import {
   PointerEventSchema,
@@ -88,6 +96,7 @@ import {
   type ExcalidrawElementChange,
   type FollowEvent,
   type PointerEvent,
+  type RoomMeta,
   type ServerMessage,
   type StoredFileRef,
   type SyncElement,
@@ -248,6 +257,11 @@ const ExcalidrawComponent = () => {
   const displayNameRef = useRef(displayName);
   displayNameRef.current = displayName;
   const [notices, setNotices] = useState<ClientNotice[]>([]);
+  const [roomMeta, setRoomMeta] = useState<RoomMeta | null>(null);
+  const [pendingRoomName, setPendingRoomName] = useState<{
+    name: string | null;
+  } | null>(null);
+  const roomRenameIdRef = useRef(0);
   const [excalidrawAPI, setExcalidrawAPI] =
     useState<ExcalidrawImperativeAPI | null>(null);
   const [initialAccessToken] = useState<string | null>(() =>
@@ -267,6 +281,10 @@ const ExcalidrawComponent = () => {
   const updateAccessState = useCallback((next: RoomAccessState) => {
     accessRef.current = next;
     setAccessState(next);
+  }, []);
+
+  const applyServerRoomMeta = useCallback((incoming: RoomMeta) => {
+    setRoomMeta((current) => mergeRoomMeta(current, incoming));
   }, []);
 
   const clearAccessToken = useCallback(() => {
@@ -1290,6 +1308,8 @@ const ExcalidrawComponent = () => {
       } else {
         suppressNextAutoDowngradeRef.current = false;
       }
+    } else if (event.type === "meta") {
+      applyServerRoomMeta({ name: event.name, updatedAt: event.updatedAt });
     } else if (event.type === "error") {
       if (
         (event.code === "INVALID_TOKEN" ||
@@ -1607,15 +1627,45 @@ const ExcalidrawComponent = () => {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    fetchRoomMeta(drawId, controller.signal)
+      .then((meta) => {
+        if (active) {
+          applyServerRoomMeta(meta);
+        }
+      })
+      .catch(() => {
+        // Best-effort initial load: aborts and network failures leave the
+        // fallback label until a live meta broadcast arrives.
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [drawId, applyServerRoomMeta]);
+
+  const roomName =
+    pendingRoomName !== null ? pendingRoomName.name : roomMeta?.name ?? null;
+  const hasRoomMeta = roomMeta !== null || pendingRoomName !== null;
+
+  useEffect(() => {
+    if (!hasRoomMeta) {
+      return;
+    }
+    recordRecentRoom(drawId, roomName);
+  }, [drawId, hasRoomMeta, roomName]);
+
+  useEffect(() => {
     if (typeof document === "undefined") {
       return;
     }
     const previousTitle = document.title;
-    document.title = formatRoomTitle(drawId);
+    document.title = formatRoomTitle(drawId, roomName);
     return () => {
       document.title = previousTitle;
     };
-  }, [drawId]);
+  }, [drawId, roomName]);
 
   useEffect(() => {
     const sweep = () => {
@@ -1716,12 +1766,39 @@ const ExcalidrawComponent = () => {
     }, 0);
   };
 
+  const handleRenameRoom = async (
+    nextName: string | null
+  ): Promise<RoomNameSaveResult> => {
+    const renameId = roomRenameIdRef.current + 1;
+    roomRenameIdRef.current = renameId;
+    setPendingRoomName({ name: nextName });
+    try {
+      const token = accessRef.current.protected ? accessTokenRef.current : null;
+      const saved = await updateRoomMeta(drawId, nextName, token);
+      applyServerRoomMeta(saved);
+      if (roomRenameIdRef.current === renameId) {
+        setPendingRoomName(null);
+      }
+      return { ok: true };
+    } catch (error) {
+      if (roomRenameIdRef.current === renameId) {
+        setPendingRoomName(null);
+      }
+      return { ok: false, message: mapRoomNameErrorMessage(error) };
+    }
+  };
+
   const canEdit = canEditRoom(access);
 
   return (
     <div style={{ height: "100vh", width: "100%" }}>
       <div className="excal-client-hud">
         <ConnectionBadge status={connectionStatus} />
+        <RoomName
+          name={roomName}
+          canEdit={canEdit}
+          onRename={handleRenameRoom}
+        />
         <AccessControl
           access={access}
           onUnlock={handleUnlockAccess}
