@@ -176,6 +176,56 @@ describe("client feedback overlay layout", () => {
     expect(reducedMotionBlock).toContain("animation: none");
   });
 
+  test("room name chip truncates, edits inline, and adapts on narrow viewports", () => {
+    const wrapper = ruleBody(".excal-client-room-name");
+    expect(wrapper).toContain("position: relative");
+    expect(wrapper).toContain("pointer-events: none");
+
+    const chip = ruleBody(".excal-client-room-name__chip");
+    expect(chip).toContain("min-height: 24px");
+    expect(chip).toContain("padding: 4px 10px");
+    expect(chip).toContain("pointer-events: auto");
+    expect(chip).toContain("cursor: pointer");
+    expect(chip).toContain("touch-action: manipulation");
+    expect(chip).toContain("max-width: 200px");
+    expect(ruleBody(".excal-client-room-name__chip:focus-visible")).toContain(
+      "outline"
+    );
+
+    const label = ruleBody(".excal-client-room-name__label");
+    expect(label).toContain("overflow: hidden");
+    expect(label).toContain("text-overflow: ellipsis");
+    expect(label).toContain("white-space: nowrap");
+
+    const readonly = ruleBody(".excal-client-room-name__chip--readonly");
+    expect(readonly).toContain("cursor: default");
+    expect(readonly).not.toContain("cursor: pointer");
+    expect(
+      ruleBody(".excal-client-room-name--untitled .excal-client-room-name__chip")
+    ).toContain("#94a3b8");
+
+    const form = ruleBody(".excal-client-room-name__form");
+    expect(form).toContain("pointer-events: auto");
+    const input = ruleBody(".excal-client-room-name__input");
+    expect(input).toContain("font: 500 16px");
+    expect(input).toContain("max-width: 42vw");
+    const error = ruleBody(".excal-client-room-name__error");
+    expect(error).toContain("position: absolute");
+    expect(error).toContain("z-index: 30");
+
+    const narrowChip = ruleBody(".excal-client-room-name__chip", narrowBlock);
+    expect(narrowChip).toContain("max-width: 140px");
+    expect(narrowChip).toContain("min-height: 20px");
+    expect(narrowChip).toContain("padding: 2px 8px");
+    expect(narrowChip).toContain("font-size: 11px");
+    expect(ruleBody(".excal-client-room-name__form", narrowBlock)).toContain(
+      "min-height: 20px"
+    );
+
+    expect(reducedMotionBlock).toContain(".excal-client-room-name__chip");
+    expect(reducedMotionBlock).toContain("transition: none");
+  });
+
   test("loading indicator is non-blocking, centered, and respects reduced motion", () => {
     const overlay = ruleBody(".excal-client-loading");
     expect(overlay).toContain("position: fixed");
