@@ -31,7 +31,7 @@ Use this as a reference for building low‑latency, globally available realtime 
 ## Architecture
 
 - Client: React app (Vite + TanStack Router) renders Excalidraw and opens a WebSocket to `/api/ws/:drawingId` (same-origin `ws:`/`wss:` by default; optional `VITE_API` override for both WS and HTTP API requests). It sends the stored room passphrase before `setup` on every open, renders `viewModeEnabled` until an editor role is confirmed, handles `auth` role broadcasts, syncs large images through the R2 file endpoints, and reads/updates room metadata through the typed client in `room-meta-api.ts`.
-- Edge runtime: Cloudflare Worker (Hono) serves `/api/ws/:drawingId`, `/api/health`, `/api/rooms/:roomId/auth`, `/api/rooms/:roomId/meta`, and `/api/rooms/:roomId/files/:fileId`; `/api/*` is routed to the Worker before static assets (`run_worker_first`), so API requests never fall through to the SPA fallback; non-upgrade `/api/ws` requests get `400` text (`Expected Upgrade: websocket`) instead of `index.html`. The Worker validates room ids, overwrites the internal `x-room-client-ip` header from `CF-Connecting-IP` (fallback `local`), and forwards the request to the room's Durable Object.
+- Edge runtime: Cloudflare Worker (Hono) serves `/api/ws/:drawingId`, `/api/health`, `/api/rooms/:roomId/auth`, `/api/rooms/:roomId/meta`, and `/api/rooms/:roomId/files/:fileId`; `/api/*` is routed to the Worker before static assets (`run_worker_first`), so API requests never fall through to the SPA fallback; non-upgrade `/api/ws` requests get `400` text (`Expected Upgrade: websocket`) instead of `index.html`. The Worker validates room ids, overwrites the internal `x-room-client-ip` header from `CF-Connecting-IP` (fallback `local`), enforces a same-origin + optional `ALLOWED_ORIGINS` CORS allow-list (including rejecting disallowed cross-origin WebSocket upgrades before they reach the Durable Object), and forwards the request to the room's Durable Object.
 - Room id validation: the decoded `:drawingId` must be 1–256 characters (same limit as protocol ids) and may contain URL-encoded special characters; invalid ids get `400` text on `/api/ws` and `400` JSON `{ code: "INVALID_ROOM_ID" }` on `/api/rooms`. The Worker requires a case-insensitive `Upgrade: websocket` header and forwards the upgrade to the Durable Object identified by `idFromName(drawingId)`.
 - Durable Object: Holds the authoritative scene (elements including tombstones, inline files, R2 file refs), auth record, and room meta record; validates and merges incoming changes, persists before broadcasting the canonical snapshot to every socket (including the sender), and enforces connection/rate/auth limits.
 - R2 (optional): `ROOM_FILES` binding stores uploaded images under `rooms/<sha256(roomId)>/files/<encodeURIComponent(fileId)>`; scene sync carries only validated `StoredFileRef` metadata.
@@ -73,17 +73,18 @@ Request/flow
 - `src/types/scene.ts` – Per-element/file/fileRef merge rules (including cross-map inline vs R2 refs), storage load/migration, client diff helpers
 - `src/worker/index.ts` – Hono app, health, `/api/ws/:drawingId`, `/api/rooms/:roomId/auth`, `/api/rooms/:roomId/meta`, `/api/rooms/:roomId/files/:fileId`, room id validation, CORS, internal IP header
 - `src/worker/room-id.ts` – Room id validation helper (1–256 decoded characters)
+- `src/worker/cors.ts` – Pure CORS allow-list helpers (`parseAllowedOrigins`, `isOriginAllowed`, `buildCorsHeaders`): exact scheme+host+port matching, same-origin always allowed, optional `*`, `Origin: null` rejected unless `*`
 - `src/worker/durable-object.ts` – `ExcalidrawWebSocketServer` DO: auth/roles, rate limiting, connection caps, room metadata, validate → merge → persist → broadcast, R2 file endpoints, alarm cleanup
 - `src/worker/auth.ts` – PBKDF2-SHA256 passphrase hashing/verification, constant-time compare, auth record sanitization/transitions, Bearer parsing
 - `src/worker/room-meta.ts` – Room name validation/normalization, meta update body validation, stored meta schema/sanitization, and storage key helpers
 - `src/react-app/room-meta-api.ts` – Typed client for `GET`/`PUT` room metadata (`fetchRoomMeta`, `updateRoomMeta`, `RoomMetaApiError`) and client-side room name validation
 - `src/worker/rate-limit.ts` – Pure token-bucket and fixed-window throttle helpers (injected clock) plus socket attachment state
 - `src/worker/file-store.ts` – R2 key derivation, file id validation, quota evaluation, upload metadata/download headers, head validation, paginated cleanup delete
-- `src/worker/http.ts`, `src/worker/log.ts`, `src/worker/env.d.ts` – JSON response/body-drain helpers, structured JSON logger, `ROOM_FILES` binding types
+- `src/worker/http.ts`, `src/worker/log.ts`, `src/worker/env.d.ts` – JSON response/body-drain helpers, structured JSON logger, `ROOM_FILES` binding and `ALLOWED_ORIGINS` env types
 - `tests/unit/` – `bun test` unit tests; `scripts/integration-test.ts` – end-to-end WebSocket, auth, file/R2, rate-limit, cap, cleanup-coverage, and persistence suite against the dev server
 - `wrangler.json` – Worker, Durable Object binding, and assets config (`run_worker_first` for `/api/*`); `wrangler.r2.json` – same plus the optional R2 bucket binding `ROOM_FILES` (selected with `ENABLE_R2=1`)
 - `vite.config.ts` – Vite + Cloudflare + TanStack Router plugins; dev `server.cors: false` lets the Worker own `/api/*` CORS/preflight in dev
-- `.env.example` – Documents the optional `VITE_API` override (no `.env` required)
+- `.env.example` – Documents the optional `VITE_API` override and the Worker-side `ALLOWED_ORIGINS` requirement for cross-origin APIs (no `.env` required)
 - `.github/workflows/ci.yml` – CI: lint, unit tests, integration tests, and `bun run check`
 
 ## How it works (contract)
@@ -162,7 +163,8 @@ Merge rule
 
 ### Large-file HTTP endpoints
 
-- All under `/api/rooms/:roomId/...`; Worker validates room id (`400 JSON { code: "INVALID_ROOM_ID" }`), overwrites internal `x-room-client-ip`, and forwards to the room DO. CORS: OPTIONS preflight returns `204` with methods `GET,PUT,DELETE,HEAD,OPTIONS` and headers `Authorization, Content-Type, X-File-Created, X-File-Version`; origin is echoed (or `*`).
+- All under `/api/rooms/:roomId/...`; Worker validates room id (`400 JSON { code: "INVALID_ROOM_ID" }`), overwrites internal `x-room-client-ip`, and forwards to the room DO.
+- **CORS (`/api/*`)**: same-origin requests (`Origin` equal to the request URL origin) and requests without an `Origin` header (curl, server-to-server) are always allowed; requests without `Origin` get no CORS headers unless `ALLOWED_ORIGINS` is `*` (then `Access-Control-Allow-Origin: *`). Cross-origin requests are allowed only when the normalized origin (scheme + host + non-default port) matches an entry in `ALLOWED_ORIGINS`, or when `ALLOWED_ORIGINS` contains `*`; `Origin: null` is rejected unless `*`. Allowed origins are echoed in `Access-Control-Allow-Origin` with `Vary: Origin`, methods `GET,POST,PUT,DELETE,HEAD,OPTIONS`, headers `Authorization, Content-Type, X-File-Created, X-File-Version`, and max-age `86400`; allowed preflight `OPTIONS` returns `204`. Disallowed preflight `OPTIONS` returns `403 JSON { code: "ORIGIN_NOT_ALLOWED", message }` with no CORS headers; disallowed actual HTTP requests still proceed without CORS headers, while disallowed WebSocket upgrades are rejected with `403 ORIGIN_NOT_ALLOWED` before reaching the Durable Object. `ALLOWED_ORIGINS` is an optional comma-separated Worker env var (whitespace trimmed, empty/invalid entries ignored, trailing slashes normalized away, default unset = same-origin only).
 - R2 key layout: `rooms/<sha256(roomId) hex>/files/<encodeURIComponent(fileId)>`. `fileId` is validated as 1–256 chars matching `[A-Za-z0-9._~-]+` (`.`/`..` rejected) → `400 INVALID_FILE_ID`.
 - `PUT /api/rooms/:roomId/files/:fileId` (201 `{ fileRef }`): protected rooms require valid Bearer (401/429); `Content-Type` must be an allowed image MIME (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/svg+xml`, `image/bmp`, `image/x-icon`, `image/vnd.microsoft.icon`, `image/avif`, `image/jfif`) else `415 UNSUPPORTED_MEDIA_TYPE`; `Content-Length` must be a positive integer (`411 LENGTH_REQUIRED`) ≤ 10 MiB (`413 FILE_TOO_LARGE`); `X-File-Created` is required and optional `X-File-Version` must be finite non-negative numbers (`400 INVALID_FILE_METADATA`); per-IP+room upload limit 30/min (`429 RATE_LIMITED` + `Retry-After`); actual `request.arrayBuffer()` byte length must match `Content-Length`; room R2 quota 200 files / 100 MiB enforced via `ROOM_FILES.list({ prefix, limit: 1000 })` with same-key overwrite subtracting its existing size, else `413 ROOM_STORAGE_LIMIT`; stores bytes with `httpMetadata.contentType` + `customMetadata` (`roomHash`, `fileId`, `created`, `version?`, `mimeType`); returns `201 { fileRef: { id, mimeType, created, version?, size, storage: "r2" } }`. Upload alone does not mutate the scene — the client announces the returned ref via `elementChange.fileRefs`.
 - `GET`/`HEAD /api/rooms/:roomId/files/:fileId` (open, no token): `200` streams the R2 object with `Content-Type` from `httpMetadata`, `Content-Length`, `ETag` (when present), `Cache-Control: private, max-age=3600`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Content-Disposition: attachment`; missing → `404 JSON { code: "FILE_NOT_FOUND" }`.
@@ -233,7 +235,7 @@ bun run build            # typecheck + production bundle
 bun run check            # typecheck + build + wrangler deploy dry-run
 ```
 
-The integration test uses persisted DO + local R2 state under `.wrangler/` (removed afterwards if it did not exist before the run) and exercises concurrent edits, conflicts, tombstones, malformed/binary/oversized frames, pointer relay, no-op updates, legacy `"elements"` migration, restart persistence, API/SPA routing, room id validation, encoded special-character room ids, health/CORS, R2 upload/download/HEAD/validation/upload-rate-limit, fileRef announce/validate/merge/invalid-ref rejection, auth set/change/remove + WS roles + `READ_ONLY`, auth throttles (socket/IP/HTTP), room metadata GET/PUT + WS `meta` broadcasts + validation + auth + method handling + update rate limit, WS burst rate limiting, the 50-connection cap, and auth/meta/fileRef/file persistence across restart.
+The integration test uses persisted DO + local R2 state under `.wrangler/` (removed afterwards if it did not exist before the run) and exercises concurrent edits, conflicts, tombstones, malformed/binary/oversized frames, pointer relay, no-op updates, legacy `"elements"` migration, restart persistence, API/SPA routing, room id validation, encoded special-character room ids, health and CORS origin enforcement (no-Origin, same-origin, disallowed preflight, disallowed WebSocket upgrade), R2 upload/download/HEAD/validation/upload-rate-limit, fileRef announce/validate/merge/invalid-ref rejection, auth set/change/remove + WS roles + `READ_ONLY`, auth throttles (socket/IP/HTTP), room metadata GET/PUT + WS `meta` broadcasts + validation + auth + method handling + update rate limit, WS burst rate limiting, the 50-connection cap, and auth/meta/fileRef/file persistence across restart.
 
 CI runs the same checks in `.github/workflows/ci.yml` on pull requests to `main` and pushes to `main`: `bun install --frozen-lockfile`, then `bun run lint`, `bun run test`, `bun run test:integration`, and `bun run check` (typecheck + production build + `wrangler deploy --dry-run`). No secrets or deploy steps are involved.
 
@@ -256,13 +258,30 @@ bun run deploy:r2        # ENABLE_R2=1: builds with wrangler.r2.json (adds the R
 
 `ENABLE_R2=1` also switches `bun run dev` to the R2 config, using Miniflare's local R2. The integration suite runs with local R2 for the main tests and then once more without R2. Neither needs a real bucket or account. `wrangler.r2.json` must stay identical to `wrangler.json` apart from `r2_buckets`, and `tests/unit/wrangler-config.test.ts` enforces that.
 
+### Cross-origin API (optional)
+
+By default the Worker allows only same-origin API and WebSocket requests, which is all the default same-origin deploy needs. No `vars` entry is required in `wrangler.json` / `wrangler.r2.json`.
+
+If the client is served from another origin (for example via `VITE_API`), allow it explicitly with the optional Worker env var `ALLOWED_ORIGINS`: a comma-separated list of exact origins (`scheme://host[:port]`, no path) or `*` to allow any origin (restores permissive reflection, including `Origin: null`). Whitespace is trimmed, empty/invalid entries are ignored, trailing slashes are stripped, and matching is exact on scheme + host + non-default port (host case-insensitive). Same-origin is always allowed; unset means same-origin only.
+
+```bash
+# Recommended for deployment-specific values (stored as a Worker secret):
+bunx wrangler secret put ALLOWED_ORIGINS
+# then enter e.g. https://app.example.com,https://staging.example.com
+
+# Or add a plain, non-secret var to wrangler.json (and wrangler.r2.json to keep parity):
+# "vars": { "ALLOWED_ORIGINS": "https://app.example.com" }
+```
+
+When using `VITE_API` to point the client at a different API host, set `VITE_API` for the client build (see `.env.example`) and set `ALLOWED_ORIGINS` on the Worker to include the page origin serving the client; otherwise cross-origin HTTP requests get no CORS headers and cross-origin WebSocket upgrades are rejected with `403 ORIGIN_NOT_ALLOWED`. For local cross-origin development, put `ALLOWED_ORIGINS=...` in a gitignored `.dev.vars` file (the Cloudflare Vite plugin does not forward arbitrary process environment variables to the dev Worker); never commit `.dev.vars`.
+
 Notes
 
 - The Durable Object is bound as `DURABLE_OBJECT` and class `ExcalidrawWebSocketServer`.
 - With `ENABLE_R2=1`, the R2 bucket is bound as `ROOM_FILES` to bucket `excalidraw-room-files`; keys are `rooms/<sha256(roomId)>/files/<encodeURIComponent(fileId)>`.
 - The current migration in `wrangler.json` uses tag `v2` with `new_sqlite_classes` for the Durable Object class (do not change the existing migration tag; it is already applied on deployments).
 - Static assets are served from `./dist/client` with SPA fallback. `"run_worker_first": ["/api/*"]` ensures `/api/*` (including WebSocket upgrades, auth/file endpoints, and health) always reaches the Worker instead of returning the SPA `index.html`.
-- No `.env` is needed for local dev or production: the client derives its WebSocket URL from the current origin. Set `VITE_API` only when the API lives on another host; copy `.env.example` to `.env.local` and use a bare host, protocol-relative, or full http/https/ws/wss URL (only the host is used; the path is always `/api/ws/:drawingId`). Invalid values fall back to same-origin. `.env*` files are ignored except `.env.example`.
+- No `.env` is needed for local dev or production: the client derives its WebSocket URL from the current origin. Set `VITE_API` only when the API lives on another host; copy `.env.example` to `.env.local` and use a bare host, protocol-relative, or full http/https/ws/wss URL (only the host is used; the path is always `/api/ws/:drawingId`). Invalid values fall back to same-origin. When `VITE_API` is cross-origin, also set `ALLOWED_ORIGINS` on the Worker to the client page origin (or `*`) or HTTP CORS and WebSocket upgrades from the page are blocked. `.env*` files are ignored except `.env.example`.
 
 Key `wrangler.json` entries
 
@@ -297,7 +316,7 @@ Key `wrangler.json` entries
 - No persistence history or snapshots beyond the latest canonical room state
 - Room cleanup runs via DO alarm 90 days after the last WebSocket disconnect; it is not exercised by waiting in integration tests (paging helpers are unit-tested). A room with someone continuously connected is never auto-deleted.
 - Structured JSON logs are emitted with `console` (`ws.connect`, `ws.close`, `ws.room_full`, `ws.rate_limited`, `auth.failure`, `auth.change`, `file.upload`, `file.quota_exceeded`, `file.missing`, `room.cleanup`, `persistence.failed`, `invalid_message`, etc.); Cloudflare observability is enabled in `wrangler.json`.
-- In dev, `vite.config.ts` sets `server.cors: false` so Vite does not intercept `/api/*` OPTIONS preflights before the Worker; production CORS is handled by the Worker.
+- In dev, `vite.config.ts` sets `server.cors: false` so Vite does not intercept `/api/*` OPTIONS preflights before the Worker; both dev and production CORS (including WebSocket Origin checks) are handled by the Worker's same-origin + `ALLOWED_ORIGINS` allow-list.
 
 Potential enhancements
 
