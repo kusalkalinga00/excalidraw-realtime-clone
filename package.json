@@ -45,7 +45,8 @@
 		"deploy": "wrangler deploy",
 		"dev": "vite",
 		"lint": "eslint .",
-		"preview": "npm run build && vite preview"
+		"preview": "npm run build && vite preview",
+		"test": "bun test tests/unit"
 	},
 	"type": "module"
 }

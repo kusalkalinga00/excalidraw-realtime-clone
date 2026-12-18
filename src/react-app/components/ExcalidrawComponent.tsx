@@ -66,7 +66,11 @@ const ExcalidrawComponent = () => {
 
   const handleElementChangeEvent = (event: ExcalidrawElementChange) => {
     if (excalidrawAPI) {
-      excalidrawAPI.updateScene({ elements: event.data });
+      excalidrawAPI.updateScene({
+        elements: event.data as unknown as Parameters<
+          ExcalidrawImperativeAPI["updateScene"]
+        >[0]["elements"],
+      });
       console.log("Element change event received:", event);
     }
   };
