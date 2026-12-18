@@ -3,6 +3,7 @@ import {
   AUTH_IP_RATE_LIMIT,
   AUTH_SOCKET_RATE_LIMIT,
   MAX_CONNECTIONS_PER_ROOM,
+  MAX_SCENE_BYTES,
   MAX_UPLOAD_FILE_BYTES,
   getUtf8ByteLength,
   isAllowedImageMimeType,
@@ -17,8 +18,10 @@ import {
 } from "../types/event.schema";
 import {
   loadSceneFromStorage,
+  measurePersistedSceneBytes,
   mergeScene,
   SCENE_STORAGE_KEY,
+  shouldRejectSceneGrowth,
   toPersistedScene,
   type SceneSnapshot,
 } from "../types/scene";
@@ -159,6 +162,7 @@ export const normalizeCloseCode = (code: number): number => {
  */
 export class ExcalidrawWebSocketServer extends DurableObject {
   private scene: SceneSnapshot = createEmptyScene();
+  private sceneBytes: number | undefined;
   private auth: StoredAuth = createDefaultAuthState();
   private meta: StoredRoomMeta = createEmptyRoomMetaState();
   private roomHash: string | undefined;
@@ -187,6 +191,13 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         this.roomHash = storedRoomHash;
       }
     });
+  }
+
+  private getCurrentSceneBytes(): number {
+    if (this.sceneBytes === undefined) {
+      this.sceneBytes = measurePersistedSceneBytes(this.scene);
+    }
+    return this.sceneBytes;
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -715,6 +726,23 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     const next = mergeResult.snapshot;
+    const currentBytes = this.getCurrentSceneBytes();
+    const nextBytes = measurePersistedSceneBytes(next);
+    if (shouldRejectSceneGrowth(currentBytes, nextBytes, MAX_SCENE_BYTES)) {
+      logEvent("scene.too_large", {
+        roomHash,
+        currentBytes,
+        nextBytes,
+        maxBytes: MAX_SCENE_BYTES,
+      });
+      this.sendError(
+        ws,
+        "SCENE_TOO_LARGE",
+        `Scene exceeds maximum size of ${MAX_SCENE_BYTES} bytes`
+      );
+      return;
+    }
+
     try {
       await this.ctx.storage.put(SCENE_STORAGE_KEY, toPersistedScene(next));
     } catch (error) {
@@ -732,6 +760,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     this.scene = next;
+    this.sceneBytes = nextBytes;
     for (const session of this.ctx.getWebSockets()) {
       const sessionState = this.readSocketState(session);
       this.sendSafely(
@@ -1488,6 +1517,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       }
       await this.ctx.storage.deleteAll();
       this.scene = createEmptyScene();
+      this.sceneBytes = undefined;
       this.auth = createDefaultAuthState();
       this.meta = createEmptyRoomMetaState();
       this.roomHash = undefined;
