@@ -46,6 +46,15 @@ const safeExactTime = (timestamp: number): string | undefined => {
   return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString();
 };
 
+/**
+ * TanStack Router decodes `?`, `#`, and spaces inside built path params before
+ * constructing the URL, so pre-encode the id; the router's room URL rewrite
+ * (and `decodeRoomIdParam`) then round-trip it to the original room id.
+ */
+const roomRouteParams = (roomId: string) => ({
+  drawId: encodeURIComponent(roomId),
+});
+
 const BrandMark = () => (
   <svg
     className="home-brand-mark"
@@ -117,7 +126,7 @@ const HomePage = () => {
   const handleNewRoom = () => {
     navigate({
       to: "/excalidraw/$drawId",
-      params: { drawId: generateRoomId() },
+      params: roomRouteParams(generateRoomId()),
     });
   };
 
@@ -129,7 +138,10 @@ const HomePage = () => {
       return;
     }
     setJoinError(null);
-    navigate({ to: "/excalidraw/$drawId", params: { drawId: result.id } });
+    navigate({
+      to: "/excalidraw/$drawId",
+      params: roomRouteParams(result.id),
+    });
   };
 
   const handleRemove = (id: string) => {
@@ -269,7 +281,7 @@ const HomePage = () => {
                   <li key={room.id} className="home-recent-item">
                     <Link
                       to="/excalidraw/$drawId"
-                      params={{ drawId: room.id }}
+                      params={roomRouteParams(room.id)}
                       className="home-recent-link"
                     >
                       <span className="home-recent-info">
