@@ -107,6 +107,7 @@ import {
 
 const SYNC_THROTTLE_MS = 50;
 const CURSOR_TTL_MS = 15000;
+const PRESENCE_HEARTBEAT_MS = 5000;
 const CURSOR_SWEEP_INTERVAL_MS = 5000;
 const USER_ID_STORAGE_KEY = "excalidraw-userId";
 
@@ -1570,6 +1571,32 @@ const ExcalidrawComponent = () => {
       )
     );
   }, [displayName, userId]);
+
+  // Presence heartbeat: idle peers (e.g. a follower watching, or a presenter
+  // who stops moving) would otherwise expire after CURSOR_TTL_MS and silently
+  // break follow mode. Re-announce the last pointer and, while followed, the
+  // current viewport so liveness timestamps stay fresh.
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const lastPointer = lastPointerRef.current;
+      if (lastPointer) {
+        sendEventRef.current?.(
+          buildLocalPointerEvent(
+            userId,
+            lastPointer,
+            "up",
+            displayNameRef.current
+          )
+        );
+      }
+      if (followersRef.current.size > 0) {
+        sendViewportNow();
+      }
+    }, PRESENCE_HEARTBEAT_MS);
+    return () => clearInterval(interval);
+    // sendViewportNow only reads refs and userId.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   useEffect(() => {
     const handleOnline = () => {
