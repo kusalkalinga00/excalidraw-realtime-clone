@@ -91,6 +91,7 @@ import {
   generateShareLinkToken,
   getShareLinkVersion,
   hashShareLinkToken,
+  isManagementAuthorized,
   isValidShareLinkKind,
   LINK_AUTH_DEADLINE_MS,
   loadRoomLinksFromStorage,
@@ -105,6 +106,7 @@ import {
   withoutShareLink,
   withViewAccess,
   type CredentialMatch,
+  type RoomAccessState,
   type StoredRoomLinks,
   type SocketGrant,
 } from "./share-links";
@@ -1073,10 +1075,11 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
   }
 
-  private async authorizeEditorAction(
+  private async authorizeHttpCredential(
     request: Request,
     roomHash: string,
-    operation: string
+    operation: string,
+    isAuthorized: (match: CredentialMatch, room: RoomAccessState) => boolean
   ): Promise<Response | null> {
     const clientIp =
       request.headers.get("x-room-client-ip")?.trim() || "local";
@@ -1108,10 +1111,11 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     const bearer = parseBearerToken(request.headers.get("Authorization"));
-    const match = await resolveRoomCredential({ auth: this.auth, links: this.links }, bearer);
-    const validEditor =
-      match.kind === "passphrase" || match.kind === "edit-link";
-    if (!validEditor) {
+    const auth = this.auth;
+    const links = this.links;
+    const room: RoomAccessState = { protected: auth.protected, links };
+    const match = await resolveRoomCredential({ auth, links }, bearer);
+    if (!isAuthorized(match, room)) {
       const recorded = recordFixedWindowMapAttempt(
         this.ipAuthFailures,
         ipHash,
@@ -1131,6 +1135,44 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       );
     }
     return null;
+  }
+
+  private authorizeEditorAction(
+    request: Request,
+    roomHash: string,
+    operation: string
+  ): Promise<Response | null> {
+    return this.authorizeHttpCredential(
+      request,
+      roomHash,
+      operation,
+      (match) => match.kind === "passphrase" || match.kind === "edit-link"
+    );
+  }
+
+  /**
+   * Shared authorization for auth-mutation and link/access management
+   * endpoints. Fully open rooms allow anonymous management; otherwise the
+   * credential must resolve to the editor role under the current room state.
+   */
+  private async authorizeManagement(
+    request: Request,
+    roomHash: string,
+    operation: string
+  ): Promise<Response | null> {
+    const room: RoomAccessState = {
+      protected: this.auth.protected,
+      links: this.links,
+    };
+    if (!requiresEditorCredentialForManagement(room)) {
+      return null;
+    }
+    return this.authorizeHttpCredential(
+      request,
+      roomHash,
+      operation,
+      (match, currentRoom) => isManagementAuthorized(currentRoom, match)
+    );
   }
 
   /**
@@ -1215,16 +1257,14 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     request: Request,
     roomHash: string
   ): Promise<Response> {
-    if (this.auth.protected) {
-      const denied = await this.authorizeEditorAction(
-        request,
-        roomHash,
-        "auth.put"
-      );
-      if (denied) {
-        await discardRequestBody(request);
-        return denied;
-      }
+    const denied = await this.authorizeManagement(
+      request,
+      roomHash,
+      "auth.put"
+    );
+    if (denied) {
+      await discardRequestBody(request);
+      return denied;
     }
 
     let body: unknown;
@@ -1298,19 +1338,19 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     request: Request,
     roomHash: string
   ): Promise<Response> {
-    if (!this.auth.protected) {
-      return jsonResponse(
-        { protected: false, authVersion: this.auth.authVersion },
-        200
-      );
-    }
-    const denied = await this.authorizeEditorAction(
+    const denied = await this.authorizeManagement(
       request,
       roomHash,
       "auth.delete"
     );
     if (denied) {
       return denied;
+    }
+    if (!this.auth.protected) {
+      return jsonResponse(
+        { protected: false, authVersion: this.auth.authVersion },
+        200
+      );
     }
 
     const next = withoutPassphrase(this.auth, Date.now());
@@ -1343,29 +1383,13 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     );
   }
 
-  private async authorizeLinksManagement(
-    request: Request,
-    roomHash: string,
-    operation: string
-  ): Promise<Response | null> {
-    if (
-      !requiresEditorCredentialForManagement({
-        protected: this.auth.protected,
-        links: this.links,
-      })
-    ) {
-      return null;
-    }
-    return this.authorizeEditorAction(request, roomHash, operation);
-  }
-
   private async handlePostLink(
     request: Request,
     roomHash: string,
     kind: "view" | "edit"
   ): Promise<Response> {
     await discardRequestBody(request);
-    const denied = await this.authorizeLinksManagement(
+    const denied = await this.authorizeManagement(
       request,
       roomHash,
       "links.create"
@@ -1423,7 +1447,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     kind: "view" | "edit"
   ): Promise<Response> {
     await discardRequestBody(request);
-    const denied = await this.authorizeLinksManagement(
+    const denied = await this.authorizeManagement(
       request,
       roomHash,
       "links.delete"
@@ -1465,7 +1489,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       await discardRequestBody(request);
       return response;
     };
-    const denied = await this.authorizeLinksManagement(
+    const denied = await this.authorizeManagement(
       request,
       roomHash,
       "access.put"
