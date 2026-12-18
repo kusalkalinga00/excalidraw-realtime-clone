@@ -20,7 +20,8 @@ Use this as a reference for building low‑latency, globally available realtime 
 - Authoritative, per-element server merge using Excalidraw's conflict rule (converges concurrent edits, deletes/tombstones, undo/redo, and text/style changes)
 - Initial state sync on connect from DO storage ("cold start" resume) with legacy `"elements"` storage migration
 - Client‑side scene diffing + throttling, event buffering, and reconnect with bounded exponential backoff
-- Connection status badge (Connecting / Connected / Reconnecting) beside an interactive room access chip (view-only / editing-with-passphrase / editing-open) with a passphrase dialog for unlocking, setting, changing, and removing the room passphrase
+- Connection status badge (Connecting / Connected / Reconnecting) beside interactive room access and Share chips, with a passphrase dialog for unlocking, setting, changing, and removing the room passphrase, and a loading card until the first snapshot
+- Room page polish: Share copies the room URL (with a manual-copy fallback popover), tab title shows the room, invalid room links get a friendly page, root route has not-found/error pages (devtools only in dev), and a personal shape library persists in `localStorage` per browser
 - Hybrid image sync: small images inline, large images uploaded to R2 and fetched by peers/late joiners, with non-blocking notices for upload/download progress, blocked local-only images, access changes, and sync errors
 - Friendly remote cursors: deterministic `Guest XXXX` display names derived from the per-tab user id, deterministic colors, and 15s cursor expiry
 - SPA routing with URL rooms: `/excalidraw/:drawId`
@@ -55,8 +56,15 @@ Request/flow
 ## Project structure (high‑level)
 
 - `src/react-app/components/ExcalidrawComponent.tsx` – Canvas UI, hydration/reconciliation, scene diffing, files, presence, socket integration
+- `src/react-app/components/ShareButton.tsx` – HUD Share chip (clipboard copy + manual-copy fallback popover)
+- `src/react-app/components/RoomLoading.tsx` – centered non-blocking "Loading room…" overlay until hydration
+- `src/react-app/components/client-feedback.ts`, `client-feedback.css` – HUD badges/chips/popovers, toast notices and builders, loading indicator, route message page styles
+- `src/react-app/room-title.ts` – `formatRoomTitle(roomId, name?)` pure tab-title formatter
+- `src/react-app/library-storage.ts` – `localStorage` adapter (key `excalidraw-library`) for the personal shape library
+- `src/react-app/room-router.ts` – URL rewrite pair, room id param decoding, and client-side `isValidRoomId` (1–256 chars)
 - `src/react-app/hooks/socket.tsx` – Reconnecting WebSocket client, URL resolution, buffered sends (`ws://localhost:5173/api/ws/:id` in dev)
-- `src/react-app/routes/excalidraw/$drawId.tsx` – Route that mounts a fresh component (keyed by `drawId`) per room
+- `src/react-app/routes/__root.tsx` – root layout, not-found and error pages, dev-only TanStack Router devtools
+- `src/react-app/routes/excalidraw/$drawId.tsx` – Route that validates the decoded room id and mounts a fresh component (keyed by `drawId`) per room
 - `src/types/event.schema.ts` – Zod schemas, protocol/security/rate-limit constants, auth state schema, `RoomMetaSchema`/`RoomMetaMessageSchema`, `StoredFileRef`, and `parseClientMessage` validation
 - `src/types/scene.ts` – Per-element/file/fileRef merge rules (including cross-map inline vs R2 refs), storage load/migration, client diff helpers
 - `src/worker/index.ts` – Hono app, health, `/api/ws/:drawingId`, `/api/rooms/:roomId/auth`, `/api/rooms/:roomId/meta`, `/api/rooms/:roomId/files/:fileId`, room id validation, CORS, internal IP header
@@ -136,6 +144,15 @@ Merge rule
 - **Passphrase storage/state**: the token lives only in `sessionStorage` under `excalidraw-room-access:<drawId>` (storage access is guarded) and only after the server confirms `editor` over WS. It is never put in URLs, logs, notices, or error messages, and is cleared on invalid/expired saved tokens (one-time notice), external editor→viewer downgrades (force-refreshes the canonical scene and shows "You now have view-only access."), passphrase removal, or explicit invalidation. Own set/change/remove mutations swallow the transient server role broadcast while completing HTTP + WS re-auth; 400/401/429 errors stay inline in the dialog. While the initial role is unknown or on viewer sockets `viewModeEnabled` is true; viewers can still pan/zoom/export/receive pointers and files.
 - **Large image sync**: files ≤ `maxFileDataUrlChars` (380 KiB) stay inline dataURLs. Larger valid images (allowed image MIME, valid fileId, decoded bytes ≤ 10 MiB) upload raw bytes via `PUT /api/rooms/:roomId/files/:fileId` before the client announces the image element plus its `fileRefs` entry in the same `elementChange`; uploads are concurrency-limited (3), retried up to 5 attempts on network/408/429/5xx with jittered backoff honoring `Retry-After`, and stop on 401/403 or terminal 4xx. Peers and late joiners receive `fileRefs` in snapshots, fetch missing refs with `GET /api/rooms/:roomId/files/:fileId`, convert bytes to dataURLs, and add them to Excalidraw; downloads dedupe by id, retry bounded 404s/transient failures, and abort on unmount. Oversized (>10 MiB), malformed, or unsupported images stay local with a concise notice; network-failed uploads that exhaust their attempts are requeued on browser online/socket reconnect, while server/HTTP terminal failures stay local-only; downloaded/known `fileRefs` ids are never re-uploaded or inlined.
 - **Flow control**: outgoing pointer frames are throttled client-side to ≤30/s with a trailing final position; elementChange batching merges elements by id and unions inline files + fileRefs by id (including ref-only frames). `PERSISTENCE_FAILED` keeps its automatic retry; `READ_ONLY`, `INVALID_FILE_REF`, `FILE_NOT_FOUND`, `ROOM_STORAGE_LIMIT`, `FILE_TOO_LARGE`, auth, and rate-limit errors map to non-blocking notices or inline dialog errors.
+
+### Room page UX and personal library
+
+- **Share link**: the `Share` chip in `.excal-client-hud` copies the current room URL without its hash (`navigator.clipboard.writeText`, falling back to a hidden textarea + `document.execCommand("copy")`). Success shows a `Link copied` success toast (`createShareLinkCopiedNotice`, auto-dismiss 3 s). If copying fails, a popover opens with the URL pre-selected for manual copying; Escape/outside click or the Close button returns focus to the chip.
+- **Loading state**: a centered, non-blocking (`pointer-events: none`, `role="status"`) card reading "Loading room…" is shown until the first server snapshot is applied, then fades out (no fade/spinner animation under `prefers-reduced-motion`). It never covers the HUD's pointer events.
+- **Routing fallbacks**: the root route renders friendly not-found and error pages (link home; error page also offers Reload) and mounts TanStack Router devtools only when `import.meta.env.DEV` (tree-shaken from production builds). `/excalidraw/$drawId` decodes the param and validates it with the server's 1–256 character rule (`isValidRoomId`); out-of-range ids render an "Invalid room link" page instead of mounting Excalidraw.
+- **Tab title**: `formatRoomTitle(roomId, name?)` uses a non-empty room name when available (otherwise the room id), truncates the label to 60 characters with `…`, and appends `· Excalidraw Realtime`. The room sets `document.title` and restores the previous title on unmount.
+- **Personal shape library**: `useHandleLibrary` with the `library-storage.ts` adapter persists the library in `localStorage` under `excalidraw-library`; storage access is wrapped in `try/catch` and corrupt/unknown stored data is ignored. The library is personal to the browser and is not synced to the room.
+- **AI actions hidden**: `<Excalidraw aiEnabled={false}>` hides the non-functional Generate/text-to-diagram/AI entries; Mermaid-to-Excalidraw remains available as its own item in the extra-tools menu. Excalidraw 0.18 still renders the "Generate" section heading unconditionally, so a small CSS rule hides that orphan label.
 
 ### Large-file HTTP endpoints
 
@@ -265,6 +282,7 @@ Key `wrangler.json` entries
 
 - Auth is a single room edit passphrase, not user accounts: anyone with the passphrase can edit, change, or remove it (no recovery), and anyone with the room URL can view/download files. PBKDF2-SHA256 at 100,000 iterations adds CPU cost per auth attempt; auth and upload throttles bound abuse.
 - Client passphrase access is per-tab (`sessionStorage`), so a reload in the same tab keeps editing unlocked in a protected room while a new tab/device needs the passphrase entered again; there is no owner account or passphrase recovery.
+- The personal shape library lives only in this browser's `localStorage` (`excalidraw-library`); it is not synced to rooms or across devices, and clearing site data removes it.
 - Uploads that finished writing to R2 but were never announced in an `elementChange` (for example the tab closed mid-flow) may remain orphaned in R2 until the room's 90-day cleanup; the server has no per-file delete endpoint yet.
 - Upload retries are bounded per file; network-caused failures are requeued when the browser comes online or the socket reconnects, while server/HTTP terminal failures (for example 401/413/quota) leave the image local-only until the file changes or the room reloads. Download retries use the next canonical snapshot/reconnect to start a fresh attempt after a terminal failure.
 - Per-element merge uses Excalidraw `version`/`versionNonce` rather than a server-side operation log/CRDT; tombstones are retained forever and the canonical payload is bounded by the message size limits

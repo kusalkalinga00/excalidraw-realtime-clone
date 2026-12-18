@@ -136,6 +136,90 @@ describe("client feedback overlay layout", () => {
     expect(reducedMotionBlock).toContain("animation: none");
   });
 
+  test("share chip is interactive, keyboard-visible, and adapts on narrow viewports", () => {
+    const wrapper = ruleBody(".excal-client-share");
+    expect(wrapper).toContain("position: relative");
+    expect(wrapper).toContain("pointer-events: auto");
+
+    const chip = ruleBody(".excal-client-share__chip");
+    expect(chip).toContain("min-height: 24px");
+    expect(chip).toContain("padding: 4px 10px");
+    expect(chip).toContain("pointer-events: auto");
+    expect(chip).toContain("cursor: pointer");
+    expect(chip).toContain("touch-action: manipulation");
+    expect(ruleBody(".excal-client-share__chip:focus-visible")).toContain(
+      "outline"
+    );
+
+    const popover = ruleBody(".excal-client-share__popover");
+    expect(popover).toContain("pointer-events: auto");
+    expect(popover).toContain("width: 330px");
+    expect(popover).toContain("max-width: calc(100vw - 16px)");
+    expect(popover).toContain("z-index: 30");
+
+    const narrowChip = ruleBody(".excal-client-share__chip", narrowBlock);
+    expect(narrowChip).toContain("min-height: 20px");
+    expect(narrowChip).toContain("padding: 2px 8px");
+    expect(narrowChip).toContain("font-size: 11px");
+
+    const narrowPopover = ruleBody(".excal-client-share__popover", narrowBlock);
+    expect(narrowPopover).toContain("position: fixed");
+    expect(narrowPopover).toContain("top: 72px");
+    expect(narrowPopover).toContain("right: auto");
+    expect(narrowPopover).toContain("left: 8px");
+    expect(narrowPopover).toContain("width: min(330px, calc(100vw - 56px))");
+    expect(narrowPopover).toContain("max-height: calc(100dvh - 250px)");
+
+    expect(reducedMotionBlock).toContain(".excal-client-share__chip");
+    expect(reducedMotionBlock).toContain("transition: none");
+    expect(reducedMotionBlock).toContain(".excal-client-share__popover");
+    expect(reducedMotionBlock).toContain("animation: none");
+  });
+
+  test("loading indicator is non-blocking, centered, and respects reduced motion", () => {
+    const overlay = ruleBody(".excal-client-loading");
+    expect(overlay).toContain("position: fixed");
+    expect(overlay).toContain("inset: 0");
+    expect(overlay).toContain("pointer-events: none");
+    expect(overlay).toContain("display: flex");
+    expect(overlay).toContain("align-items: center");
+    expect(overlay).toContain("justify-content: center");
+    expect(overlay).toContain("animation: excal-client-loading-in");
+    expect(overlay).not.toContain("pointer-events: auto");
+
+    const leaving = ruleBody(".excal-client-loading--leaving");
+    expect(leaving).toContain("animation: excal-client-loading-out");
+
+    expect(reducedMotionBlock).toContain(".excal-client-loading {");
+    expect(reducedMotionBlock).toContain(".excal-client-loading--leaving {");
+    expect(reducedMotionBlock).toContain(".excal-client-loading__spinner {");
+  });
+
+  test("route message pages center a readable card with touch-friendly actions", () => {
+    const page = ruleBody(".excal-route-page");
+    expect(page).toContain("display: flex");
+    expect(page).toContain("align-items: center");
+    expect(page).toContain("justify-content: center");
+    expect(page).toContain("min-height: 100dvh");
+
+    const card = ruleBody(".excal-route-card");
+    expect(card).toContain("width: min(440px, 100%)");
+
+    const action = ruleBody(".excal-route-card__action");
+    expect(action).toContain("min-height: 40px");
+    expect(action).toContain("touch-action: manipulation");
+    expect(ruleBody(".excal-route-card__action:focus-visible")).toContain(
+      "outline"
+    );
+  });
+
+  test("hides the orphan Generate heading in the extra-tools menu", () => {
+    const rule = ruleBody(
+      '.App-toolbar__extra-tools-dropdown div[style*="font-weight: 600"]'
+    );
+    expect(rule).toContain("display: none");
+  });
+
   test("notice cards stay interactive while the container ignores pointer events", () => {
     expect(ruleBody(".excal-client-notices")).toContain("pointer-events: none");
     expect(ruleBody(".excal-client-notice")).toContain("pointer-events: auto");

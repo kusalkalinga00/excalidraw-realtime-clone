@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  ROOM_ID_MAX_LENGTH,
   decodeRoomIdParam,
+  isValidRoomId,
   rewriteRouterUrlInput,
   rewriteRouterUrlOutput,
   roomRouterRewrite,
 } from "../../src/react-app/room-router";
+import { PROTOCOL_LIMITS } from "../../src/types/event.schema";
 
 const roundTripPathname = (pathname: string): string => {
   const input = rewriteRouterUrlInput({
@@ -56,6 +59,24 @@ describe("room router URL rewrite", () => {
   test("exposes an input/output rewrite pair for createRouter", () => {
     expect(roomRouterRewrite.input).toBe(rewriteRouterUrlInput);
     expect(roomRouterRewrite.output).toBe(rewriteRouterUrlOutput);
+  });
+});
+
+describe("isValidRoomId", () => {
+  test("shares the server 1–256 character room id rule", () => {
+    expect(ROOM_ID_MAX_LENGTH).toBe(256);
+    expect(ROOM_ID_MAX_LENGTH).toBe(PROTOCOL_LIMITS.maxIdLength);
+    expect(isValidRoomId("room-1")).toBe(true);
+    expect(isValidRoomId("a".repeat(ROOM_ID_MAX_LENGTH))).toBe(true);
+    expect(isValidRoomId("")).toBe(false);
+    expect(isValidRoomId("a".repeat(ROOM_ID_MAX_LENGTH + 1))).toBe(false);
+  });
+
+  test("treats whitespace-only and unicode ids like the server (length-based)", () => {
+    expect(isValidRoomId(" ")).toBe(true);
+    expect(isValidRoomId("✨")).toBe(true);
+    expect(isValidRoomId("✨".repeat(ROOM_ID_MAX_LENGTH))).toBe(true);
+    expect(isValidRoomId("✨".repeat(ROOM_ID_MAX_LENGTH + 1))).toBe(false);
   });
 });
 

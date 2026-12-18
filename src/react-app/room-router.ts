@@ -1,3 +1,11 @@
+import { PROTOCOL_LIMITS } from "../types/event.schema";
+
+/** Server rule: decoded room/drawing ids must be 1–256 characters. */
+export const ROOM_ID_MAX_LENGTH = PROTOCOL_LIMITS.maxIdLength;
+
+export const isValidRoomId = (roomId: string): boolean =>
+  roomId.length >= 1 && roomId.length <= ROOM_ID_MAX_LENGTH;
+
 /**
  * TanStack Router decodes path segments (including `%3F` -> `?`, `%23` -> `#`)
  * while canonicalizing the initial location, which turns an encoded room id

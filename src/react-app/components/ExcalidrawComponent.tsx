@@ -3,6 +3,7 @@ import {
   Excalidraw,
   reconcileElements,
   restoreElements,
+  useHandleLibrary,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { useParams } from "@tanstack/react-router";
@@ -22,6 +23,7 @@ import {
   createDownloadFailedNotice,
   createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
+  createShareLinkCopiedNotice,
   createViewOnlyNotice,
   dismissNotice,
   upsertNotice,
@@ -60,9 +62,13 @@ import {
   type RoomAccessState,
 } from "../room-access";
 import { decodeRoomIdParam } from "../room-router";
+import { formatRoomTitle } from "../room-title";
+import { createLibraryStorageAdapter } from "../library-storage";
 import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
 import NoticeToasts from "./NoticeToasts";
+import RoomLoading from "./RoomLoading";
+import ShareButton from "./ShareButton";
 import {
   PointerEventSchema,
   type BufferEventType,
@@ -90,6 +96,9 @@ const CURSOR_SWEEP_INTERVAL_MS = 5000;
 const USER_ID_STORAGE_KEY = "excalidraw-userId";
 
 let cachedTabUserId: string | null = null;
+
+/** Personal shape library persisted per browser (not synced to the room). */
+const LIBRARY_STORAGE_ADAPTER = createLibraryStorageAdapter();
 
 const createUserId = (): string =>
   `u-${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
@@ -200,6 +209,8 @@ const ExcalidrawComponent = () => {
 
   const [userId] = useState<string>(() => getTabUserId());
   const [notices, setNotices] = useState<ClientNotice[]>([]);
+  const [excalidrawAPI, setExcalidrawAPI] =
+    useState<ExcalidrawImperativeAPI | null>(null);
   const [initialAccessToken] = useState<string | null>(() =>
     readStoredAccessToken(drawId)
   );
@@ -250,7 +261,10 @@ const ExcalidrawComponent = () => {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const sendEventRef = useRef<((event: BufferEventType) => void) | null>(null);
 
+  useHandleLibrary({ excalidrawAPI, adapter: LIBRARY_STORAGE_ADAPTER });
+
   const hydratedRef = useRef(false);
+  const [hydrated, setHydrated] = useState(false);
   const pendingSnapshotRef = useRef<ExcalidrawElementChange | null>(null);
   const baseElementsRef = useRef<Map<string, SyncElement>>(new Map());
   const baseFilesRef = useRef<Map<string, SyncFile>>(new Map());
@@ -976,6 +990,7 @@ const ExcalidrawComponent = () => {
     }
 
     hydratedRef.current = true;
+    setHydrated(true);
     clearPersistenceRetry();
     persistenceRetryAttemptRef.current = 0;
     clearRecoveredServerNotices();
@@ -1307,6 +1322,17 @@ const ExcalidrawComponent = () => {
   }, []);
 
   useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const previousTitle = document.title;
+    document.title = formatRoomTitle(drawId);
+    return () => {
+      document.title = previousTitle;
+    };
+  }, [drawId]);
+
+  useEffect(() => {
     const sweep = () => {
       const api = apiRef.current;
       if (!api) {
@@ -1351,6 +1377,13 @@ const ExcalidrawComponent = () => {
 
   const handleApiReady = (api: ExcalidrawImperativeAPI) => {
     apiRef.current = api;
+    // Excalidraw invokes this during its render, so defer the parent state
+    // update that feeds the library persistence hook.
+    queueMicrotask(() => {
+      if (apiRef.current === api) {
+        setExcalidrawAPI(api);
+      }
+    });
     const pending = pendingSnapshotRef.current;
     if (pending) {
       pendingSnapshotRef.current = null;
@@ -1370,11 +1403,16 @@ const ExcalidrawComponent = () => {
           onSetPassphrase={handleSetPassphrase}
           onRemovePassphrase={handleRemovePassphrase}
         />
+        <ShareButton
+          onCopied={() => pushNotice(createShareLinkCopiedNotice())}
+        />
       </div>
+      <RoomLoading visible={!hydrated} />
       <NoticeToasts notices={notices} onDismiss={handleDismissNotice} />
       <Excalidraw
         excalidrawAPI={handleApiReady}
         viewModeEnabled={!canEdit}
+        aiEnabled={false}
         onChange={() => {
           if (hydratedRef.current) {
             scheduleSync();
