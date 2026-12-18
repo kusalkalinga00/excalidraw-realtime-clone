@@ -1,0 +1,66 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildApiUrl,
+  buildRoomAuthUrl,
+  buildRoomFileUrl,
+  resolveApiOrigin,
+} from "../../src/react-app/api-url";
+
+const httpLocation = { protocol: "http:", host: "localhost:5173" };
+const httpsLocation = { protocol: "https:", host: "app.example.com" };
+
+describe("buildApiUrl", () => {
+  test("defaults to same-origin HTTP(S) when VITE_API is unset or invalid", () => {
+    expect(buildApiUrl("/api/health", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/health"
+    );
+    expect(buildApiUrl("/api/health", "", httpsLocation)).toBe(
+      "https://app.example.com/api/health"
+    );
+    expect(buildApiUrl("api/health", "null", httpsLocation)).toBe(
+      "https://app.example.com/api/health"
+    );
+    expect(buildApiUrl("/api/health", "undefined", httpLocation)).toBe(
+      "http://localhost:5173/api/health"
+    );
+    expect(buildApiUrl("/api/health", "ftp://bad.example.com", httpsLocation)).toBe(
+      "https://app.example.com/api/health"
+    );
+    expect(buildApiUrl("/api/health", "http://[broken", httpLocation)).toBe(
+      "http://localhost:5173/api/health"
+    );
+  });
+
+  test("normalizes bare hosts, protocol-relative, ws/wss, and http(s) overrides", () => {
+    expect(buildApiUrl("/api/rooms/r/auth", "api.example.com", httpLocation)).toBe(
+      "http://api.example.com/api/rooms/r/auth"
+    );
+    expect(buildApiUrl("/api/rooms/r/auth", "api.example.com", httpsLocation)).toBe(
+      "https://api.example.com/api/rooms/r/auth"
+    );
+    expect(buildApiUrl("/x", "//api.example.com/v1", httpsLocation)).toBe(
+      "https://api.example.com/x"
+    );
+    expect(buildApiUrl("/x", "ws://localhost:8787/ws", httpsLocation)).toBe(
+      "http://localhost:8787/x"
+    );
+    expect(buildApiUrl("/x", "wss://api.example.com/ws", httpLocation)).toBe(
+      "https://api.example.com/x"
+    );
+    expect(buildApiUrl("/x", "https://api.example.com/ignored/path", httpLocation)).toBe(
+      "https://api.example.com/x"
+    );
+    expect(resolveApiOrigin("websocket", "api.example.com", httpsLocation)).toBe(
+      "wss://api.example.com"
+    );
+  });
+
+  test("encodes room and file ids in endpoint helpers", () => {
+    expect(buildRoomAuthUrl("room/a?b", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/rooms/room%2Fa%3Fb/auth"
+    );
+    expect(
+      buildRoomFileUrl("room 1", "file/2.png", "https://api.example.com", httpsLocation)
+    ).toBe("https://api.example.com/api/rooms/room%201/files/file%2F2.png");
+  });
+});

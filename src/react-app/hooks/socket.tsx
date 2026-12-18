@@ -4,69 +4,19 @@ import {
   type BufferEventType,
   type ServerMessage,
 } from "../../types/event.schema";
+import {
+  buildWebSocketUrl,
+  type ApiLocationLike,
+} from "../api-url";
 import type { ConnectionStatus } from "../client-feedback";
+
+export type WebSocketLocationLike = ApiLocationLike;
+export { buildWebSocketUrl };
 
 const MIN_RECONNECT_DELAY_MS = 250;
 const BASE_RECONNECT_DELAY_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 30000;
 const DEFAULT_BUFFER_TIME_MS = 10;
-
-export interface WebSocketLocationLike {
-  protocol: string;
-  host: string;
-}
-
-/**
- * Build the room WebSocket URL.
- *
- * By default this uses the current page origin (`ws:` for http, `wss:` for
- * https), which works in production and local dev without any .env file.
- * `VITE_API`, when set, may be a bare host, a protocol-relative URL, or a full
- * http(s)/ws(s) URL; it is normalized so a scheme is never duplicated.
- * Room ids are URL-encoded.
- */
-export const buildWebSocketUrl = (
-  id: string,
-  apiUrl?: string,
-  locationLike: WebSocketLocationLike = window.location
-): string => {
-  const path = `/api/ws/${encodeURIComponent(id)}`;
-  const raw = typeof apiUrl === "string" ? apiUrl.trim() : "";
-  const isSecure = locationLike.protocol === "https:";
-
-  if (!raw || raw === "undefined" || raw === "null") {
-    return `${isSecure ? "wss:" : "ws:"}//${locationLike.host}${path}`;
-  }
-
-  let candidate = raw;
-  if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(candidate)) {
-    if (candidate.startsWith("//")) {
-      candidate = `${isSecure ? "https:" : "http:"}${candidate}`;
-    } else {
-      candidate = `${isSecure ? "https:" : "http:"}//${candidate}`;
-    }
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(candidate);
-  } catch {
-    return `${isSecure ? "wss:" : "ws:"}//${locationLike.host}${path}`;
-  }
-
-  if (
-    parsed.protocol !== "http:" &&
-    parsed.protocol !== "https:" &&
-    parsed.protocol !== "ws:" &&
-    parsed.protocol !== "wss:"
-  ) {
-    return `${isSecure ? "wss:" : "ws:"}//${locationLike.host}${path}`;
-  }
-
-  const wsProtocol =
-    parsed.protocol === "https:" || parsed.protocol === "wss:" ? "wss:" : "ws:";
-  return `${wsProtocol}//${parsed.host}${path}`;
-};
 
 const sendTextSafely = (ws: WebSocket, payload: string): boolean => {
   try {
