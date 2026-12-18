@@ -52,6 +52,7 @@ export const NOTICE_LIMITS = {
   rejectedChangeAutoDismissMs: 10000,
   accessNoticeAutoDismissMs: 10000,
   accessSuccessAutoDismissMs: 5000,
+  shareLinkAutoDismissMs: 3000,
 } as const;
 
 export const noticeRole = (tone: NoticeTone): "status" | "alert" =>
@@ -154,6 +155,14 @@ export const createAccessSuccessNotice = (message: string): ClientNotice => ({
   tone: "success",
   message,
   autoDismissMs: NOTICE_LIMITS.accessSuccessAutoDismissMs,
+});
+
+/** Toast confirming the room share link was copied to the clipboard. */
+export const createShareLinkCopiedNotice = (): ClientNotice => ({
+  id: "share:link-copied",
+  tone: "success",
+  message: "Link copied",
+  autoDismissMs: NOTICE_LIMITS.shareLinkAutoDismissMs,
 });
 
 export const createDownloadFailedNotice = (fileId?: string): ClientNotice => ({
