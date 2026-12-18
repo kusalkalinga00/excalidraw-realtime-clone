@@ -20,10 +20,10 @@ Use this as a reference for building low‑latency, globally available realtime 
 - Authoritative, per-element server merge using Excalidraw's conflict rule (converges concurrent edits, deletes/tombstones, undo/redo, and text/style changes)
 - Initial state sync on connect from DO storage ("cold start" resume) with legacy `"elements"` storage migration
 - Client‑side scene diffing + throttling, event buffering, and reconnect with bounded exponential backoff
-- Connection status badge (Connecting / Connected / Reconnecting) beside interactive room access and Share chips, with a passphrase dialog for unlocking, setting, changing, and removing the room passphrase, and a loading card until the first snapshot
-- Room page polish: Share copies the room URL (with a manual-copy fallback popover), tab title shows the room, invalid room links get a friendly page, root route has not-found/error pages (devtools only in dev), and a personal shape library persists in `localStorage` per browser
+- Connection status badge (Connecting / Connected / Reconnecting) beside interactive room name, room access, display name, and Share chips; inline room rename for editors, a display-name dialog ("You: …"), a passphrase dialog for unlocking, setting, changing, and removing the room passphrase, and a loading card until the first snapshot
+- Room page polish: Share copies the room URL (with a manual-copy fallback popover), tab title and recent-room entries track the live room name, invalid room links get a friendly page, root route has not-found/error pages (devtools only in dev), and a personal shape library persists in `localStorage` per browser
 - Hybrid image sync: small images inline, large images uploaded to R2 and fetched by peers/late joiners, with non-blocking notices for upload/download progress, blocked local-only images, access changes, and sync errors
-- Friendly remote cursors: deterministic `Guest XXXX` display names derived from the per-tab user id, deterministic colors, and 15s cursor expiry
+- Friendly remote cursors: deterministic `Guest XXXX` display names derived from the per-tab user id (overridable with a local display name), deterministic colors, and 15s cursor expiry
 - SPA routing with URL rooms: `/excalidraw/:drawId`
 - Landing page to create or join rooms by ID or link, with a device-local list of recently visited rooms (last 20)
 - Type‑safe message contracts with Zod and strict payload validation/limits
@@ -61,6 +61,9 @@ Request/flow
 - `src/react-app/components/RoomLoading.tsx` – centered non-blocking "Loading room…" overlay until hydration
 - `src/react-app/components/client-feedback.ts`, `client-feedback.css` – HUD badges/chips/popovers, toast notices and builders, loading indicator, route message page styles
 - `src/react-app/room-title.ts` – `formatRoomTitle(roomId, name?)` pure tab-title formatter
+- `src/react-app/room-name.ts` – pure room metadata merge (`mergeRoomMeta`) and rename error-to-message mapping
+- `src/react-app/components/RoomName.tsx` – HUD room name chip with inline rename (editors) or read-only label (viewers)
+- `src/react-app/components/DisplayNameControl.tsx` – HUD "You: …" chip and display-name popover
 - `src/react-app/library-storage.ts` – `localStorage` adapter (key `excalidraw-library`) for the personal shape library
 - `src/react-app/room-router.ts` – URL rewrite pair, room id param decoding, and client-side `isValidRoomId` (1–256 chars)
 - `src/react-app/hooks/socket.tsx` – Reconnecting WebSocket client, URL resolution, buffered sends (`ws://localhost:5173/api/ws/:id` in dev)
@@ -152,6 +155,8 @@ Merge rule
 - **Loading state**: a centered, non-blocking (`pointer-events: none`, `role="status"`) card reading "Loading room…" is shown until the first server snapshot is applied, then fades out (no fade/spinner animation under `prefers-reduced-motion`). It never covers the HUD's pointer events.
 - **Routing fallbacks**: the root route renders friendly not-found and error pages (link home; error page also offers Reload) and mounts TanStack Router devtools only when `import.meta.env.DEV` (tree-shaken from production builds). `/excalidraw/$drawId` decodes the param and validates it with the server's 1–256 character rule (`isValidRoomId`); out-of-range ids render an "Invalid room link" page instead of mounting Excalidraw.
 - **Tab title**: `formatRoomTitle(roomId, name?)` uses a non-empty room name when available (otherwise the room id), truncates the label to 60 characters with `…`, and appends `· Excalidraw Realtime`. The room sets `document.title` and restores the previous title on unmount.
+- **Room name**: the HUD chip shows the persisted room name (or a muted "Untitled room"), truncated with the full value in `title`. Editors click (or Enter/Space) to rename inline: Enter/blur saves, Escape cancels, empty clears, with `validateRoomNameInput` inline errors and optimistic update/rollback. Viewers get a non-focusable read-only label. Initial `GET /meta`, live `{ type: "meta" }` broadcasts (newest `updatedAt` wins), and `PUT /meta` responses merge via `mergeRoomMeta`; the live name feeds the tab title and `recordRecentRoom`, and protected rooms send the stored passphrase as Bearer.
+- **Display name**: the HUD "You: <name>" chip (falling back to the deterministic `Guest XXXX` name) opens an accessible dialog to set or clear the local display name via `validateDisplayName` + `setDisplayName`, available to viewers as well. Clearing reverts peers to the guest name.
 - **Personal shape library**: `useHandleLibrary` with the `library-storage.ts` adapter persists the library in `localStorage` under `excalidraw-library`; storage access is wrapped in `try/catch` and corrupt/unknown stored data is ignored. The library is personal to the browser and is not synced to the room.
 - **AI actions hidden**: `<Excalidraw aiEnabled={false}>` hides the non-functional Generate/text-to-diagram/AI entries; Mermaid-to-Excalidraw remains available as its own item in the extra-tools menu. Excalidraw 0.18 still renders the "Generate" section heading unconditionally, so a small CSS rule hides that orphan label.
 
@@ -296,7 +301,7 @@ Key `wrangler.json` entries
 
 Potential enhancements
 
-- Presence roster with custom avatars and editable display names
+- Presence roster with custom avatars
 - Element‑level deltas/journal, undo/redo across clients
 - Share links with tokens and multi-user permissions
 - Passphrase recovery/ownership or per-user roles
