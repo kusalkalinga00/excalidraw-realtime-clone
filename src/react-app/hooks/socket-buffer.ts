@@ -2,6 +2,7 @@ import type {
   BufferEventType,
   ExcalidrawElementChange,
 } from "../../types/event.schema";
+import { VIEWPORT_MIN_SEND_INTERVAL_MS } from "../follow";
 
 /** Minimum interval between pointer frames (~30 per second). */
 export const POINTER_MIN_SEND_INTERVAL_MS = 33;
@@ -91,7 +92,8 @@ export interface BufferedFlushResult {
 /**
  * Split buffered events into those ready to send now and those that must stay
  * buffered. Pointer frames are throttled to at most one per user per interval;
- * the latest position stays buffered and is sent on a later tick (trailing).
+ * viewport frames are limited to <=10/s. The latest position/bounds stays
+ * buffered and is sent on a later tick (trailing).
  */
 export const collectFlushableBufferedEvents = (
   buffered: BufferedEvents,
@@ -106,6 +108,15 @@ export const collectFlushableBufferedEvents = (
     if (key.startsWith("pointer:")) {
       const last = lastPointerSentAt.get(key);
       if (last !== undefined && now - last < minPointerIntervalMs) {
+        remaining[key] = event;
+        continue;
+      }
+      ready.push({ key, event });
+      continue;
+    }
+    if (key.startsWith("viewport:")) {
+      const last = lastPointerSentAt.get(key);
+      if (last !== undefined && now - last < VIEWPORT_MIN_SEND_INTERVAL_MS) {
         remaining[key] = event;
         continue;
       }

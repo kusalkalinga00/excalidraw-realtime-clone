@@ -6,6 +6,7 @@ import {
   mergeElementChangeEvent,
   type BufferedEvents,
 } from "../../src/react-app/hooks/socket-buffer";
+import { VIEWPORT_MIN_SEND_INTERVAL_MS } from "../../src/react-app/follow";
 import type {
   ExcalidrawElementChange,
   FollowEvent,
@@ -243,6 +244,36 @@ describe("outgoing viewport and follow buffering", () => {
     const result = collectFlushableBufferedEvents(buffered, 1001, lastSent);
     expect(result.ready.map((item) => item.key)).toEqual(["viewport:u1"]);
     expect(result.remaining["pointer:u1"]).toBeDefined();
+  });
+
+  test("throttles viewport frames to <=10/s with trailing latest bounds", () => {
+    const buffered: BufferedEvents = {
+      "viewport:u1": viewport("u1", [0, 0, 100, 100]),
+    };
+    const lastSent = new Map<string, number>();
+    const first = collectFlushableBufferedEvents(buffered, 1000, lastSent);
+    expect(first.ready.map((item) => item.key)).toEqual(["viewport:u1"]);
+    lastSent.set("viewport:u1", 1000);
+
+    buffered["viewport:u1"] = viewport("u1", [1, 1, 101, 101]);
+    const early = collectFlushableBufferedEvents(
+      buffered,
+      1000 + VIEWPORT_MIN_SEND_INTERVAL_MS - 1,
+      lastSent
+    );
+    expect(early.ready).toEqual([]);
+    expect(early.remaining["viewport:u1"]).toEqual({
+      type: "viewport",
+      data: { userId: "u1", bounds: [1, 1, 101, 101] },
+    });
+
+    const later = collectFlushableBufferedEvents(
+      buffered,
+      1000 + VIEWPORT_MIN_SEND_INTERVAL_MS,
+      lastSent
+    );
+    expect(later.ready.map((item) => item.key)).toEqual(["viewport:u1"]);
+    expect(later.remaining).toEqual({});
   });
 
   test("buffers follow frames by actor and target without merging scenes", () => {

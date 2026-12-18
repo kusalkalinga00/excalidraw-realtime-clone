@@ -1238,6 +1238,10 @@ const ExcalidrawComponent = () => {
     persistenceRetryAttemptRef.current = 0;
     clearRecoveredServerNotices();
     requeueNetworkFailedUploadsRef.current();
+    if (followersRef.current.size > 0) {
+      lastViewportSentAtRef.current = 0;
+      scheduleViewportBroadcast();
+    }
     if (hydratedRef.current) {
       scheduleSync();
     }

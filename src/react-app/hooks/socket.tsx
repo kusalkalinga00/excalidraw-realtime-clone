@@ -412,7 +412,10 @@ const useBufferedWebSocket = (
       bufferedEventsRef.current = remaining;
       for (const { key, event } of ready) {
         const sent = sendTextSafely(ws, JSON.stringify(event));
-        if (sent && key.startsWith("pointer:")) {
+        if (
+          sent &&
+          (key.startsWith("pointer:") || key.startsWith("viewport:"))
+        ) {
           lastPointerSentAt.set(key, now);
         }
       }
