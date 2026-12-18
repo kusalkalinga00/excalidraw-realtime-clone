@@ -1412,6 +1412,7 @@ const ExcalidrawComponent = () => {
       <Excalidraw
         excalidrawAPI={handleApiReady}
         viewModeEnabled={!canEdit}
+        aiEnabled={false}
         onChange={() => {
           if (hydratedRef.current) {
             scheduleSync();
