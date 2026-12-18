@@ -46,6 +46,7 @@ const RoomName = ({ name, canEdit, onRename }: RoomNameProps) => {
   const editingRef = useRef(editing);
   const savingRef = useRef(saving);
   const returnFocusRef = useRef(false);
+  const focusChipOnCloseRef = useRef(false);
   editingRef.current = editing;
   savingRef.current = saving;
 
@@ -63,15 +64,21 @@ const RoomName = ({ name, canEdit, onRename }: RoomNameProps) => {
 
   const closeEditing = useCallback((focusChip: boolean) => {
     editingRef.current = false;
+    focusChipOnCloseRef.current = focusChip;
     setEditing(false);
     setDraft("");
     setError(null);
-    if (focusChip) {
-      requestAnimationFrame(() => {
-        chipRef.current?.focus();
-      });
-    }
   }, []);
+
+  // The chip button only exists when not editing, so return focus after the
+  // editor unmounts rather than immediately.
+  useEffect(() => {
+    if (editing || !focusChipOnCloseRef.current) {
+      return;
+    }
+    focusChipOnCloseRef.current = false;
+    chipRef.current?.focus();
+  }, [editing]);
 
   const cancelEditing = useCallback(() => {
     closeEditing(true);
