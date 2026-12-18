@@ -21,6 +21,7 @@ import {
   upsertNotice,
   type ClientNotice,
 } from "../client-feedback";
+import { getRemoteCollaboratorProfile } from "../presence";
 import { decodeRoomIdParam } from "../room-router";
 import ConnectionBadge from "./ConnectionBadge";
 import NoticeToasts from "./NoticeToasts";
@@ -303,15 +304,15 @@ const ExcalidrawComponent = () => {
     const collaborators = new Map(api.getAppState().collaborators);
     const socketId = event.data.userId as SocketId;
     const existing = collaborators.get(socketId);
+    const profile = getRemoteCollaboratorProfile(event.data.userId);
     collaborators.set(socketId, {
       ...existing,
+      ...profile,
       pointer: {
         x: event.data.x,
         y: event.data.y,
         tool: "pointer",
       },
-      username: existing?.username ?? event.data.userId,
-      id: existing?.id ?? event.data.userId,
     });
     cursorTimestampsRef.current.set(event.data.userId, Date.now());
     api.updateScene({
