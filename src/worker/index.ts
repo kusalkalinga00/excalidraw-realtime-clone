@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { errorResponse, jsonResponse } from "./http";
+import { discardRequestBody, errorResponse, jsonResponse } from "./http";
 import { validateRoomId } from "./room-id";
 export { ExcalidrawWebSocketServer } from "./durable-object";
 
@@ -29,9 +29,15 @@ app.use("/api/*", async (c, next) => {
   }
   await next();
   if (c.res.status !== 101) {
+    const headers = new Headers(c.res.headers);
     for (const [key, value] of Object.entries(corsHeaders)) {
-      c.res.headers.set(key, value);
+      headers.set(key, value);
     }
+    c.res = new Response(c.res.body, {
+      status: c.res.status,
+      statusText: c.res.statusText,
+      headers,
+    });
   }
 });
 
@@ -66,10 +72,12 @@ app.get("/api/ws/:drawingId", async (c) => {
 app.all("/api/rooms/:roomId/auth", async (c) => {
   const roomId = validateRoomId(c.req.param("roomId"));
   if (!roomId.ok) {
+    await discardRequestBody(c.req.raw);
     return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
   }
   const method = c.req.method.toUpperCase();
   if (method !== "GET" && method !== "PUT" && method !== "DELETE") {
+    await discardRequestBody(c.req.raw);
     return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
       headers: { Allow: "GET, PUT, DELETE" },
     });
@@ -80,10 +88,12 @@ app.all("/api/rooms/:roomId/auth", async (c) => {
 app.all("/api/rooms/:roomId/files/:fileId", async (c) => {
   const roomId = validateRoomId(c.req.param("roomId"));
   if (!roomId.ok) {
+    await discardRequestBody(c.req.raw);
     return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
   }
   const method = c.req.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD" && method !== "PUT") {
+    await discardRequestBody(c.req.raw);
     return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
       headers: { Allow: "GET, HEAD, PUT" },
     });

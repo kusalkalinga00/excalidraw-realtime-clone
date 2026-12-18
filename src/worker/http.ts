@@ -37,3 +37,30 @@ export const errorResponse = (
 
 export const getErrorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+/**
+ * Consume an unread request body without buffering it. Some Workers dev
+ * bridges fail the request if a Worker returns a response while the incoming
+ * request body is still unconsumed.
+ */
+export const discardRequestBody = async (request: Request): Promise<void> => {
+  try {
+    const body = request.body;
+    if (!body || request.bodyUsed) {
+      return;
+    }
+    const reader = body.getReader();
+    try {
+      while (true) {
+        const { done } = await reader.read();
+        if (done) {
+          break;
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  } catch {
+    // Ignore: the response is still valid if the body is already gone.
+  }
+};

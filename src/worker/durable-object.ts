@@ -71,7 +71,12 @@ import {
   validateStoredFileRefHead,
   type R2ListObjectLike,
 } from "./file-store";
-import { errorResponse, getErrorMessage, jsonResponse } from "./http";
+import {
+  discardRequestBody,
+  errorResponse,
+  getErrorMessage,
+  jsonResponse,
+} from "./http";
 import { logError, logEvent } from "./log";
 
 const WS_READY_STATE_OPEN = 1;
@@ -201,6 +206,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     if (authMatch) {
       const roomId = decodePathSegment(authMatch[1]);
       if (!roomId) {
+        await discardRequestBody(request);
         return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
       }
       const method = request.method.toUpperCase();
@@ -215,6 +221,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
             : this.handleDeleteAuth(request, roomHash);
         });
       }
+      await discardRequestBody(request);
       return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
         headers: { Allow: "GET, PUT, DELETE" },
       });
@@ -224,10 +231,12 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     if (fileMatch) {
       const roomId = decodePathSegment(fileMatch[1]);
       if (!roomId) {
+        await discardRequestBody(request);
         return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
       }
       const fileId = decodePathSegment(fileMatch[2]);
       if (!fileId || !isValidFileId(fileId)) {
+        await discardRequestBody(request);
         return errorResponse("INVALID_FILE_ID", "Invalid file id", 400);
       }
       const method = request.method.toUpperCase();
@@ -240,11 +249,13 @@ export class ExcalidrawWebSocketServer extends DurableObject {
           return this.handlePutFile(request, roomHash, fileId);
         });
       }
+      await discardRequestBody(request);
       return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
         headers: { Allow: "GET, HEAD, PUT" },
       });
     }
 
+    await discardRequestBody(request);
     return errorResponse("NOT_FOUND", "Not found", 404);
   }
 
@@ -752,6 +763,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         "auth.put"
       );
       if (denied) {
+        await discardRequestBody(request);
         return denied;
       }
     }
@@ -925,6 +937,11 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     roomHash: string,
     fileId: string
   ): Promise<Response> {
+    const earlyReturn = async (response: Response): Promise<Response> => {
+      await discardRequestBody(request);
+      return response;
+    };
+
     if (this.auth.protected) {
       const denied = await this.authorizeProtectedAction(
         request,
@@ -932,7 +949,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         "file.put"
       );
       if (denied) {
-        return denied;
+        return earlyReturn(denied);
       }
     }
 
@@ -941,10 +958,12 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       ? normalizeMimeType(rawContentType)
       : "";
     if (!mimeType || !isAllowedImageMimeType(mimeType)) {
-      return errorResponse(
-        "UNSUPPORTED_MEDIA_TYPE",
-        "Unsupported file media type",
-        415
+      return earlyReturn(
+        errorResponse(
+          "UNSUPPORTED_MEDIA_TYPE",
+          "Unsupported file media type",
+          415
+        )
       );
     }
 
@@ -952,17 +971,21 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       request.headers.get("Content-Length")
     );
     if (contentLength === null || contentLength <= 0) {
-      return errorResponse(
-        "LENGTH_REQUIRED",
-        "Content-Length must be a positive integer",
-        411
+      return earlyReturn(
+        errorResponse(
+          "LENGTH_REQUIRED",
+          "Content-Length must be a positive integer",
+          411
+        )
       );
     }
     if (contentLength > MAX_UPLOAD_FILE_BYTES) {
-      return errorResponse(
-        "FILE_TOO_LARGE",
-        `File exceeds maximum size of ${MAX_UPLOAD_FILE_BYTES} bytes`,
-        413
+      return earlyReturn(
+        errorResponse(
+          "FILE_TOO_LARGE",
+          `File exceeds maximum size of ${MAX_UPLOAD_FILE_BYTES} bytes`,
+          413
+        )
       );
     }
 
@@ -971,10 +994,12 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       request.headers.get("X-File-Version")
     );
     if (!metadata) {
-      return errorResponse(
-        "INVALID_FILE_METADATA",
-        "X-File-Created and optional X-File-Version must be finite nonnegative numbers",
-        400
+      return earlyReturn(
+        errorResponse(
+          "INVALID_FILE_METADATA",
+          "X-File-Created and optional X-File-Version must be finite nonnegative numbers",
+          400
+        )
       );
     }
 
@@ -999,9 +1024,11 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         fileId,
         retryAfterSeconds,
       });
-      return errorResponse("RATE_LIMITED", "Too many uploads", 429, {
-        retryAfterSeconds,
-      });
+      return earlyReturn(
+        errorResponse("RATE_LIMITED", "Too many uploads", 429, {
+          retryAfterSeconds,
+        })
+      );
     }
     pruneFixedWindowMap(
       this.ipUploads,
