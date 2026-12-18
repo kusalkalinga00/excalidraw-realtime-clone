@@ -1,5 +1,7 @@
+import { useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import ExcalidrawComponent from "../../components/ExcalidrawComponent";
+import { recordRecentRoom } from "../../recent-rooms";
 import { decodeRoomIdParam } from "../../room-router";
 
 export const Route = createFileRoute("/excalidraw/$drawId")({
@@ -8,5 +10,11 @@ export const Route = createFileRoute("/excalidraw/$drawId")({
 
 function RouteComponent() {
   const { drawId } = Route.useParams();
-  return <ExcalidrawComponent key={decodeRoomIdParam(drawId)} />;
+  const roomId = decodeRoomIdParam(drawId);
+
+  useEffect(() => {
+    recordRecentRoom(roomId);
+  }, [roomId]);
+
+  return <ExcalidrawComponent key={roomId} />;
 }
