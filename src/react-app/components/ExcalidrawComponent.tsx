@@ -365,8 +365,37 @@ const ExcalidrawComponent = () => {
       pumpUploadQueue();
     }
 
+    const currentSceneElements = toSyncElements(
+      api.getSceneElementsIncludingDeleted()
+    );
+    const knownAllowedFileIds = new Set<string>([
+      ...baseFileRefsRef.current.keys(),
+      ...baseFilesRef.current.keys(),
+      ...Object.keys(partition.inline),
+      ...uploadedFileRefsRef.current.keys(),
+    ]);
+    const validImageElements = currentSceneElements.filter((element) => {
+      const candidate = element as { type?: unknown; fileId?: unknown };
+      if (candidate.type !== "image") {
+        return true;
+      }
+      // Drop transient image placeholders whose fileId isn't assigned yet;
+      // they are re-sent once Excalidraw links them to a real file.
+      return typeof candidate.fileId === "string" && candidate.fileId.length > 0;
+    });
+    for (const element of validImageElements) {
+      const candidate = element as { type?: unknown; fileId?: unknown };
+      if (
+        candidate.type === "image" &&
+        typeof candidate.fileId === "string" &&
+        !knownAllowedFileIds.has(candidate.fileId)
+      ) {
+        uploadOmissionIds.add(candidate.fileId);
+      }
+    }
+
     const currentElements = omitElementsReferencingFiles(
-      toSyncElements(api.getSceneElementsIncludingDeleted()),
+      validImageElements,
       uploadOmissionIds
     );
 
