@@ -60,6 +60,7 @@ import {
   type RoomAccessState,
 } from "../room-access";
 import { decodeRoomIdParam } from "../room-router";
+import { formatRoomTitle } from "../room-title";
 import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
 import NoticeToasts from "./NoticeToasts";
@@ -1308,6 +1309,17 @@ const ExcalidrawComponent = () => {
     window.addEventListener("online", handleOnline);
     return () => window.removeEventListener("online", handleOnline);
   }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const previousTitle = document.title;
+    document.title = formatRoomTitle(drawId);
+    return () => {
+      document.title = previousTitle;
+    };
+  }, [drawId]);
 
   useEffect(() => {
     const sweep = () => {
