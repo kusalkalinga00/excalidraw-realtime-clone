@@ -15,22 +15,49 @@ const getClientIp = (c: Context<{ Bindings: Env }>): string => {
   return headerIp && headerIp.length > 0 ? headerIp : "local";
 };
 
+const isWebSocketUpgrade = (c: Context<{ Bindings: Env }>): boolean =>
+  c.req.header("Upgrade")?.trim().toLowerCase() === "websocket";
+
+// The dev WebSocket bridge forwards upgrades with a placeholder URL host
+// (`http://localhost`), so use the Host header for the target origin there.
+const getRequestUrl = (
+  c: Context<{ Bindings: Env }>,
+  isUpgrade: boolean
+): string => {
+  if (!isUpgrade) {
+    return c.req.url;
+  }
+  const host = c.req.header("Host")?.trim();
+  if (!host) {
+    return c.req.url;
+  }
+  try {
+    const url = new URL(c.req.url);
+    if (url.host !== host) {
+      url.host = host;
+      return url.toString();
+    }
+  } catch {
+    // Fall back to the request URL if Host is malformed.
+  }
+  return c.req.url;
+};
+
 app.use("/api/*", async (c, next) => {
   const origin = c.req.header("Origin");
   const allowed = parseAllowedOrigins(c.env.ALLOWED_ORIGINS);
-  const originAllowed = isOriginAllowed(origin, c.req.url, allowed);
-  const corsHeaders = buildCorsHeaders(origin, c.req.url, allowed);
+  const isUpgrade = isWebSocketUpgrade(c);
+  const requestUrl = getRequestUrl(c, isUpgrade);
+  const originAllowed = isOriginAllowed(origin, requestUrl, allowed);
+  const corsHeaders = buildCorsHeaders(origin, requestUrl, allowed);
   if (c.req.method === "OPTIONS") {
     if (!originAllowed) {
       return errorResponse("ORIGIN_NOT_ALLOWED", "Origin not allowed", 403);
     }
     return new Response(null, { status: 204, headers: corsHeaders });
   }
-  if (!originAllowed) {
-    const upgradeHeader = c.req.header("Upgrade");
-    if (upgradeHeader?.trim().toLowerCase() === "websocket") {
-      return errorResponse("ORIGIN_NOT_ALLOWED", "Origin not allowed", 403);
-    }
+  if (!originAllowed && isUpgrade) {
+    return errorResponse("ORIGIN_NOT_ALLOWED", "Origin not allowed", 403);
   }
   await next();
   if (c.res.status !== 101 && Object.keys(corsHeaders).length > 0) {
