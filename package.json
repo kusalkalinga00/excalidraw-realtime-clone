@@ -46,7 +46,8 @@
 		"dev": "vite",
 		"lint": "eslint .",
 		"preview": "npm run build && vite preview",
-		"test": "bun test tests/unit"
+		"test": "bun test tests/unit",
+		"test:integration": "bun run scripts/integration-test.ts"
 	},
 	"type": "module"
 }
