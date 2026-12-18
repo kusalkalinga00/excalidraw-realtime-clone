@@ -21,10 +21,17 @@ import {
   PASSPHRASE_MIN_LENGTH,
   PointerEventSchema,
   PROTOCOL_LIMITS,
+  RoomLinksMessageSchema,
+  RoomLinksStateSchema,
   RoomMetaMessageSchema,
   RoomMetaSchema,
   ROOM_RETENTION_MS,
   ServerMessageSchema,
+  SHARE_LINK_TOKEN_BYTES,
+  ShareLinkInfoSchema,
+  ShareLinkKindSchema,
+  ViewAccessSchema,
+  WS_ERROR_CODES,
   SOCKET_ERROR_CODES,
   StoredFileRefSchema,
   UPLOAD_IP_RATE_LIMIT,
@@ -406,6 +413,30 @@ describe("parseClientMessage auth and fileRefs", () => {
     ).toBe(false);
   });
 
+  test("accepts linkToken auth frames and rejects frames with both or neither", () => {
+    expect(
+      parseClientMessage(
+        JSON.stringify({ type: "auth", linkToken: "link-token" })
+      )
+    ).toEqual({
+      ok: true,
+      message: { type: "auth", linkToken: "link-token" },
+    });
+    for (const bad of [
+      { type: "auth" },
+      { type: "auth", token: "pass", linkToken: "link" },
+      { type: "auth", linkToken: 123 },
+      { type: "auth", linkToken: null },
+      { type: "auth", token: "pass", extra: true },
+    ]) {
+      const result = parseClientMessage(JSON.stringify(bad));
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe("INVALID_PAYLOAD");
+      }
+    }
+  });
+
   test("accepts elementChange with fileRefs and optional server auth field", () => {
     const result = parseClientMessage(
       JSON.stringify({
@@ -549,6 +580,71 @@ describe("room metadata schemas", () => {
       ServerMessageSchema.safeParse({ type: "meta", name: "x", updatedAt: 1 })
         .success
     ).toBe(true);
+  });
+});
+
+describe("share link schemas", () => {
+  test("exports the token size, kinds, view access, and error codes", () => {
+    expect(SHARE_LINK_TOKEN_BYTES).toBe(32);
+    expect(ShareLinkKindSchema.parse("view")).toBe("view");
+    expect(ShareLinkKindSchema.parse("edit")).toBe("edit");
+    expect(ShareLinkKindSchema.safeParse("owner").success).toBe(false);
+    expect(ViewAccessSchema.parse("public")).toBe("public");
+    expect(ViewAccessSchema.parse("link")).toBe("link");
+    expect(ViewAccessSchema.safeParse("private").success).toBe(false);
+    expect(ShareLinkInfoSchema.parse({ active: true, createdAt: 10 })).toEqual({
+      active: true,
+      createdAt: 10,
+    });
+    expect(ShareLinkInfoSchema.safeParse({ active: true }).success).toBe(false);
+    expect(WS_ERROR_CODES).toContain("LINK_REQUIRED");
+    expect(WS_ERROR_CODES).toContain("INVALID_LINK");
+  });
+
+  test("parses room links state and server messages", () => {
+    const state = {
+      viewAccess: "link",
+      links: {
+        view: { active: true, createdAt: 123 },
+        edit: { active: false, createdAt: null },
+      },
+    };
+    expect(RoomLinksStateSchema.parse(state)).toEqual(state);
+    const message = { type: "links", ...state };
+    expect(RoomLinksMessageSchema.parse(message)).toEqual(message);
+    expect(ServerMessageSchema.parse(message)).toEqual(message);
+    expect(
+      RoomLinksMessageSchema.safeParse({ type: "links", viewAccess: "link" })
+        .success
+    ).toBe(false);
+    expect(
+      ShareLinkInfoSchema.safeParse({ active: false, createdAt: undefined })
+        .success
+    ).toBe(false);
+  });
+
+  test("allows optional viewAccess on auth state messages", () => {
+    expect(
+      AuthStateMessageSchema.parse({
+        type: "auth",
+        protected: true,
+        role: "viewer",
+        viewAccess: "link",
+      })
+    ).toEqual({
+      type: "auth",
+      protected: true,
+      role: "viewer",
+      viewAccess: "link",
+    });
+    expect(
+      ServerMessageSchema.safeParse({
+        type: "auth",
+        protected: true,
+        role: "viewer",
+        viewAccess: "private",
+      }).success
+    ).toBe(false);
   });
 });
 

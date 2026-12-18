@@ -4,6 +4,7 @@ import {
   UPLOAD_IP_RATE_LIMIT,
   WS_RATE_LIMIT,
 } from "../types/event.schema";
+import type { SocketGrant } from "./share-links";
 
 export type SocketRole = "editor" | "viewer";
 
@@ -31,8 +32,20 @@ export interface SocketRateLimitState {
 export interface SocketAttachmentState {
   role: SocketRole;
   authVersion: number;
+  /** Credential provenance; omitted on legacy attachments. null = no access. */
+  grant?: SocketGrant | null;
+  /** Per-kind link token version for link grants (hibernation-safe). */
+  grantVersion?: number;
+  /** Deadline for an unauthorized socket to authenticate; null once authorized. */
+  authDeadlineAt?: number | null;
   ipHash?: string;
   rateLimit: SocketRateLimitState;
+}
+
+export interface SocketAttachmentExtras {
+  grant?: SocketGrant | null;
+  grantVersion?: number;
+  authDeadlineAt?: number | null;
 }
 
 export const MAX_FIXED_WINDOW_ENTRIES = 1000;
@@ -351,11 +364,19 @@ export const createSocketAttachmentState = (
   role: SocketRole,
   authVersion: number,
   nowMs: number,
-  ipHash?: string
+  ipHash?: string,
+  extras: SocketAttachmentExtras = {}
 ): SocketAttachmentState => ({
   role,
   authVersion,
   ...(ipHash ? { ipHash } : {}),
+  ...(extras.grant !== undefined ? { grant: extras.grant } : {}),
+  ...(extras.grantVersion !== undefined
+    ? { grantVersion: extras.grantVersion }
+    : {}),
+  ...(extras.authDeadlineAt !== undefined
+    ? { authDeadlineAt: extras.authDeadlineAt }
+    : {}),
   rateLimit: createSocketRateLimitState(nowMs),
 });
 
@@ -364,6 +385,13 @@ export const AUTH_RATE_LIMIT_DEFAULTS = {
   ip: AUTH_IP_RATE_LIMIT,
   upload: UPLOAD_IP_RATE_LIMIT,
 } as const;
+
+const SOCKET_GRANT_SET = new Set<string>([
+  "passphrase",
+  "edit-link",
+  "view-link",
+  "public",
+]);
 
 export const isSocketAttachmentState = (
   value: unknown
@@ -378,6 +406,30 @@ export const isSocketAttachmentState = (
   if (
     typeof candidate.authVersion !== "number" ||
     !Number.isFinite(candidate.authVersion)
+  ) {
+    return false;
+  }
+  if (
+    candidate.grant !== undefined &&
+    candidate.grant !== null &&
+    (typeof candidate.grant !== "string" ||
+      !SOCKET_GRANT_SET.has(candidate.grant))
+  ) {
+    return false;
+  }
+  if (
+    candidate.grantVersion !== undefined &&
+    (typeof candidate.grantVersion !== "number" ||
+      !Number.isFinite(candidate.grantVersion) ||
+      candidate.grantVersion < 0)
+  ) {
+    return false;
+  }
+  if (
+    candidate.authDeadlineAt !== undefined &&
+    candidate.authDeadlineAt !== null &&
+    (typeof candidate.authDeadlineAt !== "number" ||
+      !Number.isFinite(candidate.authDeadlineAt))
   ) {
     return false;
   }

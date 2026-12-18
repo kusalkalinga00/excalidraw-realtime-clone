@@ -49,7 +49,6 @@ import {
   loadAuthFromStorage,
   parseBearerToken,
   validateNewPassphrase,
-  verifyPassphrase,
   withProtectedPassphrase,
   withoutPassphrase,
   type AuthTokenRecord,
@@ -91,6 +90,30 @@ import {
   validateRoomMetaUpdate,
   type StoredRoomMeta,
 } from "./room-meta";
+import {
+  createDefaultRoomLinksState,
+  generateShareLinkToken,
+  getShareLinkVersion,
+  hashShareLinkToken,
+  isManagementAuthorized,
+  isValidShareLinkKind,
+  LINK_AUTH_DEADLINE_MS,
+  loadRoomLinksFromStorage,
+  requiresEditorCredentialForManagement,
+  resolveAccess,
+  resolveRoomCredential,
+  roleForGrant,
+  SHARE_LINKS_STORAGE_KEY,
+  toRoomLinksState,
+  validateViewAccessUpdate,
+  withShareLink,
+  withoutShareLink,
+  withViewAccess,
+  type CredentialMatch,
+  type RoomAccessState,
+  type StoredRoomLinks,
+  type SocketGrant,
+} from "./share-links";
 
 const WS_READY_STATE_OPEN = 1;
 const WS_CLOSE_MAX_REASON_LENGTH = 123;
@@ -98,6 +121,9 @@ const WS_CLOSE_MAX_REASON_LENGTH = 123;
 const WS_ROUTE_PATTERN = /^\/api\/ws\/([^/]+)$/;
 const AUTH_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/auth$/;
 const META_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/meta$/;
+const LINKS_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/links$/;
+const LINK_KIND_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/links\/([^/]+)$/;
+const ACCESS_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/access$/;
 const FILE_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/files\/([^/]+)$/;
 
 const decodePathSegment = (value: string): string | null => {
@@ -185,6 +211,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   private sceneBytes: number | undefined;
   private auth: StoredAuth = createDefaultAuthState();
   private meta: StoredRoomMeta = createEmptyRoomMetaState();
+  private links: StoredRoomLinks = createDefaultRoomLinksState();
   private roomHash: string | undefined;
   private ipAuthFailures = new Map<string, FixedWindowState>();
   private ipUploads = new Map<string, FixedWindowState>();
@@ -199,14 +226,16 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       (env as Env & { MAX_SCENE_BYTES?: unknown }).MAX_SCENE_BYTES
     );
     ctx.blockConcurrencyWhile(async () => {
-      const [scene, auth, meta] = await Promise.all([
+      const [scene, auth, meta, links] = await Promise.all([
         loadSceneFromStorage(ctx.storage),
         loadAuthFromStorage(ctx.storage),
         loadRoomMetaFromStorage(ctx.storage),
+        loadRoomLinksFromStorage(ctx.storage),
       ]);
       this.scene = scene;
       this.auth = auth;
       this.meta = meta;
+      this.links = links;
       const storedRoomHash = await ctx.storage.get<string>(
         ROOM_HASH_STORAGE_KEY
       );
@@ -293,6 +322,21 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       }
       const method = request.method.toUpperCase();
       if (method === "GET") {
+        if (this.links.viewAccess === "link") {
+          return this.enqueue(async () => {
+            const roomHash = await this.getRoomHash(roomId);
+            const denied = await this.authorizeLinkAccess(
+              request,
+              roomHash,
+              "meta.get"
+            );
+            if (denied) {
+              await discardRequestBody(request);
+              return denied;
+            }
+            return jsonResponse(toRoomMeta(this.meta));
+          });
+        }
         return jsonResponse(toRoomMeta(this.meta));
       }
       if (method === "PUT") {
@@ -304,6 +348,74 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       await discardRequestBody(request);
       return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
         headers: { Allow: "GET, PUT" },
+      });
+    }
+
+    const linksMatch = LINKS_ROUTE_PATTERN.exec(url.pathname);
+    if (linksMatch) {
+      const roomId = decodePathSegment(linksMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method === "GET") {
+        return jsonResponse(toRoomLinksState(this.links));
+      }
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "GET" },
+      });
+    }
+
+    const linkKindMatch = LINK_KIND_ROUTE_PATTERN.exec(url.pathname);
+    if (linkKindMatch) {
+      const roomId = decodePathSegment(linkKindMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method !== "POST" && method !== "DELETE") {
+        await discardRequestBody(request);
+        return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+          headers: { Allow: "POST, DELETE" },
+        });
+      }
+      const kind = decodePathSegment(linkKindMatch[2]);
+      if (!isValidShareLinkKind(kind)) {
+        await discardRequestBody(request);
+        return errorResponse(
+          "INVALID_LINK_KIND",
+          "Link kind must be view or edit",
+          400
+        );
+      }
+      return this.enqueue(async () => {
+        const roomHash = await this.getRoomHash(roomId);
+        return method === "POST"
+          ? this.handlePostLink(request, roomHash, kind)
+          : this.handleDeleteLink(request, roomHash, kind);
+      });
+    }
+
+    const accessMatch = ACCESS_ROUTE_PATTERN.exec(url.pathname);
+    if (accessMatch) {
+      const roomId = decodePathSegment(accessMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method === "PUT") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handlePutAccess(request, roomHash);
+        });
+      }
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "PUT" },
       });
     }
 
@@ -321,7 +433,9 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       }
       const method = request.method.toUpperCase();
       if (method === "GET" || method === "HEAD") {
-        return this.handleGetFile(roomId, fileId, method === "HEAD");
+        return this.enqueue(async () =>
+          this.handleGetFile(request, roomId, fileId, method === "HEAD")
+        );
       }
       if (method === "PUT") {
         return this.enqueue(async () => {
@@ -376,21 +490,36 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     this.ctx.acceptWebSocket(server);
 
     const now = Date.now();
-    const role: SocketRole = this.auth.protected ? "viewer" : "editor";
+    const publicViewAccess = this.links.viewAccess === "public";
+    const role: SocketRole = publicViewAccess
+      ? this.auth.protected
+        ? "viewer"
+        : "editor"
+      : "viewer";
+    const grant: SocketGrant | null = publicViewAccess ? "public" : null;
     const attachment = createSocketAttachmentState(
       role,
       this.auth.authVersion,
       now,
-      ipHash
+      ipHash,
+      {
+        grant,
+        authDeadlineAt: publicViewAccess
+          ? null
+          : now + LINK_AUTH_DEADLINE_MS,
+      }
     );
     this.writeSocketState(server, attachment);
 
     try {
-      await this.ctx.storage.deleteAlarm();
+      const nextDeadline = await this.scheduleAuthDeadlineAlarm();
+      if (nextDeadline === null) {
+        await this.ctx.storage.deleteAlarm();
+      }
     } catch (error) {
       logError("persistence.failed", {
         roomHash,
-        operation: "deleteAlarm",
+        operation: "scheduleAlarm",
         error: getErrorMessage(error),
       });
     }
@@ -401,6 +530,32 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       connectionCount: this.ctx.getWebSockets().length,
     });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async scheduleAuthDeadlineAlarm(
+    exclude?: WebSocket,
+    nowMs = Date.now()
+  ): Promise<number | null> {
+    const deadlines: number[] = [];
+    for (const session of this.ctx.getWebSockets()) {
+      if (session === exclude) {
+        continue;
+      }
+      const state = this.readSocketState(session);
+      if (
+        state.grant === null &&
+        typeof state.authDeadlineAt === "number" &&
+        state.authDeadlineAt > nowMs
+      ) {
+        deadlines.push(state.authDeadlineAt);
+      }
+    }
+    if (deadlines.length === 0) {
+      return null;
+    }
+    const nextDeadline = Math.min(...deadlines);
+    await this.ctx.storage.setAlarm(nextDeadline);
+    return nextDeadline;
   }
 
   private writeSocketState(
@@ -417,6 +572,31 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
   }
 
+  private createInitialSocketState(now: number): SocketAttachmentState {
+    if (this.links.viewAccess === "public") {
+      return createSocketAttachmentState(
+        this.auth.protected ? "viewer" : "editor",
+        this.auth.authVersion,
+        now,
+        undefined,
+        { grant: "public", authDeadlineAt: null }
+      );
+    }
+    return createSocketAttachmentState(
+      "viewer",
+      this.auth.authVersion,
+      now,
+      undefined,
+      { grant: null, authDeadlineAt: now + LINK_AUTH_DEADLINE_MS }
+    );
+  }
+
+  /**
+   * Reconcile the hibernatable socket attachment against current auth/links
+   * state. Passphrase grants are tied to authVersion; link grants are tied to
+   * the per-kind token version counter. Sockets that lose every grant fall
+   * back to public access when allowed, otherwise remain unauthorized.
+   */
   private readSocketState(ws: WebSocket): SocketAttachmentState {
     let raw: unknown = null;
     try {
@@ -424,24 +604,111 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     } catch {
       raw = null;
     }
+    const now = Date.now();
     const hasValidAttachment = isSocketAttachmentState(raw);
-    const state: SocketAttachmentState = hasValidAttachment
-      ? { ...(raw as SocketAttachmentState) }
-      : createSocketAttachmentState(
-          this.auth.protected ? "viewer" : "editor",
-          this.auth.authVersion,
-          Date.now()
-        );
-    let changed = !hasValidAttachment;
-    if (state.authVersion !== this.auth.authVersion) {
-      if (this.auth.protected) {
-        state.role = "viewer";
+    let state: SocketAttachmentState;
+    let changed = false;
+    if (hasValidAttachment) {
+      state = { ...(raw as SocketAttachmentState) };
+    } else {
+      state = this.createInitialSocketState(now);
+      changed = true;
+    }
+
+    if (hasValidAttachment && state.grant === undefined) {
+      // Legacy attachment from before grant tracking: infer provenance.
+      if (!this.auth.protected && state.role === "editor") {
+        state.grant = "public";
+      } else if (this.auth.protected && state.role === "editor") {
+        state.grant = "passphrase";
+      } else {
+        state.grant = "public";
       }
+      state.grantVersion = undefined;
+      changed = true;
+    }
+    if (state.grant === undefined) {
+      state.grant = null;
+      changed = true;
+    }
+
+    const attachedAuthVersion = state.authVersion;
+    if (state.grant === "passphrase") {
+      if (
+        !this.auth.protected ||
+        attachedAuthVersion !== this.auth.authVersion
+      ) {
+        state.grant = null;
+        state.grantVersion = undefined;
+        changed = true;
+      }
+    } else if (state.grant === "edit-link") {
+      if (
+        !this.links.edit ||
+        state.grantVersion === undefined ||
+        state.grantVersion !== getShareLinkVersion(this.links, "edit")
+      ) {
+        state.grant = null;
+        state.grantVersion = undefined;
+        changed = true;
+      }
+    } else if (state.grant === "view-link") {
+      if (
+        !this.links.view ||
+        state.grantVersion === undefined ||
+        state.grantVersion !== getShareLinkVersion(this.links, "view")
+      ) {
+        state.grant = null;
+        state.grantVersion = undefined;
+        changed = true;
+      }
+    } else if (state.grant === "public") {
+      if (this.links.viewAccess !== "public") {
+        state.grant = null;
+        state.grantVersion = undefined;
+        changed = true;
+      }
+    }
+
+    if (state.grant === null && this.links.viewAccess === "public") {
+      state.grant = "public";
+      state.grantVersion = undefined;
+      changed = true;
+    }
+    if (
+      state.grant !== "edit-link" &&
+      state.grant !== "view-link" &&
+      state.grantVersion !== undefined
+    ) {
+      state.grantVersion = undefined;
+      changed = true;
+    }
+
+    const nextRole: SocketRole =
+      state.grant === null
+        ? "viewer"
+        : roleForGrant(state.grant, this.auth.protected);
+    if (state.role !== nextRole) {
+      state.role = nextRole;
+      changed = true;
+    }
+    if (state.authVersion !== this.auth.authVersion) {
       state.authVersion = this.auth.authVersion;
       changed = true;
     }
-    if (!this.auth.protected && state.role !== "editor") {
-      state.role = "editor";
+    if (state.grant === null) {
+      if (
+        state.authDeadlineAt === undefined ||
+        state.authDeadlineAt === null
+      ) {
+        state.authDeadlineAt = now + LINK_AUTH_DEADLINE_MS;
+        changed = true;
+      }
+    } else if (
+      state.authDeadlineAt !== undefined &&
+      state.authDeadlineAt !== null
+    ) {
+      state.authDeadlineAt = null;
       changed = true;
     }
     if (changed) {
@@ -544,6 +811,23 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       this.writeSocketState(ws, state);
     }
 
+    if (event.type === "auth") {
+      await this.handleWebSocketAuth(ws, state, event, roomHash);
+      return;
+    }
+
+    if (state.grant === null) {
+      if (event.type === "setup" || event.type === "elementChange") {
+        this.sendError(
+          ws,
+          "LINK_REQUIRED",
+          "A link token is required to access this room"
+        );
+      }
+      // Pointer/follow/viewport frames from unauthorized sockets are dropped.
+      return;
+    }
+
     if (event.type === "setup") {
       this.sendSafely(ws, this.serializeSceneChange(state.role));
       return;
@@ -557,14 +841,13 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       const payload = JSON.stringify({ type: event.type, data: event.data });
       for (const session of this.ctx.getWebSockets()) {
         if (session !== ws) {
+          const recipientState = this.readSocketState(session);
+          if (recipientState.grant === null) {
+            continue;
+          }
           this.sendSafely(session, payload);
         }
       }
-      return;
-    }
-
-    if (event.type === "auth") {
-      await this.handleWebSocketAuth(ws, state, event.token, roomHash);
       return;
     }
 
@@ -588,23 +871,62 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   private async handleWebSocketAuth(
     ws: WebSocket,
     state: SocketAttachmentState,
-    rawToken: string,
+    event:
+      | { type: "auth"; token: string }
+      | { type: "auth"; linkToken: string },
     roomHash: string | undefined
   ): Promise<void> {
-    if (!this.auth.protected) {
-      const now = Date.now();
-      state.role = "editor";
+    const isLinkMessage = "linkToken" in event;
+    const rawCredential = isLinkMessage ? event.linkToken : event.token;
+    const now = Date.now();
+
+    const completeAuth = (
+      decision: ReturnType<typeof resolveAccess>
+    ): void => {
+      state.role = decision.role ?? "viewer";
+      state.grant = decision.grant;
+      state.grantVersion =
+        decision.grantVersion === null ? undefined : decision.grantVersion;
       state.authVersion = this.auth.authVersion;
+      state.authDeadlineAt = null;
       state.rateLimit.authFailures = resetFixedWindowState(now);
       this.writeSocketState(ws, state);
       this.sendSafely(
         ws,
-        JSON.stringify({ type: "auth", protected: false, role: "editor" })
+        JSON.stringify({
+          type: "auth",
+          protected: this.auth.protected,
+          role: state.role,
+          viewAccess: this.links.viewAccess,
+        })
       );
+    };
+
+    // Backward compatible open-room behavior: on an unprotected public room
+    // any passphrase-style auth succeeds as editor. Preserve link provenance
+    // when the presented token actually matches an active link.
+    if (
+      !isLinkMessage &&
+      !this.auth.protected &&
+      this.links.viewAccess === "public"
+    ) {
+      const match = await resolveRoomCredential({ auth: this.auth, links: this.links }, rawCredential);
+      const decision = resolveAccess(
+        { protected: this.auth.protected, links: this.links },
+        match
+      );
+      completeAuth(decision.canView ? decision : resolveAccess(
+        { protected: this.auth.protected, links: this.links },
+        { kind: "none" }
+      ));
       return;
     }
 
-    if (isMalformedPassphraseInput(rawToken)) {
+    if (
+      !isLinkMessage &&
+      this.auth.protected &&
+      isMalformedPassphraseInput(rawCredential)
+    ) {
       this.sendError(
         ws,
         "INVALID_PASSPHRASE",
@@ -613,7 +935,6 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       return;
     }
 
-    const now = Date.now();
     const socketCheck = checkFixedWindowLimit(
       state.rateLimit.authFailures,
       AUTH_SOCKET_RATE_LIMIT.maxFailures,
@@ -647,10 +968,23 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       return;
     }
 
-    const valid = await verifyPassphrase(rawToken, this.auth.token);
-    if (!valid) {
-      state.role = "viewer";
-      state.authVersion = this.auth.authVersion;
+    const match: CredentialMatch = await resolveRoomCredential(
+      { auth: this.auth, links: this.links },
+      rawCredential
+    );
+    const acceptedMatch =
+      match.kind === "passphrase" ||
+      match.kind === "edit-link" ||
+      match.kind === "view-link";
+    const accepted =
+      acceptedMatch && (!isLinkMessage || match.kind !== "passphrase");
+    const decision = accepted
+      ? resolveAccess(
+          { protected: this.auth.protected, links: this.links },
+          match
+        )
+      : null;
+    if (!decision || !decision.canView) {
       state.rateLimit.authFailures = recordFixedWindowAttempt(
         state.rateLimit.authFailures,
         AUTH_SOCKET_RATE_LIMIT.windowMs,
@@ -668,18 +1002,15 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         source: "ws",
         socketFailures: state.rateLimit.authFailures.count,
       });
-      this.sendError(ws, "INVALID_TOKEN", "Invalid room passphrase");
+      if (isLinkMessage) {
+        this.sendError(ws, "INVALID_LINK", "Invalid room link token");
+      } else {
+        this.sendError(ws, "INVALID_TOKEN", "Invalid room passphrase");
+      }
       return;
     }
 
-    state.role = "editor";
-    state.authVersion = this.auth.authVersion;
-    state.rateLimit.authFailures = resetFixedWindowState(now);
-    this.writeSocketState(ws, state);
-    this.sendSafely(
-      ws,
-      JSON.stringify({ type: "auth", protected: true, role: "editor" })
-    );
+    completeAuth(decision);
   }
 
   private async handleElementChange(
@@ -786,6 +1117,9 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     this.sceneBytes = nextBytes;
     for (const session of this.ctx.getWebSockets()) {
       const sessionState = this.readSocketState(session);
+      if (sessionState.grant === null) {
+        continue;
+      }
       this.sendSafely(
         session,
         this.serializeSceneChange(sessionState.role)
@@ -793,7 +1127,113 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
   }
 
-  private async authorizeProtectedAction(
+  private async authorizeHttpCredential(
+    request: Request,
+    roomHash: string,
+    operation: string,
+    isAuthorized: (match: CredentialMatch, room: RoomAccessState) => boolean
+  ): Promise<Response | null> {
+    const clientIp =
+      request.headers.get("x-room-client-ip")?.trim() || "local";
+    const ipHash = await sha256Hex(clientIp);
+    const now = Date.now();
+    const ipCheck = checkFixedWindowLimit(
+      this.ipAuthFailures.get(ipHash),
+      AUTH_IP_RATE_LIMIT.maxFailures,
+      AUTH_IP_RATE_LIMIT.windowMs,
+      now
+    );
+    if (ipCheck.blocked) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil(ipCheck.retryAfterMs / 1000)
+      );
+      logEvent("auth.failure", {
+        roomHash,
+        source: "http",
+        operation,
+        reason: "throttled",
+      });
+      return errorResponse(
+        "RATE_LIMITED",
+        "Too many authentication attempts",
+        429,
+        { retryAfterSeconds }
+      );
+    }
+
+    const bearer = parseBearerToken(request.headers.get("Authorization"));
+    const auth = this.auth;
+    const links = this.links;
+    const room: RoomAccessState = { protected: auth.protected, links };
+    const match = await resolveRoomCredential({ auth, links }, bearer);
+    if (!isAuthorized(match, room)) {
+      const recorded = recordFixedWindowMapAttempt(
+        this.ipAuthFailures,
+        ipHash,
+        AUTH_IP_RATE_LIMIT.windowMs,
+        now
+      );
+      logEvent("auth.failure", {
+        roomHash,
+        source: "http",
+        operation,
+        attempts: recorded.count,
+      });
+      return errorResponse(
+        "INVALID_TOKEN",
+        "Invalid room passphrase",
+        401
+      );
+    }
+    return null;
+  }
+
+  private authorizeEditorAction(
+    request: Request,
+    roomHash: string,
+    operation: string
+  ): Promise<Response | null> {
+    return this.authorizeHttpCredential(
+      request,
+      roomHash,
+      operation,
+      (match) => match.kind === "passphrase" || match.kind === "edit-link"
+    );
+  }
+
+  /**
+   * Shared authorization for auth-mutation and link/access management
+   * endpoints. Fully open rooms allow anonymous management; otherwise the
+   * credential must resolve to the editor role under the current room state.
+   */
+  private async authorizeManagement(
+    request: Request,
+    roomHash: string,
+    operation: string
+  ): Promise<Response | null> {
+    const room: RoomAccessState = {
+      protected: this.auth.protected,
+      links: this.links,
+    };
+    if (!requiresEditorCredentialForManagement(room)) {
+      return null;
+    }
+    return this.authorizeHttpCredential(
+      request,
+      roomHash,
+      operation,
+      (match, currentRoom) => isManagementAuthorized(currentRoom, match)
+    );
+  }
+
+  /**
+   * Link-only view access check for HTTP callers. Any valid credential
+   * (passphrase, edit link, view link) grants read access; missing/wrong
+   * credentials return LINK_REQUIRED / INVALID_LINK and share the per-IP
+   * authentication failure throttle.
+   */
+  private async authorizeLinkAccess(
     request: Request,
     roomHash: string,
     operation: string
@@ -828,11 +1268,22 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     const bearer = parseBearerToken(request.headers.get("Authorization"));
-    let valid = false;
-    if (bearer !== null && !isMalformedPassphraseInput(bearer)) {
-      valid = await verifyPassphrase(bearer, this.auth.token);
+    if (bearer === null) {
+      return errorResponse(
+        "LINK_REQUIRED",
+        "A link token is required to access this room",
+        401
+      );
     }
-    if (!valid) {
+    const match = await resolveRoomCredential(
+      { auth: this.auth, links: this.links },
+      bearer
+    );
+    const decision = resolveAccess(
+      { protected: this.auth.protected, links: this.links },
+      match
+    );
+    if (!decision.canView) {
       const recorded = recordFixedWindowMapAttempt(
         this.ipAuthFailures,
         ipHash,
@@ -846,8 +1297,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         attempts: recorded.count,
       });
       return errorResponse(
-        "INVALID_TOKEN",
-        "Invalid room passphrase",
+        "INVALID_LINK",
+        "Invalid room link token",
         401
       );
     }
@@ -858,16 +1309,14 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     request: Request,
     roomHash: string
   ): Promise<Response> {
-    if (this.auth.protected) {
-      const denied = await this.authorizeProtectedAction(
-        request,
-        roomHash,
-        "auth.put"
-      );
-      if (denied) {
-        await discardRequestBody(request);
-        return denied;
-      }
+    const denied = await this.authorizeManagement(
+      request,
+      roomHash,
+      "auth.put"
+    );
+    if (denied) {
+      await discardRequestBody(request);
+      return denied;
     }
 
     let body: unknown;
@@ -924,7 +1373,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     this.auth = next;
-    this.broadcastSocketRoles("viewer");
+    this.reconcileSocketsAfterAuthChange();
     logEvent("auth.change", {
       roomHash,
       action: wasProtected ? "change" : "set",
@@ -941,19 +1390,19 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     request: Request,
     roomHash: string
   ): Promise<Response> {
-    if (!this.auth.protected) {
-      return jsonResponse(
-        { protected: false, authVersion: this.auth.authVersion },
-        200
-      );
-    }
-    const denied = await this.authorizeProtectedAction(
+    const denied = await this.authorizeManagement(
       request,
       roomHash,
       "auth.delete"
     );
     if (denied) {
       return denied;
+    }
+    if (!this.auth.protected) {
+      return jsonResponse(
+        { protected: false, authVersion: this.auth.authVersion },
+        200
+      );
     }
 
     const next = withoutPassphrase(this.auth, Date.now());
@@ -973,7 +1422,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     this.auth = next;
-    this.broadcastSocketRoles("editor");
+    this.reconcileSocketsAfterAuthChange();
     logEvent("auth.change", {
       roomHash,
       action: "remove",
@@ -984,6 +1433,165 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       { protected: false, authVersion: next.authVersion },
       200
     );
+  }
+
+  private async handlePostLink(
+    request: Request,
+    roomHash: string,
+    kind: "view" | "edit"
+  ): Promise<Response> {
+    await discardRequestBody(request);
+    const denied = await this.authorizeManagement(
+      request,
+      roomHash,
+      "links.create"
+    );
+    if (denied) {
+      return denied;
+    }
+
+    let token: string;
+    let tokenHash: string;
+    try {
+      token = generateShareLinkToken();
+      tokenHash = await hashShareLinkToken(token);
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "links.hash",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to generate share link",
+        500
+      );
+    }
+
+    const next = withShareLink(this.links, kind, tokenHash, Date.now());
+    try {
+      await this.ctx.storage.put(SHARE_LINKS_STORAGE_KEY, next);
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "links",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to persist share links",
+        500
+      );
+    }
+
+    this.applyRoomLinksChange(next);
+    logEvent("room.links_change", { roomHash, kind });
+    await this.ensureMetaRetentionAlarm(roomHash);
+    return jsonResponse(
+      { kind, token, state: toRoomLinksState(next) },
+      200
+    );
+  }
+
+  private async handleDeleteLink(
+    request: Request,
+    roomHash: string,
+    kind: "view" | "edit"
+  ): Promise<Response> {
+    await discardRequestBody(request);
+    const denied = await this.authorizeManagement(
+      request,
+      roomHash,
+      "links.delete"
+    );
+    if (denied) {
+      return denied;
+    }
+    if (this.links[kind] === null) {
+      return jsonResponse(toRoomLinksState(this.links), 200);
+    }
+
+    const next = withoutShareLink(this.links, kind);
+    try {
+      await this.ctx.storage.put(SHARE_LINKS_STORAGE_KEY, next);
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "links",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to persist share links",
+        500
+      );
+    }
+
+    this.applyRoomLinksChange(next);
+    logEvent("room.links_change", { roomHash, kind });
+    await this.ensureMetaRetentionAlarm(roomHash);
+    return jsonResponse(toRoomLinksState(next), 200);
+  }
+
+  private async handlePutAccess(
+    request: Request,
+    roomHash: string
+  ): Promise<Response> {
+    const earlyReturn = async (response: Response): Promise<Response> => {
+      await discardRequestBody(request);
+      return response;
+    };
+    const denied = await this.authorizeManagement(
+      request,
+      roomHash,
+      "access.put"
+    );
+    if (denied) {
+      return earlyReturn(denied);
+    }
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return errorResponse(
+        "INVALID_BODY",
+        'Request body must be a JSON object with viewAccess "public" or "link"',
+        400
+      );
+    }
+    const validation = validateViewAccessUpdate(body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+    if (validation.viewAccess === this.links.viewAccess) {
+      await this.ensureMetaRetentionAlarm(roomHash);
+      return jsonResponse(toRoomLinksState(this.links), 200);
+    }
+
+    const next = withViewAccess(this.links, validation.viewAccess);
+    try {
+      await this.ctx.storage.put(SHARE_LINKS_STORAGE_KEY, next);
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "links",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to persist room access",
+        500
+      );
+    }
+
+    this.applyRoomLinksChange(next);
+    logEvent("room.access_change", {
+      roomHash,
+      viewAccess: next.viewAccess,
+    });
+    await this.ensureMetaRetentionAlarm(roomHash);
+    return jsonResponse(toRoomLinksState(next), 200);
   }
 
   private async ensureMetaRetentionAlarm(roomHash: string): Promise<void> {
@@ -1011,6 +1619,10 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       updatedAt: meta.updatedAt,
     });
     for (const session of this.ctx.getWebSockets()) {
+      const state = this.readSocketState(session);
+      if (state.grant === null) {
+        continue;
+      }
       this.sendSafely(session, payload);
     }
   }
@@ -1027,7 +1639,16 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       errorResponse("INVALID_BODY", message, 400);
 
     if (this.auth.protected) {
-      const denied = await this.authorizeProtectedAction(
+      const denied = await this.authorizeEditorAction(
+        request,
+        roomHash,
+        "meta.put"
+      );
+      if (denied) {
+        return earlyReturn(denied);
+      }
+    } else if (this.links.viewAccess === "link") {
+      const denied = await this.authorizeLinkAccess(
         request,
         roomHash,
         "meta.put"
@@ -1131,11 +1752,22 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   }
 
   private async handleGetFile(
+    request: Request,
     roomId: string,
     fileId: string,
     headOnly: boolean
   ): Promise<Response> {
     const roomHash = await this.getRoomHash(roomId);
+    if (this.links.viewAccess === "link") {
+      const denied = await this.authorizeLinkAccess(
+        request,
+        roomHash,
+        headOnly ? "file.head" : "file.get"
+      );
+      if (denied) {
+        return denied;
+      }
+    }
     const key = buildFileKey(roomHash, fileId);
     const bucket = this.env.ROOM_FILES;
     try {
@@ -1200,7 +1832,16 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     if (this.auth.protected) {
-      const denied = await this.authorizeProtectedAction(
+      const denied = await this.authorizeEditorAction(
+        request,
+        roomHash,
+        "file.put"
+      );
+      if (denied) {
+        return earlyReturn(denied);
+      }
+    } else if (this.links.viewAccess === "link") {
+      const denied = await this.authorizeLinkAccess(
         request,
         roomHash,
         "file.put"
@@ -1380,29 +2021,93 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     return jsonResponse({ fileRef }, 201);
   }
 
-  private broadcastSocketRoles(role: SocketRole): void {
-    const authVersion = this.auth.authVersion;
+  private serializeAuthState(role: SocketRole): string {
+    return JSON.stringify({
+      type: "auth",
+      protected: this.auth.protected,
+      role,
+      viewAccess: this.links.viewAccess,
+    });
+  }
+
+  private serializeLinksState(state: StoredRoomLinks): string {
+    return JSON.stringify({ type: "links", ...toRoomLinksState(state) });
+  }
+
+  /**
+   * Re-evaluate every socket after a passphrase change. Sockets that still
+   * hold a valid grant (public, edit-link, view-link, or freshly validated
+   * passphrase) receive the per-socket auth state; unauthorized sockets are
+   * left to their auth deadline.
+   */
+  private reconcileSocketsAfterAuthChange(): void {
     for (const session of this.ctx.getWebSockets()) {
-      let raw: unknown = null;
-      try {
-        raw = session.deserializeAttachment();
-      } catch {
-        raw = null;
+      const state = this.readSocketState(session);
+      if (state.grant === null) {
+        continue;
       }
-      const state: SocketAttachmentState = isSocketAttachmentState(raw)
-        ? { ...raw }
-        : createSocketAttachmentState(role, authVersion, Date.now());
-      state.role = role;
-      state.authVersion = authVersion;
-      this.writeSocketState(session, state);
-      this.sendSafely(
-        session,
-        JSON.stringify({
-          type: "auth",
-          protected: this.auth.protected,
-          role,
-        })
-      );
+      this.sendSafely(session, this.serializeAuthState(state.role));
+    }
+  }
+
+  private snapshotSocketAccess(): Map<
+    WebSocket,
+    {
+      role: SocketRole;
+      grant: SocketGrant | null;
+      grantVersion: number | undefined;
+    }
+  > {
+    const snapshot = new Map<
+      WebSocket,
+      {
+        role: SocketRole;
+        grant: SocketGrant | null;
+        grantVersion: number | undefined;
+      }
+    >();
+    for (const session of this.ctx.getWebSockets()) {
+      const state = this.readSocketState(session);
+      snapshot.set(session, {
+        role: state.role,
+        grant: state.grant ?? null,
+        grantVersion: state.grantVersion,
+      });
+    }
+    return snapshot;
+  }
+
+  /**
+   * Apply a persisted links/access transition: re-evaluate every socket
+   * against the new state, broadcast the links message to authorized sockets,
+   * notify sockets whose role/grant changed, and close sockets that no longer
+   * have view access with LINK_REQUIRED / 4403.
+   */
+  private applyRoomLinksChange(next: StoredRoomLinks): void {
+    const before = this.snapshotSocketAccess();
+    this.links = next;
+    const linksPayload = this.serializeLinksState(next);
+    for (const session of this.ctx.getWebSockets()) {
+      const after = this.readSocketState(session);
+      if (after.grant === null) {
+        this.sendError(
+          session,
+          "LINK_REQUIRED",
+          "A link token is required to access this room"
+        );
+        this.closeSafely(session, 4403, "LINK_REQUIRED");
+        continue;
+      }
+      this.sendSafely(session, linksPayload);
+      const previous = before.get(session);
+      if (
+        !previous ||
+        previous.role !== after.role ||
+        previous.grant !== after.grant ||
+        previous.grantVersion !== after.grantVersion
+      ) {
+        this.sendSafely(session, this.serializeAuthState(after.role));
+      }
     }
   }
 
@@ -1494,7 +2199,10 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       connectionCount: this.ctx.getWebSockets().length,
     });
     try {
-      await this.ctx.storage.setAlarm(Date.now() + ROOM_RETENTION_MS);
+      const nextDeadline = await this.scheduleAuthDeadlineAlarm(ws);
+      if (nextDeadline === null) {
+        await this.ctx.storage.setAlarm(Date.now() + ROOM_RETENTION_MS);
+      }
     } catch (error) {
       logError("persistence.failed", {
         roomHash: this.roomHash,
@@ -1514,8 +2222,28 @@ export class ExcalidrawWebSocketServer extends DurableObject {
 
   async alarm(): Promise<void> {
     await this.enqueue(async () => {
-      if (this.ctx.getWebSockets().length > 0) {
-        await this.ctx.storage.setAlarm(Date.now() + ROOM_RETENTION_MS);
+      const now = Date.now();
+      const sockets = this.ctx.getWebSockets();
+      if (sockets.length > 0) {
+        for (const session of sockets) {
+          const state = this.readSocketState(session);
+          if (
+            state.grant === null &&
+            typeof state.authDeadlineAt === "number" &&
+            now >= state.authDeadlineAt
+          ) {
+            this.sendError(
+              session,
+              "LINK_REQUIRED",
+              "A link token is required to access this room"
+            );
+            this.closeSafely(session, 4403, "LINK_REQUIRED");
+          }
+        }
+        const nextDeadline = await this.scheduleAuthDeadlineAlarm(undefined, now);
+        if (nextDeadline === null) {
+          await this.ctx.storage.setAlarm(now + ROOM_RETENTION_MS);
+        }
         return;
       }
       const roomHash =
@@ -1543,6 +2271,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       this.sceneBytes = undefined;
       this.auth = createDefaultAuthState();
       this.meta = createEmptyRoomMetaState();
+      this.links = createDefaultRoomLinksState();
       this.roomHash = undefined;
       this.ipAuthFailures.clear();
       this.ipUploads.clear();

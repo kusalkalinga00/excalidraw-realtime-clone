@@ -135,6 +135,54 @@ app.all("/api/rooms/:roomId/meta", async (c) => {
   return forwardRequestToRoom(c, roomId.roomId);
 });
 
+app.all("/api/rooms/:roomId/links", async (c) => {
+  const roomId = validateRoomId(c.req.param("roomId"));
+  if (!roomId.ok) {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
+  }
+  const method = c.req.method.toUpperCase();
+  if (method !== "GET") {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+      headers: { Allow: "GET" },
+    });
+  }
+  return forwardRequestToRoom(c, roomId.roomId);
+});
+
+app.all("/api/rooms/:roomId/links/:kind", async (c) => {
+  const roomId = validateRoomId(c.req.param("roomId"));
+  if (!roomId.ok) {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
+  }
+  const method = c.req.method.toUpperCase();
+  if (method !== "POST" && method !== "DELETE") {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+      headers: { Allow: "POST, DELETE" },
+    });
+  }
+  return forwardRequestToRoom(c, roomId.roomId);
+});
+
+app.all("/api/rooms/:roomId/access", async (c) => {
+  const roomId = validateRoomId(c.req.param("roomId"));
+  if (!roomId.ok) {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
+  }
+  const method = c.req.method.toUpperCase();
+  if (method !== "PUT") {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+      headers: { Allow: "PUT" },
+    });
+  }
+  return forwardRequestToRoom(c, roomId.roomId);
+});
+
 app.all("/api/rooms/:roomId/files/:fileId", async (c) => {
   const roomId = validateRoomId(c.req.param("roomId"));
   if (!roomId.ok) {

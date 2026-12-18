@@ -207,10 +207,20 @@ interface Waiter {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+interface SocketCloseInfo {
+  code: number;
+  reason: string;
+}
+
 class TestSocket {
   private readonly messages: WireServerMessage[] = [];
   private readonly waiters: Waiter[] = [];
   private readonly ws: WebSocket;
+  private closeInfo: SocketCloseInfo | null = null;
+  private readonly closeWaiters: Array<{
+    resolve: (info: SocketCloseInfo) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
 
   constructor(ws: WebSocket) {
     this.ws = ws;
@@ -224,6 +234,33 @@ class TestSocket {
       } catch {
         // ignore unparseable frames
       }
+    });
+    ws.addEventListener("close", (event) => {
+      const info: SocketCloseInfo = { code: event.code, reason: event.reason };
+      this.closeInfo = info;
+      for (const waiter of this.closeWaiters.splice(0)) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(info);
+      }
+    });
+  }
+
+  waitForClose(timeoutMs = 3000): Promise<SocketCloseInfo> {
+    if (this.closeInfo) {
+      return Promise.resolve(this.closeInfo);
+    }
+    return new Promise<SocketCloseInfo>((resolveClose, rejectClose) => {
+      const waiter = {
+        resolve: resolveClose,
+        timer: setTimeout(() => {
+          const index = this.closeWaiters.indexOf(waiter);
+          if (index >= 0) {
+            this.closeWaiters.splice(index, 1);
+          }
+          rejectClose(new Error("Timed out waiting for WebSocket close"));
+        }, timeoutMs),
+      };
+      this.closeWaiters.push(waiter);
     });
   }
 
@@ -405,6 +442,7 @@ type ElementChangeMessage = Extract<
   { type: "elementChange" }
 >;
 type MetaMessage = Extract<ServerMessage, { type: "meta" }>;
+type LinksMessage = Extract<ServerMessage, { type: "links" }>;
 type ErrorMessage = Extract<ServerMessage, { type: "error" }>;
 
 const requestSetup = async (
@@ -441,6 +479,14 @@ const nextError = async (socket: TestSocket): Promise<ErrorMessage> => {
   return message as ErrorMessage;
 };
 
+const nextLinks = async (socket: TestSocket): Promise<LinksMessage> => {
+  const message = await socket.nextMessage(
+    (candidate) => candidate.type === "links"
+  );
+  assert.equal(message.type, "links");
+  return message as LinksMessage;
+};
+
 const expectErrorCode = async (
   socket: TestSocket,
   code: string
@@ -460,6 +506,18 @@ const roomMetaUrl = (roomId: string): string =>
 
 const roomFileUrl = (roomId: string, fileId: string): string =>
   `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}`;
+
+const roomLinksUrl = (roomId: string): string =>
+  `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/links`;
+
+const roomLinkKindUrl = (
+  roomId: string,
+  kind: string
+): string =>
+  `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/links/${encodeURIComponent(kind)}`;
+
+const roomAccessUrl = (roomId: string): string =>
+  `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/access`;
 
 const readJson = async <T = Record<string, unknown>>(
   response: Response
@@ -501,8 +559,61 @@ const deleteAuth = (roomId: string, bearer?: string): Promise<Response> => {
 const getAuth = (roomId: string): Promise<Response> =>
   fetch(roomAuthUrl(roomId));
 
-const getMeta = (roomId: string): Promise<Response> =>
-  fetch(roomMetaUrl(roomId));
+const getMeta = (roomId: string, bearer?: string): Promise<Response> => {
+  const headers: Record<string, string> = {};
+  if (bearer !== undefined) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+  return fetch(roomMetaUrl(roomId), { headers });
+};
+
+const getLinks = (roomId: string): Promise<Response> =>
+  fetch(roomLinksUrl(roomId));
+
+const createLink = (
+  roomId: string,
+  kind: string,
+  bearer?: string
+): Promise<Response> => {
+  const headers: Record<string, string> = {};
+  if (bearer !== undefined) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+  return fetch(roomLinkKindUrl(roomId, kind), { method: "POST", headers });
+};
+
+const deleteLink = (
+  roomId: string,
+  kind: string,
+  bearer?: string
+): Promise<Response> => {
+  const headers: Record<string, string> = {};
+  if (bearer !== undefined) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+  return fetch(roomLinkKindUrl(roomId, kind), {
+    method: "DELETE",
+    headers,
+  });
+};
+
+const setViewAccess = (
+  roomId: string,
+  viewAccess: string,
+  bearer?: string
+): Promise<Response> => {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (bearer !== undefined) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+  return fetch(roomAccessUrl(roomId), {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ viewAccess }),
+  });
+};
 
 const setMeta = (
   roomId: string,
@@ -561,9 +672,15 @@ const uploadFile = (
 const fetchFile = (
   roomId: string,
   fileId: string,
-  method: "GET" | "HEAD" = "GET"
-): Promise<Response> =>
-  fetch(roomFileUrl(roomId, fileId), { method });
+  method: "GET" | "HEAD" = "GET",
+  bearer?: string
+): Promise<Response> => {
+  const headers: Record<string, string> = {};
+  if (bearer !== undefined) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+  return fetch(roomFileUrl(roomId, fileId), { method, headers });
+};
 
 const sampleBytes = (seed: number, length = 32): Uint8Array => {
   const bytes = new Uint8Array(length);
@@ -2736,6 +2853,1135 @@ const tests: TestDefinition[] = [
         "expected scene.too_large log entry"
       );
       assert.ok(output.includes(`"maxBytes":${TEST_SCENE_CAP_BYTES}`));
+    },
+  },
+  {
+    name: "share link lifecycle: create/rotate/revoke, validation, auth, and open-room management",
+    run: async () => {
+      const room = uniqueRoom("links-lifecycle");
+      const initialLinks = await getLinks(room);
+      assert.equal(initialLinks.status, 200);
+      assert.match(
+        initialLinks.headers.get("content-type") ?? "",
+        /application\/json/
+      );
+      assert.deepEqual(await readJson(initialLinks), {
+        viewAccess: "public",
+        links: {
+          view: { active: false, createdAt: null },
+          edit: { active: false, createdAt: null },
+        },
+      });
+
+      const wrongCollectionMethod = await fetch(roomLinksUrl(room), {
+        method: "POST",
+      });
+      assert.equal(wrongCollectionMethod.status, 405);
+      assert.equal(wrongCollectionMethod.headers.get("allow"), "GET");
+      assert.equal(
+        (await readJson<{ code: string }>(wrongCollectionMethod)).code,
+        "METHOD_NOT_ALLOWED"
+      );
+
+      const wrongKindMethod = await fetch(roomLinkKindUrl(room, "view"));
+      assert.equal(wrongKindMethod.status, 405);
+      assert.equal(wrongKindMethod.headers.get("allow"), "POST, DELETE");
+      await wrongKindMethod.arrayBuffer();
+
+      const wrongAccessMethod = await fetch(roomAccessUrl(room), {
+        method: "POST",
+      });
+      assert.equal(wrongAccessMethod.status, 405);
+      assert.equal(wrongAccessMethod.headers.get("allow"), "PUT");
+      await wrongAccessMethod.arrayBuffer();
+
+      for (const kind of ["owner", "VIEW", ""]) {
+        if (kind === "") {
+          continue;
+        }
+        const badKind = await createLink(room, kind);
+        assert.equal(badKind.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(badKind)).code,
+          "INVALID_LINK_KIND"
+        );
+      }
+
+      const longRoom = "a".repeat(PROTOCOL_LIMITS.maxIdLength + 1);
+      for (const url of [
+        `${baseUrl()}/api/rooms/${longRoom}/links`,
+        `${baseUrl()}/api/rooms/${longRoom}/links/view`,
+        `${baseUrl()}/api/rooms/${longRoom}/access`,
+      ]) {
+        const badRoom = await fetch(url);
+        assert.equal(badRoom.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(badRoom)).code,
+          "INVALID_ROOM_ID"
+        );
+      }
+
+      // Fully open room: anyone may create links without a bearer.
+      const createdView = await createLink(room, "view");
+      assert.equal(createdView.status, 200);
+      const viewBody = await readJson<{
+        kind: string;
+        token: string;
+        state: {
+          viewAccess: string;
+          links: {
+            view: { active: boolean; createdAt: number | null };
+            edit: { active: boolean; createdAt: number | null };
+          };
+        };
+      }>(createdView);
+      assert.equal(viewBody.kind, "view");
+      assert.equal(viewBody.state.viewAccess, "public");
+      assert.equal(viewBody.state.links.view.active, true);
+      assert.equal(typeof viewBody.state.links.view.createdAt, "number");
+      assert.equal(viewBody.state.links.edit.active, false);
+      const viewToken1 = viewBody.token;
+      assert.match(viewToken1, /^[A-Za-z0-9_-]{43}$/);
+
+      const fetchedAfterView = await getLinks(room);
+      assert.equal(fetchedAfterView.status, 200);
+      const fetchedLinksText = await fetchedAfterView.text();
+      assert.ok(!fetchedLinksText.includes(viewToken1));
+      const fetchedLinks = JSON.parse(fetchedLinksText) as {
+        viewAccess: string;
+        links: {
+          view: { active: boolean; createdAt: number | null };
+          edit: { active: boolean; createdAt: number | null };
+        };
+      };
+      assert.deepEqual(fetchedLinks, viewBody.state);
+
+      const createdEdit = await createLink(room, "edit");
+      assert.equal(createdEdit.status, 200);
+      const editBody = await readJson<{
+        kind: string;
+        token: string;
+        state: typeof viewBody.state;
+      }>(createdEdit);
+      assert.equal(editBody.kind, "edit");
+      const editToken1 = editBody.token;
+      assert.match(editToken1, /^[A-Za-z0-9_-]{43}$/);
+      assert.notEqual(editToken1, viewToken1);
+      assert.equal(editBody.state.links.edit.active, true);
+      assert.equal(editBody.state.links.view.active, true);
+
+      // Editing links now requires an editor credential.
+      const noBearer = await createLink(room, "view");
+      assert.equal(noBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noBearer)).code,
+        "INVALID_TOKEN"
+      );
+      const wrongBearer = await createLink(room, "view", "wrong-edit-token");
+      assert.equal(wrongBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongBearer)).code,
+        "INVALID_TOKEN"
+      );
+
+      // Rotate the view link with the edit token.
+      const rotatedView = await createLink(room, "view", editToken1);
+      assert.equal(rotatedView.status, 200);
+      const rotatedViewBody = await readJson<{
+        token: string;
+        state: typeof viewBody.state;
+      }>(rotatedView);
+      assert.notEqual(rotatedViewBody.token, viewToken1);
+      assert.match(rotatedViewBody.token, /^[A-Za-z0-9_-]{43}$/);
+      assert.equal(rotatedViewBody.state.links.view.active, true);
+
+      // Rotate the edit link; the previous edit token loses management access.
+      const rotatedEdit = await createLink(room, "edit", editToken1);
+      assert.equal(rotatedEdit.status, 200);
+      const rotatedEditBody = await readJson<{
+        token: string;
+        state: typeof viewBody.state;
+      }>(rotatedEdit);
+      const editToken2 = rotatedEditBody.token;
+      assert.notEqual(editToken2, editToken1);
+      const staleEdit = await deleteLink(room, "view", editToken1);
+      assert.equal(staleEdit.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(staleEdit)).code,
+        "INVALID_TOKEN"
+      );
+
+      const deletedView = await deleteLink(room, "view", editToken2);
+      assert.equal(deletedView.status, 200);
+      const deletedViewState = await readJson<typeof viewBody.state>(deletedView);
+      assert.equal(deletedViewState.links.view.active, false);
+      assert.equal(deletedViewState.links.view.createdAt, null);
+      assert.equal(deletedViewState.links.edit.active, true);
+      const deletedAgain = await deleteLink(room, "view", editToken2);
+      assert.equal(deletedAgain.status, 200);
+      assert.deepEqual(await readJson(deletedAgain), deletedViewState);
+
+      // Access switching with an edit token and validation failures.
+      const noAccessBearer = await setViewAccess(room, "link");
+      assert.equal(noAccessBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noAccessBearer)).code,
+        "INVALID_TOKEN"
+      );
+      const badAccessValue = await setViewAccess(room, "private", editToken2);
+      assert.equal(badAccessValue.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badAccessValue)).code,
+        "INVALID_BODY"
+      );
+      const badAccessShape = await fetch(roomAccessUrl(room), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${editToken2}`,
+        },
+        body: JSON.stringify({ access: "link" }),
+      });
+      assert.equal(badAccessShape.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badAccessShape)).code,
+        "INVALID_BODY"
+      );
+      const badAccessJson = await fetch(roomAccessUrl(room), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${editToken2}`,
+        },
+        body: "{not-json",
+      });
+      assert.equal(badAccessJson.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badAccessJson)).code,
+        "INVALID_BODY"
+      );
+      const switchToLink = await setViewAccess(room, "link", editToken2);
+      assert.equal(switchToLink.status, 200);
+      const linkState = await readJson<typeof viewBody.state>(switchToLink);
+      assert.equal(linkState.viewAccess, "link");
+      assert.equal(linkState.links.edit.active, true);
+      const switchBack = await setViewAccess(room, "public", editToken2);
+      assert.equal(switchBack.status, 200);
+      assert.equal(
+        (await readJson<typeof viewBody.state>(switchBack)).viewAccess,
+        "public"
+      );
+
+      // Protected room: creating/revoking links requires passphrase or edit token.
+      const protectedRoom = uniqueRoom("links-protected");
+      const passphrase = "links protected passphrase";
+      const protect = await setAuth(protectedRoom, passphrase);
+      assert.equal(protect.status, 200);
+      const protectedNoBearer = await createLink(protectedRoom, "view");
+      assert.equal(protectedNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(protectedNoBearer)).code,
+        "INVALID_TOKEN"
+      );
+      const protectedCreate = await createLink(
+        protectedRoom,
+        "view",
+        passphrase
+      );
+      assert.equal(protectedCreate.status, 200);
+      const protectedViewToken = (
+        await readJson<{ token: string }>(protectedCreate)
+      ).token;
+      const protectedEditCreate = await createLink(
+        protectedRoom,
+        "edit",
+        passphrase
+      );
+      assert.equal(protectedEditCreate.status, 200);
+      const protectedEditToken = (
+        await readJson<{ token: string }>(protectedEditCreate)
+      ).token;
+      const protectedRevoke = await deleteLink(
+        protectedRoom,
+        "view",
+        protectedEditToken
+      );
+      assert.equal(protectedRevoke.status, 200);
+      assert.equal(
+        (await readJson<typeof viewBody.state>(protectedRevoke)).links.view
+          .active,
+        false
+      );
+      assert.ok(protectedViewToken.length > 0);
+    },
+  },
+  {
+    name: "management auth requires an editor-resolving credential for auth and link endpoints",
+    run: async () => {
+      // (a) Unprotected link-only room: outsiders cannot set a passphrase;
+      // a view token resolves to editor there and may manage/set auth.
+      const openLinkRoom = uniqueRoom("management-open-link-only");
+      const openViewCreate = await createLink(openLinkRoom, "view");
+      assert.equal(openViewCreate.status, 200);
+      const openViewToken = (
+        await readJson<{ token: string }>(openViewCreate)
+      ).token;
+      assert.equal((await setViewAccess(openLinkRoom, "link")).status, 200);
+
+      const noCredSet = await setAuth(
+        openLinkRoom,
+        "outsider passphrase"
+      );
+      assert.equal(noCredSet.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredSet)).code,
+        "INVALID_TOKEN"
+      );
+      const noCredDelete = await deleteAuth(openLinkRoom);
+      assert.equal(noCredDelete.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredDelete)).code,
+        "INVALID_TOKEN"
+      );
+      const noCredCreate = await createLink(openLinkRoom, "edit");
+      assert.equal(noCredCreate.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredCreate)).code,
+        "INVALID_TOKEN"
+      );
+      const noCredDeleteLink = await deleteLink(openLinkRoom, "view");
+      assert.equal(noCredDeleteLink.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredDeleteLink)).code,
+        "INVALID_TOKEN"
+      );
+      const noCredAccess = await setViewAccess(openLinkRoom, "public");
+      assert.equal(noCredAccess.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredAccess)).code,
+        "INVALID_TOKEN"
+      );
+      const wrongSet = await setAuth(
+        openLinkRoom,
+        "outsider passphrase",
+        "wrong-management-credential"
+      );
+      assert.equal(wrongSet.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongSet)).code,
+        "INVALID_TOKEN"
+      );
+      const authStillUnprotected = await getAuth(openLinkRoom);
+      assert.equal(authStillUnprotected.status, 200);
+      assert.deepEqual(await readJson(authStillUnprotected), {
+        protected: false,
+      });
+
+      const viewCreateEdit = await createLink(
+        openLinkRoom,
+        "edit",
+        openViewToken
+      );
+      assert.equal(viewCreateEdit.status, 200);
+      const openEditToken = (
+        await readJson<{ token: string }>(viewCreateEdit)
+      ).token;
+      const viewAccessSwitch = await setViewAccess(
+        openLinkRoom,
+        "link",
+        openViewToken
+      );
+      assert.equal(viewAccessSwitch.status, 200);
+      const viewSetAuth = await setAuth(
+        openLinkRoom,
+        "view holder passphrase",
+        openViewToken
+      );
+      assert.equal(viewSetAuth.status, 200);
+      const authNowProtected = await getAuth(openLinkRoom);
+      assert.equal(authNowProtected.status, 200);
+      assert.deepEqual(await readJson(authNowProtected), { protected: true });
+
+      // (b) Protected link-only room: the view token is now a viewer and
+      // cannot manage access or links; the edit token/passphrase can.
+      const viewerAccessDenied = await setViewAccess(
+        openLinkRoom,
+        "public",
+        openViewToken
+      );
+      assert.equal(viewerAccessDenied.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(viewerAccessDenied)).code,
+        "INVALID_TOKEN"
+      );
+      const viewerCreateDenied = await createLink(
+        openLinkRoom,
+        "edit",
+        openViewToken
+      );
+      assert.equal(viewerCreateDenied.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(viewerCreateDenied)).code,
+        "INVALID_TOKEN"
+      );
+      const editManage = await setViewAccess(
+        openLinkRoom,
+        "link",
+        openEditToken
+      );
+      assert.equal(editManage.status, 200);
+
+      // (c) Fully open rooms still allow anonymous link creation and
+      // anonymous passphrase setting.
+      const openLinksRoom = uniqueRoom("management-open-links");
+      const anonymousView = await createLink(openLinksRoom, "view");
+      assert.equal(anonymousView.status, 200);
+      await anonymousView.arrayBuffer();
+      const anonymousEdit = await createLink(openLinksRoom, "edit");
+      assert.equal(anonymousEdit.status, 200);
+      await anonymousEdit.arrayBuffer();
+
+      const openAuthRoom = uniqueRoom("management-open-auth");
+      const anonymousSet = await setAuth(
+        openAuthRoom,
+        "anonymous passphrase"
+      );
+      assert.equal(anonymousSet.status, 200);
+      const openAuthAfter = await getAuth(openAuthRoom);
+      assert.equal(openAuthAfter.status, 200);
+      assert.deepEqual(await readJson(openAuthAfter), { protected: true });
+    },
+  },
+  {
+    name: "edit link unlocks protected WS editing and HTTP meta/file, rotation downgrades live socket",
+    run: async () => {
+      const room = uniqueRoom("edit-link-flow");
+      const passphrase = "edit link passphrase";
+      const protect = await setAuth(room, passphrase);
+      assert.equal(protect.status, 200);
+
+      const createDenied = await createLink(room, "edit");
+      assert.equal(createDenied.status, 401);
+      await createDenied.arrayBuffer();
+      const createEdit = await createLink(room, "edit", passphrase);
+      assert.equal(createEdit.status, 200);
+      const editToken1 = (
+        await readJson<{ token: string }>(createEdit)
+      ).token;
+
+      const passphraseSocket = track(await connect(port, room));
+      await requestSetup(passphraseSocket);
+      passphraseSocket.sendJson({ type: "auth", token: passphrase });
+      await nextAuthState(passphraseSocket, {
+        protected: true,
+        role: "editor",
+      });
+
+      const editSocket = track(await connect(port, room));
+      const viewerSnapshot = await requestSetup(editSocket);
+      assert.deepEqual(viewerSnapshot.auth, {
+        protected: true,
+        role: "viewer",
+      });
+      editSocket.sendJson({ type: "auth", linkToken: editToken1 });
+      const editAuth = await nextAuthState(editSocket, {
+        protected: true,
+        role: "editor",
+      });
+      assert.equal(editAuth.viewAccess, "public");
+      const editorSnapshot = await requestSetup(editSocket);
+      assert.deepEqual(editorSnapshot.auth, {
+        protected: true,
+        role: "editor",
+      });
+
+      editSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("edit-link-element")],
+      });
+      const elementPredicate = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" &&
+        message.data.some((element) => element.id === "edit-link-element");
+      const [passphraseBroadcast, editBroadcast] = await Promise.all([
+        passphraseSocket.nextMessage(elementPredicate),
+        editSocket.nextMessage(elementPredicate),
+      ]);
+      assert.equal(passphraseBroadcast.type, "elementChange");
+      assert.equal(editBroadcast.type, "elementChange");
+      if (
+        passphraseBroadcast.type === "elementChange" &&
+        editBroadcast.type === "elementChange"
+      ) {
+        assert.equal(passphraseBroadcast.auth?.role, "editor");
+        assert.equal(editBroadcast.auth?.role, "editor");
+        assert.equal(editBroadcast.revision, 1);
+      }
+
+      // HTTP meta PUT and file PUT accept the edit link on the protected room.
+      const metaPut = await setMeta(room, "Edit link board", editToken1);
+      assert.equal(metaPut.status, 200);
+      assert.equal(
+        (await readJson<{ name: string | null }>(metaPut)).name,
+        "Edit link board"
+      );
+      const bytes = sampleBytes(31, 24);
+      const editUpload = await uploadFile(room, "edit-link-file", bytes, {
+        bearer: editToken1,
+        created: 1700000000500,
+        version: 1,
+      });
+      assert.equal(editUpload.status, 201);
+      await editUpload.arrayBuffer();
+      const downloaded = await fetchFile(room, "edit-link-file");
+      assert.equal(downloaded.status, 200);
+      assert.deepEqual(new Uint8Array(await downloaded.arrayBuffer()), bytes);
+
+      // Rotate the edit link; the live edit-link socket is downgraded to viewer.
+      const rotate = await createLink(room, "edit", passphrase);
+      assert.equal(rotate.status, 200);
+      const editToken2 = (await readJson<{ token: string }>(rotate)).token;
+      assert.notEqual(editToken2, editToken1);
+
+      const [linksForEdit, linksForPassphrase] = await Promise.all([
+        nextLinks(editSocket),
+        nextLinks(passphraseSocket),
+      ]);
+      assert.equal(linksForEdit.type, "links");
+      assert.equal(linksForPassphrase.type, "links");
+      assert.equal(linksForEdit.viewAccess, "public");
+      assert.equal(linksForEdit.links.edit.active, true);
+      await nextAuthState(editSocket, { protected: true, role: "viewer" });
+
+      editSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("stale-edit-link-element")],
+      });
+      await expectErrorCode(editSocket, "READ_ONLY");
+      await passphraseSocket.expectNoMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) => element.id === "stale-edit-link-element"
+          )
+      );
+
+      // Old edit link no longer authorizes HTTP meta PUT; the new one does.
+      const staleMetaPut = await setMeta(room, "Stale board", editToken1);
+      assert.equal(staleMetaPut.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(staleMetaPut)).code,
+        "INVALID_TOKEN"
+      );
+      const newMetaPut = await setMeta(room, "Rotated board", editToken2);
+      assert.equal(newMetaPut.status, 200);
+
+      const freshSocket = track(await connect(port, room));
+      await requestSetup(freshSocket);
+      freshSocket.sendJson({ type: "auth", linkToken: editToken1 });
+      await expectErrorCode(freshSocket, "INVALID_LINK");
+      freshSocket.sendJson({ type: "auth", linkToken: editToken2 });
+      await nextAuthState(freshSocket, {
+        protected: true,
+        role: "editor",
+      });
+      const freshSnapshot = await requestSetup(freshSocket);
+      assert.equal(freshSnapshot.auth?.role, "editor");
+
+      // Revoking the edit link downgrades its live socket to viewer too.
+      const revoke = await deleteLink(room, "edit", passphrase);
+      assert.equal(revoke.status, 200);
+      assert.equal(
+        (await readJson<{ links: { edit: { active: boolean } } }>(revoke))
+          .links.edit.active,
+        false
+      );
+      await nextLinks(freshSocket);
+      await nextAuthState(freshSocket, { protected: true, role: "viewer" });
+      freshSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("revoked-edit-element")],
+      });
+      await expectErrorCode(freshSocket, "READ_ONLY");
+
+      // Passphrase editor still works after edit-link revocation.
+      passphraseSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("passphrase-still-editor")],
+      });
+      const passphraseStill = await passphraseSocket.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) => element.id === "passphrase-still-editor"
+          )
+      );
+      assert.equal(passphraseStill.type, "elementChange");
+    },
+  },
+  {
+    name: "link-only room: WS and HTTP credentials, no unauthorized broadcasts, view token read-only, close on switch",
+    run: async () => {
+      const room = uniqueRoom("link-only");
+      const passphrase = "link only passphrase";
+      assert.equal((await setAuth(room, passphrase)).status, 200);
+      const viewCreate = await createLink(room, "view", passphrase);
+      assert.equal(viewCreate.status, 200);
+      const viewToken = (await readJson<{ token: string }>(viewCreate)).token;
+      const editCreate = await createLink(room, "edit", passphrase);
+      assert.equal(editCreate.status, 200);
+      const editToken = (await readJson<{ token: string }>(editCreate)).token;
+
+      const liveView = track(await connect(port, room));
+      await requestSetup(liveView);
+      liveView.sendJson({ type: "auth", linkToken: viewToken });
+      await nextAuthState(liveView, { protected: true, role: "viewer" });
+      const liveEditor = track(await connect(port, room));
+      await requestSetup(liveEditor);
+      liveEditor.sendJson({ type: "auth", token: passphrase });
+      await nextAuthState(liveEditor, { protected: true, role: "editor" });
+
+      // An uncredentialed live socket is closed when viewAccess switches to link.
+      const doomed = track(await connect(port, room));
+      const doomedSnapshot = await requestSetup(doomed);
+      assert.deepEqual(doomedSnapshot.auth, {
+        protected: true,
+        role: "viewer",
+      });
+      const switchLink = await setViewAccess(room, "link", passphrase);
+      assert.equal(switchLink.status, 200);
+      const switchState = await readJson<{
+        viewAccess: string;
+        links: {
+          view: { active: boolean; createdAt: number | null };
+          edit: { active: boolean; createdAt: number | null };
+        };
+      }>(switchLink);
+      assert.equal(switchState.viewAccess, "link");
+      const [viewLinks, editorLinks] = await Promise.all([
+        nextLinks(liveView),
+        nextLinks(liveEditor),
+      ]);
+      assert.equal(viewLinks.viewAccess, "link");
+      assert.equal(editorLinks.viewAccess, "link");
+      await expectErrorCode(doomed, "LINK_REQUIRED");
+      const doomedClose = await doomed.waitForClose();
+      assert.equal(doomedClose.code, 4403);
+      assert.equal(doomedClose.reason, "LINK_REQUIRED");
+
+      // New unauthenticated socket: setup gets LINK_REQUIRED, no broadcasts.
+      const outsider = track(await connect(port, room));
+      outsider.sendRaw("setup");
+      await expectErrorCode(outsider, "LINK_REQUIRED");
+
+      liveEditor.sendJson({
+        type: "elementChange",
+        data: [makeElement("link-only-element")],
+      });
+      const elementPredicate = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" &&
+        message.data.some((element) => element.id === "link-only-element");
+      await Promise.all([
+        liveEditor.nextMessage(elementPredicate),
+        liveView.nextMessage(elementPredicate),
+      ]);
+      await outsider.expectNoMessage(undefined, 350);
+
+      liveEditor.sendJson({
+        type: "pointer",
+        data: { userId: "editor-pointer", x: 4, y: 5 },
+      });
+      const editorPointer = await liveView.nextMessage(
+        (message) => message.type === "pointer"
+      );
+      assert.equal(editorPointer.type, "pointer");
+      await outsider.expectNoMessage(
+        (message) => message.type === "pointer",
+        350
+      );
+
+      outsider.sendJson({
+        type: "pointer",
+        data: { userId: "outsider-pointer", x: 1, y: 1 },
+      });
+      await liveEditor.expectNoMessage(
+        (message) =>
+          message.type === "pointer" &&
+          (message as { data?: { userId?: string } }).data?.userId ===
+            "outsider-pointer",
+        350
+      );
+
+      const metaWhileOutsider = await setMeta(
+        room,
+        "Link only board",
+        passphrase
+      );
+      assert.equal(metaWhileOutsider.status, 200);
+      const metaPredicate = (message: WireServerMessage): boolean =>
+        message.type === "meta" && message.name === "Link only board";
+      await Promise.all([
+        liveEditor.nextMessage(metaPredicate),
+        liveView.nextMessage(metaPredicate),
+      ]);
+      await outsider.expectNoMessage(
+        (message) => message.type === "meta",
+        350
+      );
+
+      // Wrong link token is rejected; view token authenticates read-only.
+      outsider.sendJson({ type: "auth", linkToken: "wrong-link-token" });
+      await expectErrorCode(outsider, "INVALID_LINK");
+      outsider.sendJson({ type: "auth", linkToken: viewToken });
+      const viewAuth = await nextAuthState(outsider, {
+        protected: true,
+        role: "viewer",
+      });
+      assert.equal(viewAuth.viewAccess, "link");
+      const outsiderSnapshot = await requestSetup(outsider);
+      assert.equal(outsiderSnapshot.auth?.role, "viewer");
+      assert.deepEqual(elementIds(outsiderSnapshot), ["link-only-element"]);
+
+      outsider.sendJson({
+        type: "elementChange",
+        data: [makeElement("viewer-blocked-link")],
+      });
+      await expectErrorCode(outsider, "READ_ONLY");
+      await liveEditor.expectNoMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "viewer-blocked-link")
+      );
+      outsider.sendJson({
+        type: "pointer",
+        data: { userId: "viewer-pointer", x: 9, y: 9 },
+      });
+      const viewerPointer = await liveEditor.nextMessage(
+        (message) =>
+          message.type === "pointer" &&
+          (message as { data?: { userId?: string } }).data?.userId ===
+            "viewer-pointer"
+      );
+      assert.equal(viewerPointer.type, "pointer");
+
+      // Link-only HTTP enforcement: GET meta/file require a credential.
+      const bytes = sampleBytes(53, 20);
+      const uploadNoBearer = await uploadFile(room, "link-file", bytes, {
+        created: 1700000000600,
+        version: 1,
+      });
+      assert.equal(uploadNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(uploadNoBearer)).code,
+        "INVALID_TOKEN"
+      );
+      const uploadViewToken = await uploadFile(room, "link-file", bytes, {
+        bearer: viewToken,
+        created: 1700000000600,
+        version: 1,
+      });
+      assert.equal(uploadViewToken.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(uploadViewToken)).code,
+        "INVALID_TOKEN"
+      );
+      const uploadEditToken = await uploadFile(room, "link-file", bytes, {
+        bearer: editToken,
+        created: 1700000000600,
+        version: 1,
+      });
+      assert.equal(uploadEditToken.status, 201);
+      await uploadEditToken.arrayBuffer();
+
+      const metaNoBearer = await getMeta(room);
+      assert.equal(metaNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(metaNoBearer)).code,
+        "LINK_REQUIRED"
+      );
+      const metaWrong = await getMeta(room, "wrong-meta-token");
+      assert.equal(metaWrong.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(metaWrong)).code,
+        "INVALID_LINK"
+      );
+      for (const credential of [viewToken, editToken, passphrase]) {
+        const allowedMeta = await getMeta(room, credential);
+        assert.equal(allowedMeta.status, 200);
+        assert.equal(
+          (await readJson<{ name: string | null }>(allowedMeta)).name,
+          "Link only board"
+        );
+      }
+
+      const fileNoBearer = await fetchFile(room, "link-file");
+      assert.equal(fileNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(fileNoBearer)).code,
+        "LINK_REQUIRED"
+      );
+      const fileWrong = await fetchFile(room, "link-file", "GET", "wrong-file-token");
+      assert.equal(fileWrong.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(fileWrong)).code,
+        "INVALID_LINK"
+      );
+      const fileHeadNoBearer = await fetchFile(room, "link-file", "HEAD");
+      assert.equal(fileHeadNoBearer.status, 401);
+      await fileHeadNoBearer.arrayBuffer();
+      for (const credential of [viewToken, editToken]) {
+        const allowedFile = await fetchFile(
+          room,
+          "link-file",
+          "GET",
+          credential
+        );
+        assert.equal(allowedFile.status, 200);
+        assert.deepEqual(
+          new Uint8Array(await allowedFile.arrayBuffer()),
+          bytes
+        );
+      }
+
+      const metaPutView = await setMeta(room, "Blocked", viewToken);
+      assert.equal(metaPutView.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(metaPutView)).code,
+        "INVALID_TOKEN"
+      );
+      const metaPutNoBearer = await setMeta(room, "Blocked too");
+      assert.equal(metaPutNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(metaPutNoBearer)).code,
+        "INVALID_TOKEN"
+      );
+      const metaPutEdit = await setMeta(room, "Edited by link", editToken);
+      assert.equal(metaPutEdit.status, 200);
+      const editMetaPredicate = (message: WireServerMessage): boolean =>
+        message.type === "meta" && message.name === "Edited by link";
+      await Promise.all([
+        liveEditor.nextMessage(editMetaPredicate),
+        liveView.nextMessage(editMetaPredicate),
+        outsider.nextMessage(editMetaPredicate),
+      ]);
+
+      // Edit token socket edits in link-only mode, then loses access when rotated.
+      const editLinkSocket = track(await connect(port, room));
+      editLinkSocket.sendJson({ type: "auth", linkToken: editToken });
+      await nextAuthState(editLinkSocket, { protected: true, role: "editor" });
+      await requestSetup(editLinkSocket);
+      editLinkSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("edit-link-only-element")],
+      });
+      const editElementPredicate = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" &&
+        message.data.some(
+          (element) => element.id === "edit-link-only-element"
+        );
+      await Promise.all([
+        editLinkSocket.nextMessage(editElementPredicate),
+        outsider.nextMessage(editElementPredicate),
+      ]);
+
+      const rotateEdit = await createLink(room, "edit", passphrase);
+      assert.equal(rotateEdit.status, 200);
+      await expectErrorCode(editLinkSocket, "LINK_REQUIRED");
+      const editLinkClose = await editLinkSocket.waitForClose();
+      assert.equal(editLinkClose.code, 4403);
+      assert.equal(editLinkClose.reason, "LINK_REQUIRED");
+
+      // Unprotected room + view token resolves to editor (open-room rule).
+      const openRoom = uniqueRoom("unprotected-link-only");
+      const openViewCreate = await createLink(openRoom, "view");
+      assert.equal(openViewCreate.status, 200);
+      const openViewToken = (await readJson<{ token: string }>(openViewCreate))
+        .token;
+      const openEditCreate = await createLink(openRoom, "edit");
+      assert.equal(openEditCreate.status, 200);
+      const openEditToken = (await readJson<{ token: string }>(openEditCreate))
+        .token;
+      const openSwitch = await setViewAccess(openRoom, "link", openEditToken);
+      assert.equal(openSwitch.status, 200);
+
+      const openMetaNoBearer = await getMeta(openRoom);
+      assert.equal(openMetaNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(openMetaNoBearer)).code,
+        "LINK_REQUIRED"
+      );
+      const openMetaWrong = await getMeta(openRoom, "wrong-open-token");
+      assert.equal(openMetaWrong.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(openMetaWrong)).code,
+        "INVALID_LINK"
+      );
+      const openMetaView = await getMeta(openRoom, openViewToken);
+      assert.equal(openMetaView.status, 200);
+      const openMetaPutView = await setMeta(
+        openRoom,
+        "Open link board",
+        openViewToken
+      );
+      assert.equal(openMetaPutView.status, 200);
+      const openUploadView = await uploadFile(
+        openRoom,
+        "open-link-file",
+        sampleBytes(17, 12),
+        {
+          bearer: openViewToken,
+          created: 1700000000700,
+          version: 1,
+        }
+      );
+      assert.equal(openUploadView.status, 201);
+      await openUploadView.arrayBuffer();
+
+      const openSocket = track(await connect(port, openRoom));
+      openSocket.sendJson({ type: "auth", linkToken: openViewToken });
+      const openAuth = await nextAuthState(openSocket, {
+        protected: false,
+        role: "editor",
+      });
+      assert.equal(openAuth.viewAccess, "link");
+      const openSnapshot = await requestSetup(openSocket);
+      assert.deepEqual(openSnapshot.auth, {
+        protected: false,
+        role: "editor",
+      });
+      openSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("open-link-edited")],
+      });
+      const openBroadcast = await openSocket.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "open-link-edited")
+      );
+      assert.equal(openBroadcast.type, "elementChange");
+
+      const switchPublic = await setViewAccess(
+        openRoom,
+        "public",
+        openEditToken
+      );
+      assert.equal(switchPublic.status, 200);
+      assert.equal(
+        (await readJson<{ viewAccess: string }>(switchPublic)).viewAccess,
+        "public"
+      );
+      await nextLinks(openSocket);
+    },
+  },
+  {
+    name: "share links and link-only access persist across restart",
+    run: async () => {
+      const room = uniqueRoom("links-persist");
+      const passphrase = "persist links passphrase";
+      assert.equal((await setAuth(room, passphrase)).status, 200);
+      const viewCreate1 = await createLink(room, "view", passphrase);
+      assert.equal(viewCreate1.status, 200);
+      const oldViewToken = (await readJson<{ token: string }>(viewCreate1))
+        .token;
+      const viewCreate2 = await createLink(room, "view", passphrase);
+      assert.equal(viewCreate2.status, 200);
+      const viewToken = (await readJson<{ token: string }>(viewCreate2)).token;
+      assert.notEqual(viewToken, oldViewToken);
+      const editCreate = await createLink(room, "edit", passphrase);
+      assert.equal(editCreate.status, 200);
+      const editToken = (await readJson<{ token: string }>(editCreate)).token;
+      const bytes = sampleBytes(66, 28);
+      const upload = await uploadFile(room, "persist-link-file", bytes, {
+        bearer: editToken,
+        created: 1700000000800,
+        version: 1,
+      });
+      assert.equal(upload.status, 201);
+      await upload.arrayBuffer();
+      const metaPut = await setMeta(room, "Persisted links board", editToken);
+      assert.equal(metaPut.status, 200);
+      const switchLink = await setViewAccess(room, "link", passphrase);
+      assert.equal(switchLink.status, 200);
+      const linksBefore = await getLinks(room);
+      assert.equal(linksBefore.status, 200);
+      const linksStateBefore = await readJson<{
+        viewAccess: string;
+        links: {
+          view: { active: boolean; createdAt: number | null };
+          edit: { active: boolean; createdAt: number | null };
+        };
+      }>(linksBefore);
+
+      await restartServer();
+
+      const linksAfter = await getLinks(room);
+      assert.equal(linksAfter.status, 200);
+      assert.deepEqual(await readJson(linksAfter), linksStateBefore);
+
+      const metaNoBearer = await getMeta(room);
+      assert.equal(metaNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(metaNoBearer)).code,
+        "LINK_REQUIRED"
+      );
+      const metaView = await getMeta(room, viewToken);
+      assert.equal(metaView.status, 200);
+      assert.equal(
+        (await readJson<{ name: string | null }>(metaView)).name,
+        "Persisted links board"
+      );
+      const fileNoBearer = await fetchFile(room, "persist-link-file");
+      assert.equal(fileNoBearer.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(fileNoBearer)).code,
+        "LINK_REQUIRED"
+      );
+      const fileView = await fetchFile(
+        room,
+        "persist-link-file",
+        "GET",
+        viewToken
+      );
+      assert.equal(fileView.status, 200);
+      assert.deepEqual(new Uint8Array(await fileView.arrayBuffer()), bytes);
+
+      const viewerSocket = track(await connect(port, room));
+      viewerSocket.sendRaw("setup");
+      await expectErrorCode(viewerSocket, "LINK_REQUIRED");
+      viewerSocket.sendJson({ type: "auth", linkToken: oldViewToken });
+      await expectErrorCode(viewerSocket, "INVALID_LINK");
+      viewerSocket.sendJson({ type: "auth", linkToken: viewToken });
+      await nextAuthState(viewerSocket, { protected: true, role: "viewer" });
+      const viewerSnapshot = await requestSetup(viewerSocket);
+      assert.equal(viewerSnapshot.auth?.role, "viewer");
+
+      const editSocket = track(await connect(port, room));
+      editSocket.sendJson({ type: "auth", linkToken: editToken });
+      await nextAuthState(editSocket, { protected: true, role: "editor" });
+      await requestSetup(editSocket);
+      const metaEdit = await setMeta(room, "After restart board", editToken);
+      assert.equal(metaEdit.status, 200);
+      const metaPredicate = (message: WireServerMessage): boolean =>
+        message.type === "meta" && message.name === "After restart board";
+      await Promise.all([
+        viewerSocket.nextMessage(metaPredicate),
+        editSocket.nextMessage(metaPredicate),
+      ]);
+      editSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("persisted-link-element")],
+      });
+      const elementPredicate = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" &&
+        message.data.some((element) => element.id === "persisted-link-element");
+      await Promise.all([
+        editSocket.nextMessage(elementPredicate),
+        viewerSocket.nextMessage(elementPredicate),
+      ]);
+
+      const revokeEdit = await deleteLink(room, "edit", editToken);
+      assert.equal(revokeEdit.status, 200);
+      await expectErrorCode(editSocket, "LINK_REQUIRED");
+      const editClose = await editSocket.waitForClose();
+      assert.equal(editClose.code, 4403);
+      assert.equal(editClose.reason, "LINK_REQUIRED");
+      const viewerLinks = await nextLinks(viewerSocket);
+      assert.equal(viewerLinks.viewAccess, "link");
+      assert.equal(viewerLinks.links.edit.active, false);
+    },
+  },
+  {
+    name: "share link and link-only HTTP/WS failures throttle with 401 then 429 Retry-After",
+    run: async () => {
+      const managementRoom = uniqueRoom("links-throttle-mgmt");
+      const managementPass = "management throttle pass";
+      assert.equal((await setAuth(managementRoom, managementPass)).status, 200);
+      for (let index = 0; index < 10; index += 1) {
+        const failed = await createLink(
+          managementRoom,
+          "view",
+          `wrong-management-${index}`
+        );
+        assert.equal(failed.status, 401);
+        assert.equal(
+          (await readJson<{ code: string }>(failed)).code,
+          "INVALID_TOKEN"
+        );
+      }
+      const managementBlocked = await createLink(
+        managementRoom,
+        "view",
+        managementPass
+      );
+      assert.equal(managementBlocked.status, 429);
+      const managementBlockedBody = await readJson<{
+        code: string;
+        retryAfterSeconds: number;
+      }>(managementBlocked);
+      assert.equal(managementBlockedBody.code, "RATE_LIMITED");
+      assert.ok(managementBlockedBody.retryAfterSeconds >= 1);
+      assert.equal(
+        managementBlocked.headers.get("retry-after"),
+        String(managementBlockedBody.retryAfterSeconds)
+      );
+
+      const metaRoom = uniqueRoom("links-throttle-meta");
+      const metaPass = "meta throttle pass";
+      assert.equal((await setAuth(metaRoom, metaPass)).status, 200);
+      const metaViewCreate = await createLink(metaRoom, "view", metaPass);
+      assert.equal(metaViewCreate.status, 200);
+      const metaViewToken = (
+        await readJson<{ token: string }>(metaViewCreate)
+      ).token;
+      assert.equal((await setViewAccess(metaRoom, "link", metaPass)).status, 200);
+      const metaMissing = await getMeta(metaRoom);
+      assert.equal(metaMissing.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(metaMissing)).code,
+        "LINK_REQUIRED"
+      );
+      for (let index = 0; index < 10; index += 1) {
+        const failed = await getMeta(metaRoom, `wrong-meta-${index}`);
+        assert.equal(failed.status, 401);
+        assert.equal(
+          (await readJson<{ code: string }>(failed)).code,
+          "INVALID_LINK"
+        );
+      }
+      const metaBlocked = await getMeta(metaRoom, metaViewToken);
+      assert.equal(metaBlocked.status, 429);
+      const metaBlockedBody = await readJson<{
+        code: string;
+        retryAfterSeconds: number;
+      }>(metaBlocked);
+      assert.equal(metaBlockedBody.code, "RATE_LIMITED");
+      assert.ok(metaBlockedBody.retryAfterSeconds >= 1);
+      assert.equal(
+        metaBlocked.headers.get("retry-after"),
+        String(metaBlockedBody.retryAfterSeconds)
+      );
+
+      const wsRoom = uniqueRoom("links-throttle-ws");
+      const wsPass = "ws throttle pass";
+      assert.equal((await setAuth(wsRoom, wsPass)).status, 200);
+      const wsViewCreate = await createLink(wsRoom, "view", wsPass);
+      assert.equal(wsViewCreate.status, 200);
+      const wsViewToken = (await readJson<{ token: string }>(wsViewCreate))
+        .token;
+      assert.equal((await setViewAccess(wsRoom, "link", wsPass)).status, 200);
+      const socket = track(await connect(port, wsRoom));
+      for (let index = 0; index < 5; index += 1) {
+        socket.sendJson({
+          type: "auth",
+          linkToken: `wrong-ws-link-${index}`,
+        });
+        await expectErrorCode(socket, "INVALID_LINK");
+      }
+      socket.sendJson({ type: "auth", linkToken: wsViewToken });
+      const throttled = await expectErrorCode(socket, "RATE_LIMITED");
+      assert.ok(
+        typeof throttled.retryAfterMs === "number" &&
+          throttled.retryAfterMs > 0
+      );
     },
   },
   {
