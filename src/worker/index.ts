@@ -77,4 +77,18 @@ app.all("/api/rooms/:roomId/auth", async (c) => {
   return forwardRequestToRoom(c, roomId.roomId);
 });
 
+app.all("/api/rooms/:roomId/files/:fileId", async (c) => {
+  const roomId = validateRoomId(c.req.param("roomId"));
+  if (!roomId.ok) {
+    return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
+  }
+  const method = c.req.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && method !== "PUT") {
+    return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+      headers: { Allow: "GET, HEAD, PUT" },
+    });
+  }
+  return forwardRequestToRoom(c, roomId.roomId);
+});
+
 export default app;

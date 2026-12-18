@@ -3,9 +3,13 @@ import {
   AUTH_IP_RATE_LIMIT,
   AUTH_SOCKET_RATE_LIMIT,
   MAX_CONNECTIONS_PER_ROOM,
+  MAX_UPLOAD_FILE_BYTES,
   getUtf8ByteLength,
+  isAllowedImageMimeType,
+  normalizeMimeType,
   parseClientMessage,
   ROOM_RETENTION_MS,
+  UPLOAD_IP_RATE_LIMIT,
   WS_RATE_LIMIT,
   type ErrorMessage,
   type ExcalidrawElementChange,
@@ -19,15 +23,18 @@ import {
   type SceneSnapshot,
 } from "../types/scene";
 import {
+  MAX_FIXED_WINDOW_ENTRIES,
   checkFixedWindowLimit,
   consumeSocketRateBudget,
   consumeTokenBucket,
   createSocketAttachmentState,
   getMessageTokenCost,
   isSocketAttachmentState,
+  pruneFixedWindowMap,
   recordFixedWindowAttempt,
   recordFixedWindowMapAttempt,
   resetFixedWindowState,
+  tryConsumeFixedWindow,
   type FixedWindowState,
   type SocketAttachmentState,
   type SocketRole,
@@ -47,11 +54,22 @@ import {
   type StoredAuth,
 } from "./auth";
 import {
+  buildFileDownloadHeaders,
+  buildFileKey,
   buildRoomFilePrefix,
+  buildUploadCustomMetadata,
   computeRoomHash,
+  createStoredFileRef,
   deleteAllKeysUnderPrefix,
+  evaluateRoomFileQuota,
+  isValidFileId,
+  listRoomFileObjects,
+  parseContentLength,
+  parseUploadMetadataHeaders,
   ROOM_HASH_STORAGE_KEY,
   sha256Hex,
+  validateStoredFileRefHead,
+  type R2ListObjectLike,
 } from "./file-store";
 import { errorResponse, getErrorMessage, jsonResponse } from "./http";
 import { logError, logEvent } from "./log";
@@ -61,6 +79,7 @@ const WS_CLOSE_MAX_REASON_LENGTH = 123;
 
 const WS_ROUTE_PATTERN = /^\/api\/ws\/([^/]+)$/;
 const AUTH_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/auth$/;
+const FILE_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/files\/([^/]+)$/;
 
 const decodePathSegment = (value: string): string | null => {
   try {
@@ -198,6 +217,31 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       }
       return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
         headers: { Allow: "GET, PUT, DELETE" },
+      });
+    }
+
+    const fileMatch = FILE_ROUTE_PATTERN.exec(url.pathname);
+    if (fileMatch) {
+      const roomId = decodePathSegment(fileMatch[1]);
+      if (!roomId) {
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const fileId = decodePathSegment(fileMatch[2]);
+      if (!fileId || !isValidFileId(fileId)) {
+        return errorResponse("INVALID_FILE_ID", "Invalid file id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method === "GET" || method === "HEAD") {
+        return this.handleGetFile(roomId, fileId, method === "HEAD");
+      }
+      if (method === "PUT") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handlePutFile(request, roomHash, fileId);
+        });
+      }
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "GET, HEAD, PUT" },
       });
     }
 
@@ -548,7 +592,63 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     event: ExcalidrawElementChange,
     roomHash: string | undefined
   ): Promise<void> {
-    const mergeResult = mergeScene(this.scene, event.data, event.files);
+    if (event.fileRefs && Object.keys(event.fileRefs).length > 0) {
+      if (!roomHash) {
+        logEvent("invalid_message", {
+          roomHash,
+          role: "editor",
+          code: "INVALID_FILE_REF",
+        });
+        this.sendError(
+          ws,
+          "INVALID_FILE_REF",
+          "Unable to verify file reference"
+        );
+        return;
+      }
+      const bucket = this.env.ROOM_FILES;
+      for (const ref of Object.values(event.fileRefs)) {
+        const key = buildFileKey(roomHash, ref.id);
+        let head = null;
+        try {
+          head = bucket ? await bucket.head(key) : null;
+        } catch (error) {
+          logError("persistence.failed", {
+            roomHash,
+            operation: "file.head",
+            error: getErrorMessage(error),
+          });
+          this.sendError(
+            ws,
+            "INVALID_FILE_REF",
+            "Failed to verify file reference"
+          );
+          return;
+        }
+        const validation = validateStoredFileRefHead(ref, head);
+        if (!validation.valid) {
+          logEvent("invalid_message", {
+            roomHash,
+            role: "editor",
+            code: "INVALID_FILE_REF",
+            reason: validation.reason,
+          });
+          this.sendError(
+            ws,
+            "INVALID_FILE_REF",
+            "File reference does not match a stored room file"
+          );
+          return;
+        }
+      }
+    }
+
+    const mergeResult = mergeScene(
+      this.scene,
+      event.data,
+      event.files,
+      event.fileRefs
+    );
     if (!mergeResult.changed) {
       return;
     }
@@ -770,6 +870,238 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       { protected: false, authVersion: next.authVersion },
       200
     );
+  }
+
+  private async handleGetFile(
+    roomId: string,
+    fileId: string,
+    headOnly: boolean
+  ): Promise<Response> {
+    const roomHash = await this.getRoomHash(roomId);
+    const key = buildFileKey(roomHash, fileId);
+    const bucket = this.env.ROOM_FILES;
+    try {
+      if (headOnly) {
+        const object = bucket ? await bucket.head(key) : null;
+        if (!object) {
+          logEvent("file.missing", { roomHash, fileId });
+          return errorResponse("FILE_NOT_FOUND", "File not found", 404);
+        }
+        const headers = buildFileDownloadHeaders({
+          fileId,
+          contentType: object.httpMetadata?.contentType,
+          size: object.size,
+          etag: object.etag,
+        });
+        return new Response(null, { status: 200, headers });
+      }
+      const object = bucket ? await bucket.get(key) : null;
+      if (!object) {
+        logEvent("file.missing", { roomHash, fileId });
+        return errorResponse("FILE_NOT_FOUND", "File not found", 404);
+      }
+      const headers = buildFileDownloadHeaders({
+        fileId,
+        contentType: object.httpMetadata?.contentType,
+        size: object.size,
+        etag: object.etag,
+      });
+      return new Response(object.body as unknown as BodyInit, {
+        status: 200,
+        headers,
+      });
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "file.get",
+        error: getErrorMessage(error),
+      });
+      return errorResponse("STORAGE_ERROR", "Failed to read file", 500);
+    }
+  }
+
+  private async handlePutFile(
+    request: Request,
+    roomHash: string,
+    fileId: string
+  ): Promise<Response> {
+    if (this.auth.protected) {
+      const denied = await this.authorizeProtectedAction(
+        request,
+        roomHash,
+        "file.put"
+      );
+      if (denied) {
+        return denied;
+      }
+    }
+
+    const rawContentType = request.headers.get("Content-Type");
+    const mimeType = rawContentType
+      ? normalizeMimeType(rawContentType)
+      : "";
+    if (!mimeType || !isAllowedImageMimeType(mimeType)) {
+      return errorResponse(
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Unsupported file media type",
+        415
+      );
+    }
+
+    const contentLength = parseContentLength(
+      request.headers.get("Content-Length")
+    );
+    if (contentLength === null || contentLength <= 0) {
+      return errorResponse(
+        "LENGTH_REQUIRED",
+        "Content-Length must be a positive integer",
+        411
+      );
+    }
+    if (contentLength > MAX_UPLOAD_FILE_BYTES) {
+      return errorResponse(
+        "FILE_TOO_LARGE",
+        `File exceeds maximum size of ${MAX_UPLOAD_FILE_BYTES} bytes`,
+        413
+      );
+    }
+
+    const metadata = parseUploadMetadataHeaders(
+      request.headers.get("X-File-Created"),
+      request.headers.get("X-File-Version")
+    );
+    if (!metadata) {
+      return errorResponse(
+        "INVALID_FILE_METADATA",
+        "X-File-Created and optional X-File-Version must be finite nonnegative numbers",
+        400
+      );
+    }
+
+    const clientIp =
+      request.headers.get("x-room-client-ip")?.trim() || "local";
+    const ipHash = await sha256Hex(clientIp);
+    const now = Date.now();
+    const existingUpload = this.ipUploads.get(ipHash);
+    const uploadResult = tryConsumeFixedWindow(
+      existingUpload,
+      UPLOAD_IP_RATE_LIMIT.maxUploads,
+      UPLOAD_IP_RATE_LIMIT.windowMs,
+      now
+    );
+    if (!uploadResult.allowed) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil(uploadResult.retryAfterMs / 1000)
+      );
+      logEvent("file.upload_rate_limited", {
+        roomHash,
+        fileId,
+        retryAfterSeconds,
+      });
+      return errorResponse("RATE_LIMITED", "Too many uploads", 429, {
+        retryAfterSeconds,
+      });
+    }
+    pruneFixedWindowMap(
+      this.ipUploads,
+      UPLOAD_IP_RATE_LIMIT.windowMs,
+      now,
+      MAX_FIXED_WINDOW_ENTRIES,
+      existingUpload ? 0 : 1
+    );
+    this.ipUploads.set(ipHash, uploadResult.state);
+
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await request.arrayBuffer();
+    } catch {
+      return errorResponse("INVALID_BODY", "Failed to read request body", 400);
+    }
+    const byteLength = buffer.byteLength;
+    if (byteLength > MAX_UPLOAD_FILE_BYTES) {
+      return errorResponse(
+        "FILE_TOO_LARGE",
+        `File exceeds maximum size of ${MAX_UPLOAD_FILE_BYTES} bytes`,
+        413
+      );
+    }
+    if (byteLength !== contentLength) {
+      return errorResponse(
+        "INVALID_CONTENT_LENGTH",
+        "Content-Length does not match uploaded bytes",
+        400
+      );
+    }
+
+    const key = buildFileKey(roomHash, fileId);
+    const bucket = this.env.ROOM_FILES;
+    let existingObjects: R2ListObjectLike[];
+    try {
+      existingObjects = bucket
+        ? await listRoomFileObjects(bucket, roomHash)
+        : [];
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "file.list",
+        error: getErrorMessage(error),
+      });
+      return errorResponse("STORAGE_ERROR", "Failed to check storage quota", 500);
+    }
+    const quota = evaluateRoomFileQuota(existingObjects, key, byteLength);
+    if (!quota.allowed) {
+      logEvent("file.quota_exceeded", {
+        roomHash,
+        fileId,
+        size: byteLength,
+        currentFiles: quota.currentCount,
+        currentBytes: quota.currentBytes,
+      });
+      return errorResponse(
+        "ROOM_STORAGE_LIMIT",
+        "Room file storage limit reached",
+        413
+      );
+    }
+
+    if (!bucket) {
+      return errorResponse("STORAGE_ERROR", "Room storage unavailable", 500);
+    }
+    try {
+      await bucket.put(key, buffer, {
+        httpMetadata: { contentType: mimeType },
+        customMetadata: buildUploadCustomMetadata({
+          roomHash,
+          fileId,
+          mimeType,
+          created: metadata.created,
+          version: metadata.version,
+        }),
+      });
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "file.put",
+        error: getErrorMessage(error),
+      });
+      return errorResponse("STORAGE_ERROR", "Failed to store file", 500);
+    }
+
+    const fileRef = createStoredFileRef({
+      id: fileId,
+      mimeType,
+      created: metadata.created,
+      version: metadata.version,
+      size: byteLength,
+    });
+    logEvent("file.upload", {
+      roomHash,
+      fileId,
+      size: byteLength,
+      mimeType,
+    });
+    return jsonResponse({ fileRef }, 201);
   }
 
   private broadcastSocketRoles(role: SocketRole): void {
