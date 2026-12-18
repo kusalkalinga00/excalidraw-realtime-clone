@@ -2219,8 +2219,24 @@ const tests: TestDefinition[] = [
       }
       assert.ok(typeof limited.retryAfterMs === "number");
       assert.ok(limited.retryAfterMs > 0);
-      await sleep(150);
-      const snapshot = await requestSetup(socket);
+      // Frames already queued in the socket keep draining the bucket after the
+      // sender stops (a large backlog on slow CI), so a single setup can still
+      // be rate limited. Retry until the bucket refills and setup succeeds.
+      const deadline = Date.now() + 15_000;
+      let snapshot: ElementChangeMessage | null = null;
+      while (!snapshot) {
+        assert.ok(Date.now() < deadline, "setup stayed rate limited");
+        await sleep(Math.max(150, limited.retryAfterMs));
+        socket.sendRaw("setup");
+        try {
+          snapshot = (await socket.nextMessage(
+            (candidate) => candidate.type === "elementChange",
+            1500
+          )) as ElementChangeMessage;
+        } catch {
+          // Setup was dropped as RATE_LIMITED; wait for more refill.
+        }
+      }
       assert.equal(snapshot.revision, 0);
       assert.deepEqual(snapshot.data, []);
     },
