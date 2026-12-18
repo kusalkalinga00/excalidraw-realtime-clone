@@ -76,12 +76,24 @@ import {
   jsonResponse,
 } from "./http";
 import { logError, logEvent } from "./log";
+import {
+  createEmptyRoomMetaState,
+  createStoredRoomMeta,
+  loadRoomMetaFromStorage,
+  META_IP_RATE_LIMIT,
+  ROOM_META_BODY_MAX_BYTES,
+  ROOM_META_STORAGE_KEY,
+  toRoomMeta,
+  validateRoomMetaUpdate,
+  type StoredRoomMeta,
+} from "./room-meta";
 
 const WS_READY_STATE_OPEN = 1;
 const WS_CLOSE_MAX_REASON_LENGTH = 123;
 
 const WS_ROUTE_PATTERN = /^\/api\/ws\/([^/]+)$/;
 const AUTH_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/auth$/;
+const META_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/meta$/;
 const FILE_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/files\/([^/]+)$/;
 
 const decodePathSegment = (value: string): string | null => {
@@ -132,6 +144,8 @@ export const normalizeCloseCode = (code: number): number => {
  *   `{ type: "elementChange", data, files, fileRefs? (when non-empty),
  *   revision, auth: { protected, role } }` per recipient.
  * - Auth state reply/broadcast: `{ type: "auth", protected, role }`.
+ * - Room metadata update (all sockets): `{ type: "meta", name: string | null,
+ *   updatedAt: number | null }`.
  * - Pointer relay (all sockets except sender): `{ type: "pointer", data }`.
  * - Validation/rate-limit/persistence error (sender only):
  *   `{ type: "error", code, message, retryAfterMs? }`.
@@ -139,9 +153,11 @@ export const normalizeCloseCode = (code: number): number => {
 export class ExcalidrawWebSocketServer extends DurableObject {
   private scene: SceneSnapshot = createEmptyScene();
   private auth: StoredAuth = createDefaultAuthState();
+  private meta: StoredRoomMeta = createEmptyRoomMetaState();
   private roomHash: string | undefined;
   private ipAuthFailures = new Map<string, FixedWindowState>();
   private ipUploads = new Map<string, FixedWindowState>();
+  private ipMetaUpdates = new Map<string, FixedWindowState>();
 
   /** Serializes stateful handling so reads/merges/writes are race-free. */
   private queue: Promise<void> = Promise.resolve();
@@ -149,12 +165,14 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
-      const [scene, auth] = await Promise.all([
+      const [scene, auth, meta] = await Promise.all([
         loadSceneFromStorage(ctx.storage),
         loadAuthFromStorage(ctx.storage),
+        loadRoomMetaFromStorage(ctx.storage),
       ]);
       this.scene = scene;
       this.auth = auth;
+      this.meta = meta;
       const storedRoomHash = await ctx.storage.get<string>(
         ROOM_HASH_STORAGE_KEY
       );
@@ -222,6 +240,29 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       await discardRequestBody(request);
       return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
         headers: { Allow: "GET, PUT, DELETE" },
+      });
+    }
+
+    const metaMatch = META_ROUTE_PATTERN.exec(url.pathname);
+    if (metaMatch) {
+      const roomId = decodePathSegment(metaMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method === "GET") {
+        return jsonResponse(toRoomMeta(this.meta));
+      }
+      if (method === "PUT") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handlePutMeta(request, roomHash);
+        });
+      }
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "GET, PUT" },
       });
     }
 
@@ -882,6 +923,150 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     );
   }
 
+  private async ensureMetaRetentionAlarm(roomHash: string): Promise<void> {
+    if (this.ctx.getWebSockets().length > 0) {
+      return;
+    }
+    try {
+      const currentAlarm = await this.ctx.storage.getAlarm();
+      if (currentAlarm === null) {
+        await this.ctx.storage.setAlarm(Date.now() + ROOM_RETENTION_MS);
+      }
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "setAlarm",
+        error: getErrorMessage(error),
+      });
+    }
+  }
+
+  private broadcastRoomMeta(meta: StoredRoomMeta): void {
+    const payload = JSON.stringify({
+      type: "meta",
+      name: meta.name,
+      updatedAt: meta.updatedAt,
+    });
+    for (const session of this.ctx.getWebSockets()) {
+      this.sendSafely(session, payload);
+    }
+  }
+
+  private async handlePutMeta(
+    request: Request,
+    roomHash: string
+  ): Promise<Response> {
+    const earlyReturn = async (response: Response): Promise<Response> => {
+      await discardRequestBody(request);
+      return response;
+    };
+    const invalidBody = (message: string): Response =>
+      errorResponse("INVALID_BODY", message, 400);
+
+    if (this.auth.protected) {
+      const denied = await this.authorizeProtectedAction(
+        request,
+        roomHash,
+        "meta.put"
+      );
+      if (denied) {
+        return earlyReturn(denied);
+      }
+    }
+
+    const declaredLength = request.headers.get("Content-Length");
+    if (declaredLength !== null) {
+      const numericLength = Number(declaredLength);
+      if (
+        Number.isFinite(numericLength) &&
+        numericLength > ROOM_META_BODY_MAX_BYTES
+      ) {
+        return earlyReturn(
+          invalidBody(
+            `Request body must be at most ${ROOM_META_BODY_MAX_BYTES} bytes`
+          )
+        );
+      }
+    }
+
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await request.arrayBuffer();
+    } catch {
+      return invalidBody("Failed to read request body");
+    }
+    if (buffer.byteLength > ROOM_META_BODY_MAX_BYTES) {
+      return invalidBody(
+        `Request body must be at most ${ROOM_META_BODY_MAX_BYTES} bytes`
+      );
+    }
+
+    let body: unknown;
+    try {
+      const text = new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: false,
+      }).decode(buffer);
+      body = JSON.parse(text);
+    } catch {
+      return invalidBody("Request body must be valid JSON");
+    }
+
+    const validation = validateRoomMetaUpdate(body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+
+    const clientIp =
+      request.headers.get("x-room-client-ip")?.trim() || "local";
+    const ipHash = await sha256Hex(clientIp);
+    const now = Date.now();
+    const updateLimit = tryConsumeFixedWindowMap(
+      this.ipMetaUpdates,
+      ipHash,
+      META_IP_RATE_LIMIT.maxUpdates,
+      META_IP_RATE_LIMIT.windowMs,
+      now
+    );
+    if (!updateLimit.allowed) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil(updateLimit.retryAfterMs / 1000)
+      );
+      logEvent("room.meta_rate_limited", { roomHash, retryAfterSeconds });
+      return errorResponse("RATE_LIMITED", "Too many room name updates", 429, {
+        retryAfterSeconds,
+      });
+    }
+
+    if (validation.name === this.meta.name) {
+      await this.ensureMetaRetentionAlarm(roomHash);
+      return jsonResponse(toRoomMeta(this.meta), 200);
+    }
+
+    const next = createStoredRoomMeta(validation.name, now);
+    try {
+      await this.ctx.storage.put(ROOM_META_STORAGE_KEY, next);
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "meta",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to persist room metadata",
+        500
+      );
+    }
+
+    this.meta = next;
+    await this.ensureMetaRetentionAlarm(roomHash);
+    this.broadcastRoomMeta(next);
+    logEvent("room.meta_change", { roomHash });
+    return jsonResponse(toRoomMeta(next), 200);
+  }
+
   private async handleGetFile(
     roomId: string,
     fileId: string,
@@ -1293,9 +1478,11 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       await this.ctx.storage.deleteAll();
       this.scene = createEmptyScene();
       this.auth = createDefaultAuthState();
+      this.meta = createEmptyRoomMetaState();
       this.roomHash = undefined;
       this.ipAuthFailures.clear();
       this.ipUploads.clear();
+      this.ipMetaUpdates.clear();
       logEvent("room.cleanup", { roomHash, deletedFiles });
     });
   }
