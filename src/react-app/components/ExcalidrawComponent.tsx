@@ -263,6 +263,9 @@ const ExcalidrawComponent = () => {
     name: string | null;
   } | null>(null);
   const roomRenameIdRef = useRef(0);
+  // Bumped on every socket open so meta changes missed while disconnected
+  // (their broadcast went to no one) are refetched after reconnect.
+  const [metaFetchKey, setMetaFetchKey] = useState(0);
   const [excalidrawAPI, setExcalidrawAPI] =
     useState<ExcalidrawImperativeAPI | null>(null);
   const [initialAccessToken] = useState<string | null>(() =>
@@ -1273,6 +1276,7 @@ const ExcalidrawComponent = () => {
     persistenceRetryAttemptRef.current = 0;
     clearRecoveredServerNotices();
     requeueNetworkFailedUploadsRef.current();
+    setMetaFetchKey((key) => key + 1);
     if (followersRef.current.size > 0) {
       lastViewportSentAtRef.current = 0;
       scheduleViewportBroadcast();
@@ -1628,6 +1632,9 @@ const ExcalidrawComponent = () => {
   }, []);
 
   useEffect(() => {
+    if (metaFetchKey === 0) {
+      return;
+    }
     const controller = new AbortController();
     let active = true;
     fetchRoomMeta(drawId, controller.signal)
@@ -1637,14 +1644,14 @@ const ExcalidrawComponent = () => {
         }
       })
       .catch(() => {
-        // Best-effort initial load: aborts and network failures leave the
-        // fallback label until a live meta broadcast arrives.
+        // Best-effort: aborts and network failures keep the current label
+        // until a live meta broadcast or the next reconnect.
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [drawId, applyServerRoomMeta]);
+  }, [drawId, metaFetchKey, applyServerRoomMeta]);
 
   const roomName =
     pendingRoomName !== null ? pendingRoomName.name : roomMeta?.name ?? null;
