@@ -15,14 +15,30 @@ import type {
 import useBufferedWebSocket from "../hooks/socket";
 import {
   clearServerNotices,
+  createAccessSuccessNotice,
   createOversizedFileNotice,
+  createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
+  createViewOnlyNotice,
   dismissNotice,
   upsertNotice,
   type ClientNotice,
 } from "../client-feedback";
+import { deleteRoomAuth, putRoomAuth } from "../access-api";
 import { getRemoteCollaboratorProfile } from "../presence";
+import {
+  INITIAL_ROOM_ACCESS,
+  canEditRoom,
+  clearStoredAccessToken,
+  mapAccessErrorMessage,
+  readStoredAccessToken,
+  resolveServerAccess,
+  validateNewPassphraseInput,
+  writeStoredAccessToken,
+  type RoomAccessState,
+} from "../room-access";
 import { decodeRoomIdParam } from "../room-router";
+import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
 import NoticeToasts from "./NoticeToasts";
 import {
@@ -93,6 +109,37 @@ const ExcalidrawComponent = () => {
 
   const [userId] = useState<string>(() => getTabUserId());
   const [notices, setNotices] = useState<ClientNotice[]>([]);
+  const [initialAccessToken] = useState<string | null>(() =>
+    readStoredAccessToken(drawId)
+  );
+  const [access, setAccessState] = useState<RoomAccessState>(
+    INITIAL_ROOM_ACCESS
+  );
+  const accessRef = useRef<RoomAccessState>(INITIAL_ROOM_ACCESS);
+  const accessTokenRef = useRef<string | null>(initialAccessToken);
+  const autoAuthPendingRef = useRef(false);
+  const pendingMutationRef = useRef<{ type: "set" | "remove" } | null>(null);
+  const forceReplaceNextSnapshotRef = useRef(false);
+  const suppressNextAutoDowngradeRef = useRef(false);
+  const requestSetupRef = useRef<() => boolean>(() => false);
+
+  const updateAccessState = useCallback((next: RoomAccessState) => {
+    accessRef.current = next;
+    setAccessState(next);
+  }, []);
+
+  const clearAccessToken = useCallback(() => {
+    accessTokenRef.current = null;
+    clearStoredAccessToken(drawId);
+  }, [drawId]);
+
+  const storeAccessToken = useCallback(
+    (token: string) => {
+      accessTokenRef.current = token;
+      writeStoredAccessToken(drawId, token);
+    },
+    [drawId]
+  );
 
   const pushNotice = useCallback((notice: ClientNotice) => {
     setNotices((current) => upsertNotice(current, notice));
@@ -221,11 +268,47 @@ const ExcalidrawComponent = () => {
     }, delay);
   };
 
+  const handleExternalDowngrade = (requestFreshSnapshot: boolean) => {
+    clearAccessToken();
+    autoAuthPendingRef.current = false;
+    suppressNextAutoDowngradeRef.current = false;
+    sentElementsRef.current.clear();
+    sentFilesRef.current.clear();
+    pushNotice(createViewOnlyNotice());
+    if (requestFreshSnapshot) {
+      forceReplaceNextSnapshotRef.current = true;
+      requestSetupRef.current();
+    }
+  };
+
   const applyRemoteSnapshot = (event: ExcalidrawElementChange) => {
     const api = apiRef.current;
     if (!api) {
       pendingSnapshotRef.current = event;
       return;
+    }
+
+    let forceReplace = forceReplaceNextSnapshotRef.current;
+    forceReplaceNextSnapshotRef.current = false;
+    if (event.auth && !pendingMutationRef.current) {
+      const resolution = resolveServerAccess(accessRef.current, event.auth);
+      if (resolution.clearStoredToken) {
+        clearAccessToken();
+      }
+      updateAccessState(resolution.next);
+      autoAuthPendingRef.current = false;
+      if (resolution.transition === "downgrade") {
+        if (suppressNextAutoDowngradeRef.current) {
+          // A transient auto-auth failure (e.g. rate limit) keeps the saved
+          // passphrase for the next reconnect instead of wiping it.
+          suppressNextAutoDowngradeRef.current = false;
+        } else {
+          handleExternalDowngrade(false);
+          forceReplace = true;
+        }
+      } else {
+        suppressNextAutoDowngradeRef.current = false;
+      }
     }
 
     const localElements = api.getSceneElementsIncludingDeleted();
@@ -236,13 +319,17 @@ const ExcalidrawComponent = () => {
         event.data as unknown as Parameters<typeof restoreElements>[0],
         null
       );
-      reconciledElements = reconcileElements(
-        localElements,
-        restoredRemoteElements as unknown as Parameters<
-          typeof reconcileElements
-        >[1],
-        api.getAppState()
-      ) as unknown as typeof localElements;
+      if (forceReplace) {
+        reconciledElements = restoredRemoteElements as unknown as typeof localElements;
+      } else {
+        reconciledElements = reconcileElements(
+          localElements,
+          restoredRemoteElements as unknown as Parameters<
+            typeof reconcileElements
+          >[1],
+          api.getAppState()
+        ) as unknown as typeof localElements;
+      }
     } catch (error) {
       console.error("Failed to reconcile remote scene", error);
       return;
@@ -251,12 +338,23 @@ const ExcalidrawComponent = () => {
     const remoteElements = toSyncElements(event.data);
     const remoteFiles = (event.files ?? {}) as Record<string, SyncFile>;
 
-    baseElementsRef.current = buildPostApplyBaseMap(
-      remoteElements,
-      toSyncElements(reconciledElements),
-      toSyncElements(localElements),
-      toSyncElements(restoredRemoteElements)
-    );
+    if (forceReplace) {
+      baseElementsRef.current = new Map(
+        toSyncElements(restoredRemoteElements).map((element) => [
+          element.id,
+          element,
+        ])
+      );
+      sentElementsRef.current.clear();
+      sentFilesRef.current.clear();
+    } else {
+      baseElementsRef.current = buildPostApplyBaseMap(
+        remoteElements,
+        toSyncElements(reconciledElements),
+        toSyncElements(localElements),
+        toSyncElements(restoredRemoteElements)
+      );
+    }
     baseFilesRef.current = new Map(
       Object.values(remoteFiles).map((file) => [file.id, file])
     );
@@ -322,6 +420,7 @@ const ExcalidrawComponent = () => {
   };
 
   const handleSocketOpen = () => {
+    autoAuthPendingRef.current = Boolean(accessTokenRef.current);
     // Re-send any local changes that were not acknowledged before reconnect.
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
@@ -338,9 +437,65 @@ const ExcalidrawComponent = () => {
       handlePointerEvent(event);
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
+    } else if (event.type === "auth") {
+      if (pendingMutationRef.current) {
+        // Transient role broadcast during our own set/remove passphrase flow;
+        // the mutation handler settles the final access state.
+        return;
+      }
+      const resolution = resolveServerAccess(accessRef.current, event);
+      if (resolution.clearStoredToken) {
+        clearAccessToken();
+      }
+      updateAccessState(resolution.next);
+      autoAuthPendingRef.current = false;
+      if (resolution.transition === "downgrade") {
+        suppressNextAutoDowngradeRef.current = false;
+        handleExternalDowngrade(true);
+      } else {
+        suppressNextAutoDowngradeRef.current = false;
+      }
     } else if (event.type === "error") {
+      if (
+        (event.code === "INVALID_TOKEN" ||
+          event.code === "INVALID_PASSPHRASE") &&
+        autoAuthPendingRef.current &&
+        !pendingMutationRef.current
+      ) {
+        autoAuthPendingRef.current = false;
+        const wasEditor =
+          accessRef.current.ready && accessRef.current.role === "editor";
+        clearAccessToken();
+        updateAccessState({ ready: true, protected: true, role: "viewer" });
+        pushNotice(createSavedPassphraseInvalidNotice());
+        if (wasEditor) {
+          suppressNextAutoDowngradeRef.current = true;
+          forceReplaceNextSnapshotRef.current = true;
+          sentElementsRef.current.clear();
+          sentFilesRef.current.clear();
+        }
+        return;
+      }
+      if (
+        event.code === "RATE_LIMITED" &&
+        autoAuthPendingRef.current &&
+        !pendingMutationRef.current
+      ) {
+        autoAuthPendingRef.current = false;
+        suppressNextAutoDowngradeRef.current = true;
+        pushNotice(
+          createServerErrorNotice("RATE_LIMITED", {
+            retryAfterMs: event.retryAfterMs,
+          })
+        );
+        return;
+      }
       console.warn("Server rejected message", event.code, event.message);
-      pushNotice(createServerErrorNotice(event.code));
+      pushNotice(
+        createServerErrorNotice(event.code, {
+          retryAfterMs: event.retryAfterMs,
+        })
+      );
       // The server rejected the last elementChange without applying it. Clear
       // optimistic sent markers so changes can be retried instead of staying
       // silently marked as sent forever. Transient persistence failures get
@@ -354,13 +509,180 @@ const ExcalidrawComponent = () => {
     }
   };
 
-  const { sendEvent, connectionStatus } = useBufferedWebSocket(
-    drawId,
-    handleMessage,
-    {
-      onOpen: handleSocketOpen,
+  const {
+    sendEvent,
+    connectionStatus,
+    authenticate,
+    requestSetup,
+  } = useBufferedWebSocket(drawId, handleMessage, {
+    onOpen: handleSocketOpen,
+    getAuthToken: () => accessTokenRef.current,
+  });
+
+  useEffect(() => {
+    requestSetupRef.current = requestSetup;
+  }, [requestSetup]);
+
+  const handleUnlockAccess = async (
+    passphrase: string
+  ): Promise<AccessDialogResult> => {
+    const result = await authenticate(passphrase);
+    if (result.ok) {
+      autoAuthPendingRef.current = false;
+      if (result.protected) {
+        storeAccessToken(passphrase);
+        updateAccessState({ ready: true, protected: true, role: "editor" });
+      } else {
+        clearAccessToken();
+        updateAccessState({ ready: true, protected: false, role: "editor" });
+      }
+      return { ok: true };
     }
-  );
+    return {
+      ok: false,
+      message: mapAccessErrorMessage(
+        {
+          code: result.code,
+          retryAfterMs: result.retryAfterMs,
+          network: result.network,
+          ...(result.code === "RATE_LIMITED" ? { status: 429 } : {}),
+        },
+        "unlock"
+      ),
+    };
+  };
+
+  const handleSetPassphrase = async (
+    passphrase: string
+  ): Promise<AccessDialogResult> => {
+    const validation = validateNewPassphraseInput(passphrase);
+    if (!validation.ok) {
+      return { ok: false, message: validation.message };
+    }
+    const wasProtected = accessRef.current.protected;
+    const currentToken = wasProtected ? accessTokenRef.current : null;
+    if (wasProtected && !currentToken) {
+      return {
+        ok: false,
+        message: "Unlock editing again before changing the passphrase.",
+      };
+    }
+    const mutation = { type: "set" as const };
+    pendingMutationRef.current = mutation;
+    try {
+      const response = await putRoomAuth(
+        drawId,
+        validation.value,
+        currentToken
+      );
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearAccessToken();
+          updateAccessState({ ready: true, protected: true, role: "viewer" });
+          autoAuthPendingRef.current = false;
+        }
+        return {
+          ok: false,
+          message: mapAccessErrorMessage(
+            {
+              code: response.code,
+              status: response.status,
+              retryAfterMs: response.retryAfterMs,
+              network: response.network,
+            },
+            "set"
+          ),
+        };
+      }
+      const authResult = await authenticate(validation.value);
+      if (!authResult.ok) {
+        clearAccessToken();
+        updateAccessState({ ready: true, protected: true, role: "viewer" });
+        autoAuthPendingRef.current = false;
+        return {
+          ok: false,
+          message: mapAccessErrorMessage(
+            {
+              code: authResult.code,
+              retryAfterMs: authResult.retryAfterMs,
+              network: authResult.network,
+              ...(authResult.code === "RATE_LIMITED" ? { status: 429 } : {}),
+            },
+            "set"
+          ),
+        };
+      }
+      if (authResult.protected) {
+        storeAccessToken(validation.value);
+        updateAccessState({ ready: true, protected: true, role: "editor" });
+        pushNotice(
+          createAccessSuccessNotice(
+            wasProtected
+              ? "Passphrase changed. Editing unlocked."
+              : "Passphrase set. Share it separately to let others edit."
+          )
+        );
+      } else {
+        clearAccessToken();
+        updateAccessState({ ready: true, protected: false, role: "editor" });
+        pushNotice(createAccessSuccessNotice("Room is open to edit."));
+      }
+      return { ok: true };
+    } finally {
+      if (pendingMutationRef.current === mutation) {
+        pendingMutationRef.current = null;
+      }
+    }
+  };
+
+  const handleRemovePassphrase = async (): Promise<AccessDialogResult> => {
+    const currentToken = accessRef.current.protected
+      ? accessTokenRef.current
+      : null;
+    if (accessRef.current.protected && !currentToken) {
+      return {
+        ok: false,
+        message: "Unlock editing again before removing the passphrase.",
+      };
+    }
+    const mutation = { type: "remove" as const };
+    pendingMutationRef.current = mutation;
+    try {
+      const response = await deleteRoomAuth(drawId, currentToken);
+      if (!response.ok) {
+        if (response.status === 401) {
+          clearAccessToken();
+          updateAccessState({ ready: true, protected: true, role: "viewer" });
+          autoAuthPendingRef.current = false;
+        }
+        return {
+          ok: false,
+          message: mapAccessErrorMessage(
+            {
+              code: response.code,
+              status: response.status,
+              retryAfterMs: response.retryAfterMs,
+              network: response.network,
+            },
+            "remove"
+          ),
+        };
+      }
+      clearAccessToken();
+      autoAuthPendingRef.current = false;
+      updateAccessState({ ready: true, protected: false, role: "editor" });
+      pushNotice(
+        createAccessSuccessNotice(
+          "Passphrase removed. Anyone with the link can edit."
+        )
+      );
+      return { ok: true };
+    } finally {
+      if (pendingMutationRef.current === mutation) {
+        pendingMutationRef.current = null;
+      }
+    }
+  };
 
   useEffect(() => {
     sendEventRef.current = sendEvent;
@@ -417,12 +739,23 @@ const ExcalidrawComponent = () => {
     }
   };
 
+  const canEdit = canEditRoom(access);
+
   return (
     <div style={{ height: "100vh", width: "100%" }}>
-      <ConnectionBadge status={connectionStatus} />
+      <div className="excal-client-hud">
+        <ConnectionBadge status={connectionStatus} />
+        <AccessControl
+          access={access}
+          onUnlock={handleUnlockAccess}
+          onSetPassphrase={handleSetPassphrase}
+          onRemovePassphrase={handleRemovePassphrase}
+        />
+      </div>
       <NoticeToasts notices={notices} onDismiss={handleDismissNotice} />
       <Excalidraw
         excalidrawAPI={handleApiReady}
+        viewModeEnabled={!canEdit}
         onChange={() => {
           if (hydratedRef.current) {
             scheduleSync();

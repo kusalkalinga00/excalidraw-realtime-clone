@@ -70,7 +70,9 @@ const AccessControl = ({
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const openRef = useRef(open);
+  const busyRef = useRef<BusyAction>(busy);
   openRef.current = open;
+  busyRef.current = busy;
 
   const baseId = useId();
   const dialogId = `${baseId}-dialog`;
@@ -113,8 +115,11 @@ const AccessControl = ({
 
   // Reset transient form state when the room's access mode changes underneath
   // an open dialog (for example an external downgrade or passphrase removal).
+  // Skip while a request is in flight so its inline error can still render.
   useEffect(() => {
-    resetTransient();
+    if (busyRef.current === null) {
+      resetTransient();
+    }
   }, [mode, resetTransient]);
 
   // Escape / outside pointer closes the popover; capture listeners prevent
