@@ -32,7 +32,7 @@ const isAbortError = (error: unknown): boolean =>
 
 const getViteApiUrl = (): string | undefined => {
   try {
-    return import.meta.env?.VITE_API;
+    return import.meta.env.VITE_API;
   } catch {
     return undefined;
   }
