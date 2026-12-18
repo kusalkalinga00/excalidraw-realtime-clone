@@ -232,6 +232,25 @@ export const ExcalidrawElementChangeSchema = z
     }
   );
 
+/** Error codes sent by the room Durable Object in `{ type: "error" }` frames. */
+export const SOCKET_ERROR_CODES = [
+  "MESSAGE_TOO_LARGE",
+  "INVALID_JSON",
+  "INVALID_MESSAGE",
+  "UNKNOWN_MESSAGE_TYPE",
+  "INVALID_PAYLOAD",
+  "BINARY_NOT_SUPPORTED",
+  "RATE_LIMITED",
+  "READ_ONLY",
+  "INVALID_PASSPHRASE",
+  "INVALID_TOKEN",
+  "INVALID_FILE_REF",
+  "PERSISTENCE_FAILED",
+  "SCENE_TOO_LARGE",
+] as const;
+
+export type SocketErrorCode = (typeof SOCKET_ERROR_CODES)[number];
+
 export const ErrorMessageSchema = z.object({
   type: z.literal("error"),
   code: z.string().min(1),

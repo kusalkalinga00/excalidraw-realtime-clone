@@ -11,6 +11,7 @@ import {
   MAX_CONNECTIONS_PER_ROOM,
   MAX_FILE_REFS_PER_MESSAGE,
   MAX_ROOM_NAME_LENGTH,
+  MAX_SCENE_BYTES,
   MAX_STORED_BYTES_PER_ROOM,
   MAX_STORED_FILES_PER_ROOM,
   MAX_UPLOAD_FILE_BYTES,
@@ -24,6 +25,7 @@ import {
   RoomMetaSchema,
   ROOM_RETENTION_MS,
   ServerMessageSchema,
+  SOCKET_ERROR_CODES,
   StoredFileRefSchema,
   UPLOAD_IP_RATE_LIMIT,
   ViewportEventSchema,
@@ -268,6 +270,8 @@ const validFileRef = {
 describe("security and storage constants", () => {
   test("exports frozen limits", () => {
     expect(MAX_UPLOAD_FILE_BYTES).toBe(10 * 1024 * 1024);
+    expect(MAX_SCENE_BYTES).toBe(6 * 1024 * 1024);
+    expect(SOCKET_ERROR_CODES).toContain("SCENE_TOO_LARGE");
     expect(MAX_FILE_REFS_PER_MESSAGE).toBe(100);
     expect(PASSPHRASE_MIN_LENGTH).toBe(8);
     expect(PASSPHRASE_MAX_LENGTH).toBe(128);

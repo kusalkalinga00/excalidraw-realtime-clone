@@ -14,6 +14,7 @@ import {
   WS_RATE_LIMIT,
   type ErrorMessage,
   type ExcalidrawElementChange,
+  type SocketErrorCode,
   type SyncFile,
 } from "../types/event.schema";
 import {
@@ -1406,7 +1407,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
 
   private sendError(
     ws: WebSocket,
-    code: string,
+    code: SocketErrorCode,
     message: string,
     retryAfterMs?: number
   ): void {
