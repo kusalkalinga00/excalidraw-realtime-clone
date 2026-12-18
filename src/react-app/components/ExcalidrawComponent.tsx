@@ -22,6 +22,7 @@ import {
   createDownloadFailedNotice,
   createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
+  createShareLinkCopiedNotice,
   createViewOnlyNotice,
   dismissNotice,
   upsertNotice,
@@ -65,6 +66,7 @@ import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
 import NoticeToasts from "./NoticeToasts";
 import RoomLoading from "./RoomLoading";
+import ShareButton from "./ShareButton";
 import {
   PointerEventSchema,
   type BufferEventType,
@@ -1384,6 +1386,9 @@ const ExcalidrawComponent = () => {
           onUnlock={handleUnlockAccess}
           onSetPassphrase={handleSetPassphrase}
           onRemovePassphrase={handleRemovePassphrase}
+        />
+        <ShareButton
+          onCopied={() => pushNotice(createShareLinkCopiedNotice())}
         />
       </div>
       <RoomLoading visible={!hydrated} />
