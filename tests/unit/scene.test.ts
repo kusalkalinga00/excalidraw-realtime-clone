@@ -1,0 +1,330 @@
+import { describe, expect, test } from "bun:test";
+import type { SyncElement, SyncFile } from "../../src/types/event.schema";
+import {
+  buildPostApplyBaseMap,
+  elementSignature,
+  elementWins,
+  LEGACY_ELEMENTS_STORAGE_KEY,
+  loadSceneFromStorage,
+  mergeScene,
+  SCENE_STORAGE_KEY,
+  selectElementsToSend,
+  selectFilesToSend,
+  toPersistedScene,
+  type SceneSnapshot,
+} from "../../src/types/scene";
+
+const makeElement = (
+  id: string,
+  overrides: Partial<SyncElement> = {}
+): SyncElement => ({
+  id,
+  type: "rectangle",
+  version: 1,
+  versionNonce: 100,
+  isDeleted: false,
+  x: 0,
+  y: 0,
+  ...overrides,
+});
+
+const makeFile = (id: string, overrides: Partial<SyncFile> = {}): SyncFile => ({
+  id,
+  mimeType: "image/png",
+  dataURL: `data:image/png;base64,${id}`,
+  created: 1000,
+  ...overrides,
+});
+
+const snapshot = (
+  elements: SyncElement[] = [],
+  files: Record<string, SyncFile> = {},
+  revision = 0
+): SceneSnapshot => ({ elements, files, revision });
+
+describe("elementWins", () => {
+  test("higher version wins regardless of versionNonce", () => {
+    const current = makeElement("a", { version: 2, versionNonce: 1 });
+    const incoming = makeElement("a", { version: 3, versionNonce: 999 });
+    expect(elementWins(current, incoming)).toBe(true);
+    expect(elementWins(incoming, current)).toBe(false);
+  });
+
+  test("equal version tie-breaks by lowest versionNonce", () => {
+    const current = makeElement("a", { version: 2, versionNonce: 50 });
+    const incoming = makeElement("a", { version: 2, versionNonce: 10 });
+    expect(elementWins(current, incoming)).toBe(true);
+    expect(elementWins(incoming, current)).toBe(false);
+  });
+
+  test("identical version and nonce is a no-op", () => {
+    const current = makeElement("a", { version: 2, versionNonce: 10 });
+    const incoming = makeElement("a", { version: 2, versionNonce: 10 });
+    expect(elementWins(current, incoming)).toBe(false);
+  });
+});
+
+describe("mergeScene", () => {
+  test("merges disjoint elements and increments revision", () => {
+    const current = snapshot([makeElement("a")]);
+    const result = mergeScene(current, [makeElement("b")], undefined);
+    expect(result.changed).toBe(true);
+    expect(result.snapshot.revision).toBe(1);
+    expect(result.snapshot.elements.map((el) => el.id)).toEqual(["a", "b"]);
+    // original snapshot is not mutated
+    expect(current.elements.map((el) => el.id)).toEqual(["a"]);
+    expect(current.revision).toBe(0);
+  });
+
+  test("partial/stale payload does not delete existing elements", () => {
+    const current = snapshot([makeElement("a"), makeElement("b")]);
+    const stale = makeElement("a", { version: 0, versionNonce: 1 });
+    const result = mergeScene(current, [stale]);
+    expect(result.changed).toBe(false);
+    expect(result.snapshot).toBe(current);
+    expect(result.snapshot.elements.map((el) => el.id)).toEqual(["a", "b"]);
+  });
+
+  test("replaces element in place when incoming wins", () => {
+    const current = snapshot([makeElement("a"), makeElement("b")]);
+    const newer = makeElement("a", { version: 5, versionNonce: 2, x: 42 });
+    const result = mergeScene(current, [newer]);
+    expect(result.changed).toBe(true);
+    expect(result.snapshot.elements.map((el) => el.id)).toEqual(["a", "b"]);
+    expect(result.snapshot.elements[0].x).toBe(42);
+  });
+
+  test("deterministically picks best element from duplicate ids in one payload", () => {
+    const current = snapshot();
+    const loser = makeElement("a", { version: 2, versionNonce: 500 });
+    const winner = makeElement("a", { version: 2, versionNonce: 5 });
+    const result = mergeScene(current, [loser, winner]);
+    expect(result.snapshot.elements).toHaveLength(1);
+    expect(result.snapshot.elements[0].versionNonce).toBe(5);
+  });
+
+  test("tombstone beats stale non-deleted element", () => {
+    const deleted = makeElement("a", {
+      version: 3,
+      versionNonce: 100,
+      isDeleted: true,
+    });
+    const current = snapshot([deleted]);
+    const stale = makeElement("a", {
+      version: 2,
+      versionNonce: 1,
+      isDeleted: false,
+    });
+    const result = mergeScene(current, [stale]);
+    expect(result.changed).toBe(false);
+    expect(result.snapshot.elements[0].isDeleted).toBe(true);
+  });
+
+  test("tombstone with equal version and lower nonce wins", () => {
+    const current = snapshot([makeElement("a", { version: 3, versionNonce: 50 })]);
+    const tombstone = makeElement("a", {
+      version: 3,
+      versionNonce: 10,
+      isDeleted: true,
+    });
+    const result = mergeScene(current, [tombstone]);
+    expect(result.changed).toBe(true);
+    expect(result.snapshot.elements[0].isDeleted).toBe(true);
+  });
+
+  test("merge is idempotent and does not bump revision on repeat", () => {
+    const current = snapshot([makeElement("a")]);
+    const incoming = makeElement("a", { version: 2, versionNonce: 5 });
+    const first = mergeScene(current, [incoming]);
+    expect(first.changed).toBe(true);
+    const second = mergeScene(first.snapshot, [incoming]);
+    expect(second.changed).toBe(false);
+    expect(second.snapshot).toBe(first.snapshot);
+    expect(second.snapshot.revision).toBe(1);
+  });
+
+  test("merges files by id, adds missing, keeps existing versions", () => {
+    const f1 = makeFile("f1");
+    const current = snapshot([], { f1 });
+    const f1Higher = makeFile("f1", { version: 2, dataURL: "data:new" });
+    const f2 = makeFile("f2");
+    const result = mergeScene(current, [], { f1: f1Higher, f2 });
+    expect(result.changed).toBe(true);
+    expect(result.snapshot.files.f1.dataURL).toBe("data:new");
+    expect(result.snapshot.files.f2.id).toBe("f2");
+    expect(current.files.f1.dataURL).toBe("data:image/png;base64,f1");
+
+    const repeat = mergeScene(result.snapshot, [], { f1: f1Higher, f2 });
+    expect(repeat.changed).toBe(false);
+  });
+
+  test("lower version incoming file does not replace existing file", () => {
+    const current = snapshot([], {
+      f1: makeFile("f1", { version: 3, dataURL: "data:new" }),
+    });
+    const stale = makeFile("f1", { version: 1, dataURL: "data:old" });
+    const result = mergeScene(current, [], { f1: stale });
+    expect(result.changed).toBe(false);
+    expect(result.snapshot.files.f1.dataURL).toBe("data:new");
+  });
+});
+
+describe("selectElementsToSend", () => {
+  test("includes new, changed, and deleted elements; skips base and already-sent", () => {
+    const baseElement = makeElement("base");
+    const changedBase = makeElement("changed", { version: 1 });
+    const base = new Map<string, SyncElement>([
+      ["base", baseElement],
+      ["changed", changedBase],
+      ["tombstone", makeElement("tombstone", { isDeleted: true, version: 1 })],
+    ]);
+    const current = [
+      baseElement,
+      makeElement("changed", { version: 2, versionNonce: 7 }),
+      makeElement("tombstone", { isDeleted: true, version: 1 }),
+      makeElement("deleted-now", { isDeleted: true, version: 1 }),
+      makeElement("new"),
+    ];
+    const changed = selectElementsToSend(current, base, new Map());
+    expect(changed.map((el) => el.id)).toEqual([
+      "changed",
+      "deleted-now",
+      "new",
+    ]);
+
+    const sent = new Map<string, string>([
+      ["changed", elementSignature(current[1])],
+      ["new", elementSignature(current[4])],
+    ]);
+    const remaining = selectElementsToSend(current, base, sent);
+    expect(remaining.map((el) => el.id)).toEqual(["deleted-now"]);
+  });
+
+  test("deduplicates by id", () => {
+    const base = new Map<string, SyncElement>();
+    const duplicate = makeElement("dup");
+    const result = selectElementsToSend([duplicate, duplicate], base, new Map());
+    expect(result).toHaveLength(1);
+  });
+});
+
+describe("buildPostApplyBaseMap", () => {
+  test("records normalized remote winner in base so it is not echoed back", () => {
+    const rawRemote = makeElement("a", { version: 1, versionNonce: 10 });
+    const restoredRemote = makeElement("a", { version: 2, versionNonce: 99 });
+    const base = buildPostApplyBaseMap(
+      [rawRemote],
+      [restoredRemote],
+      [],
+      [restoredRemote]
+    );
+    expect(base.get("a")?.version).toBe(2);
+    expect(
+      selectElementsToSend([restoredRemote], base, new Map())
+    ).toHaveLength(0);
+  });
+
+  test("keeps raw remote for locally-won edits so they are sent", () => {
+    const rawRemote = makeElement("a", { version: 1, versionNonce: 10 });
+    const localNewer = makeElement("a", { version: 3, versionNonce: 5 });
+    const base = buildPostApplyBaseMap(
+      [rawRemote],
+      [localNewer],
+      [localNewer],
+      [rawRemote]
+    );
+    expect(base.get("a")?.version).toBe(1);
+    const toSend = selectElementsToSend([localNewer], base, new Map());
+    expect(toSend.map((el) => el.id)).toEqual(["a"]);
+  });
+
+  test("keeps raw remote for elements missing from reconciled scene", () => {
+    const rawRemote = makeElement("filtered", { version: 1 });
+    const base = buildPostApplyBaseMap([rawRemote], [], [], []);
+    expect(base.get("filtered")).toEqual(rawRemote);
+  });
+});
+
+describe("scene storage migration", () => {
+  const fakeStorage = (data: Record<string, unknown>) => ({
+    get: async <T,>(key: string): Promise<T | undefined> =>
+      data[key] as T | undefined,
+  });
+
+  test("loads legacy elements array from 'elements' key", async () => {
+    const legacy = [makeElement("legacy-1"), makeElement("legacy-2")];
+    const storage = fakeStorage({ [LEGACY_ELEMENTS_STORAGE_KEY]: legacy });
+    const loaded = await loadSceneFromStorage(storage);
+    expect(loaded.elements.map((el) => el.id)).toEqual([
+      "legacy-1",
+      "legacy-2",
+    ]);
+    expect(loaded.files).toEqual({});
+    expect(loaded.revision).toBe(0);
+    // legacy data is read, never rewritten/deleted by loading
+    expect(storage).not.toHaveProperty("put");
+  });
+
+  test("prefers canonical 'scene' key including files and revision", async () => {
+    const file = makeFile("img");
+    const persisted = toPersistedScene(
+      snapshot([makeElement("e1")], { img: file }, 7)
+    );
+    const storage = fakeStorage({
+      [SCENE_STORAGE_KEY]: persisted,
+      [LEGACY_ELEMENTS_STORAGE_KEY]: [makeElement("legacy")],
+    });
+    const loaded = await loadSceneFromStorage(storage);
+    expect(loaded.revision).toBe(7);
+    expect(loaded.elements.map((el) => el.id)).toEqual(["e1"]);
+    expect(loaded.files.img.id).toBe("img");
+    expect(persisted.version).toBe(1);
+  });
+
+  test("filters invalid stored entries without throwing", async () => {
+    const storage = fakeStorage({
+      [LEGACY_ELEMENTS_STORAGE_KEY]: [
+        makeElement("ok"),
+        { id: "broken" },
+        null,
+      ],
+    });
+    const loaded = await loadSceneFromStorage(storage);
+    expect(loaded.elements.map((el) => el.id)).toEqual(["ok"]);
+  });
+
+  test("returns empty scene when nothing is stored", async () => {
+    const loaded = await loadSceneFromStorage(fakeStorage({}));
+    expect(loaded).toEqual({ revision: 0, elements: [], files: {} });
+  });
+});
+
+describe("selectFilesToSend", () => {
+  test("returns new and upgraded files only", () => {
+    const known = makeFile("known");
+    const upgradedBase = makeFile("upgraded", { version: 1 });
+    const base = new Map<string, SyncFile>([
+      ["known", known],
+      ["upgraded", upgradedBase],
+    ]);
+    const current = {
+      known,
+      upgraded: makeFile("upgraded", { version: 2 }),
+      fresh: makeFile("fresh"),
+    };
+    const toSend = selectFilesToSend(current, base, new Map());
+    expect(Object.keys(toSend).sort()).toEqual(["fresh", "upgraded"]);
+
+    const sent = new Map<string, SyncFile>([
+      ["fresh", makeFile("fresh")],
+      ["upgraded", makeFile("upgraded", { version: 2 })],
+    ]);
+    expect(Object.keys(selectFilesToSend(current, base, sent))).toEqual([]);
+  });
+
+  test("accepts file arrays", () => {
+    const files = [makeFile("a"), makeFile("b")];
+    const toSend = selectFilesToSend(files, new Map(), new Map());
+    expect(Object.keys(toSend).sort()).toEqual(["a", "b"]);
+  });
+});

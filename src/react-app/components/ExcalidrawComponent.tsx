@@ -1,104 +1,336 @@
-import { Excalidraw } from "@excalidraw/excalidraw";
-import "@excalidraw/excalidraw/index.css";
-import useBufferedWebSocket from "../hooks/socket";
-import { useParams } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
 import {
+  CaptureUpdateAction,
+  Excalidraw,
+  reconcileElements,
+  restoreElements,
+} from "@excalidraw/excalidraw";
+import "@excalidraw/excalidraw/index.css";
+import { useParams } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import type {
+  BinaryFileData,
   ExcalidrawImperativeAPI,
   SocketId,
 } from "@excalidraw/excalidraw/types";
+import useBufferedWebSocket from "../hooks/socket";
 import {
-  BufferEventType,
-  ExcalidrawElementChange,
-  ExcalidrawElementChangeSchema,
-  PointerEvent,
   PointerEventSchema,
+  type BufferEventType,
+  type ExcalidrawElementChange,
+  type PointerEvent,
+  type ServerMessage,
+  type SyncElement,
+  type SyncFile,
 } from "../../types/event.schema";
+import {
+  buildPostApplyBaseMap,
+  elementSignature,
+  isSameFile,
+  selectElementsToSend,
+  selectFilesToSend,
+} from "../../types/scene";
+
+const SYNC_THROTTLE_MS = 50;
+const CURSOR_TTL_MS = 15000;
+const CURSOR_SWEEP_INTERVAL_MS = 5000;
+const USER_ID_STORAGE_KEY = "excalidraw-userId";
+
+let cachedTabUserId: string | null = null;
+
+const createUserId = (): string =>
+  `u-${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`;
+
+/**
+ * Per-tab user id, initialized synchronously (lazily) so pointer events never
+ * carry a null/empty userId. Uses sessionStorage so separate tabs are distinct
+ * collaborators while a reload keeps the same identity.
+ */
+const getTabUserId = (): string => {
+  if (cachedTabUserId) {
+    return cachedTabUserId;
+  }
+  try {
+    const stored = window.sessionStorage.getItem(USER_ID_STORAGE_KEY);
+    if (stored) {
+      cachedTabUserId = stored;
+      return stored;
+    }
+    const created = createUserId();
+    window.sessionStorage.setItem(USER_ID_STORAGE_KEY, created);
+    cachedTabUserId = created;
+    return created;
+  } catch {
+    cachedTabUserId = createUserId();
+    return cachedTabUserId;
+  }
+};
+
+const toSyncElements = (elements: readonly unknown[]): SyncElement[] =>
+  elements as SyncElement[];
 
 const ExcalidrawComponent = () => {
-  const [excalidrawAPI, setExcalidrawAPI] =
-    useState<ExcalidrawImperativeAPI | null>(null);
-
   const { drawId } = useParams({
     from: "/excalidraw/$drawId",
   });
 
-  const [userId, setUserId] = useState<string | null>(null);
+  const [userId] = useState<string>(() => getTabUserId());
 
-  useEffect(() => {
-    const storedId = localStorage.getItem("userId");
+  const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  const sendEventRef = useRef<((event: BufferEventType) => void) | null>(null);
 
-    if (storedId) {
-      setUserId(storedId);
-    } else {
-      const id = Math.random().toString(36).substring(2, 15);
-      localStorage.setItem("userId", id);
-      setUserId(id);
+  const hydratedRef = useRef(false);
+  const pendingSnapshotRef = useRef<ExcalidrawElementChange | null>(null);
+  const baseElementsRef = useRef<Map<string, SyncElement>>(new Map());
+  const baseFilesRef = useRef<Map<string, SyncFile>>(new Map());
+  const sentElementsRef = useRef<Map<string, string>>(new Map());
+  const sentFilesRef = useRef<Map<string, SyncFile>>(new Map());
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cursorTimestampsRef = useRef<Map<string, number>>(new Map());
+
+  const flushLocalChanges = () => {
+    const api = apiRef.current;
+    const send = sendEventRef.current;
+    if (!api || !send || !hydratedRef.current) {
+      return;
     }
-  }, []);
 
-  const handleMessage = (event: BufferEventType) => {
-    if (event.type === "pointer") {
-      handlePointerEvent(event);
-    } else if (event.type === "elementChange") {
-      handleElementChangeEvent(event);
+    const currentElements = toSyncElements(
+      api.getSceneElementsIncludingDeleted()
+    );
+    const currentFiles = api.getFiles() as unknown as Record<string, SyncFile>;
+
+    const elements = selectElementsToSend(
+      currentElements,
+      baseElementsRef.current,
+      sentElementsRef.current
+    );
+    const files = selectFilesToSend(
+      currentFiles,
+      baseFilesRef.current,
+      sentFilesRef.current
+    );
+    const fileList = Object.values(files);
+
+    if (elements.length === 0 && fileList.length === 0) {
+      return;
     }
+
+    for (const element of elements) {
+      sentElementsRef.current.set(element.id, elementSignature(element));
+    }
+    for (const file of fileList) {
+      sentFilesRef.current.set(file.id, file);
+    }
+
+    send({
+      type: "elementChange",
+      data: elements,
+      ...(fileList.length > 0 ? { files } : {}),
+    });
+  };
+
+  const scheduleSync = () => {
+    if (!hydratedRef.current || syncTimerRef.current !== null) {
+      return;
+    }
+    syncTimerRef.current = setTimeout(() => {
+      syncTimerRef.current = null;
+      flushLocalChanges();
+    }, SYNC_THROTTLE_MS);
+  };
+
+  const applyRemoteSnapshot = (event: ExcalidrawElementChange) => {
+    const api = apiRef.current;
+    if (!api) {
+      pendingSnapshotRef.current = event;
+      return;
+    }
+
+    const localElements = api.getSceneElementsIncludingDeleted();
+    let reconciledElements: typeof localElements;
+    let restoredRemoteElements: ReturnType<typeof restoreElements>;
+    try {
+      restoredRemoteElements = restoreElements(
+        event.data as unknown as Parameters<typeof restoreElements>[0],
+        null
+      );
+      reconciledElements = reconcileElements(
+        localElements,
+        restoredRemoteElements as unknown as Parameters<
+          typeof reconcileElements
+        >[1],
+        api.getAppState()
+      ) as unknown as typeof localElements;
+    } catch (error) {
+      console.error("Failed to reconcile remote scene", error);
+      return;
+    }
+
+    const remoteElements = toSyncElements(event.data);
+    const remoteFiles = (event.files ?? {}) as Record<string, SyncFile>;
+
+    baseElementsRef.current = buildPostApplyBaseMap(
+      remoteElements,
+      toSyncElements(reconciledElements),
+      toSyncElements(localElements),
+      toSyncElements(restoredRemoteElements)
+    );
+    baseFilesRef.current = new Map(
+      Object.values(remoteFiles).map((file) => [file.id, file])
+    );
+
+    for (const [id, signature] of sentElementsRef.current) {
+      const base = baseElementsRef.current.get(id);
+      if (base && elementSignature(base) === signature) {
+        sentElementsRef.current.delete(id);
+      }
+    }
+    for (const [id, sentFile] of sentFilesRef.current) {
+      const base = baseFilesRef.current.get(id);
+      if (base && isSameFile(base, sentFile)) {
+        sentFilesRef.current.delete(id);
+      }
+    }
+
+    const fileList = Object.values(remoteFiles);
+    if (fileList.length > 0) {
+      try {
+        api.addFiles(fileList as unknown as BinaryFileData[]);
+      } catch (error) {
+        console.error("Failed to add remote files", error);
+      }
+    }
+
+    hydratedRef.current = true;
+    api.updateScene({
+      elements: reconciledElements,
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+
+    // Preserve/send any local edits (including edits made before hydration).
+    scheduleSync();
   };
 
   const handlePointerEvent = (event: PointerEvent) => {
-    if (excalidrawAPI) {
-      const allCollaborators = excalidrawAPI.getAppState().collaborators;
-      const collaborator = new Map(allCollaborators);
-      collaborator.set(event.data.userId as SocketId, {
-        pointer: {
-          x: event.data.x,
-          y: event.data.y,
-          tool: "pointer",
-        },
-        username: event.data.userId,
-      });
-      if (userId) {
-        collaborator.delete(userId as SocketId);
+    const api = apiRef.current;
+    if (!api || event.data.userId === userId) {
+      return;
+    }
+    const collaborators = new Map(api.getAppState().collaborators);
+    const socketId = event.data.userId as SocketId;
+    const existing = collaborators.get(socketId);
+    collaborators.set(socketId, {
+      ...existing,
+      pointer: {
+        x: event.data.x,
+        y: event.data.y,
+        tool: "pointer",
+      },
+      username: existing?.username ?? event.data.userId,
+      id: existing?.id ?? event.data.userId,
+    });
+    cursorTimestampsRef.current.set(event.data.userId, Date.now());
+    api.updateScene({
+      collaborators,
+      captureUpdate: CaptureUpdateAction.NEVER,
+    });
+  };
+
+  const handleSocketOpen = () => {
+    // Re-send any local changes that were not acknowledged before reconnect.
+    sentElementsRef.current.clear();
+    sentFilesRef.current.clear();
+    if (hydratedRef.current) {
+      scheduleSync();
+    }
+  };
+
+  const handleMessage = (event: ServerMessage) => {
+    if (event.type === "pointer") {
+      handlePointerEvent(event);
+    } else if (event.type === "elementChange") {
+      applyRemoteSnapshot(event);
+    } else {
+      console.warn("Server rejected message", event.code, event.message);
+    }
+  };
+
+  const sendEvent = useBufferedWebSocket(drawId, handleMessage, {
+    onOpen: handleSocketOpen,
+  });
+
+  useEffect(() => {
+    sendEventRef.current = sendEvent;
+  }, [sendEvent]);
+
+  useEffect(() => {
+    const sweep = () => {
+      const api = apiRef.current;
+      if (!api) {
+        return;
       }
-      excalidrawAPI.updateScene({ collaborators: collaborator });
+      const now = Date.now();
+      const collaborators = new Map(api.getAppState().collaborators);
+      let changed = collaborators.delete(userId as SocketId);
+      for (const [id, timestamp] of cursorTimestampsRef.current) {
+        if (now - timestamp > CURSOR_TTL_MS) {
+          cursorTimestampsRef.current.delete(id);
+          if (collaborators.delete(id as SocketId)) {
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        api.updateScene({
+          collaborators,
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+      }
+    };
+    const interval = setInterval(sweep, CURSOR_SWEEP_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [userId]);
+
+  useEffect(
+    () => () => {
+      if (syncTimerRef.current !== null) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    },
+    []
+  );
+
+  const handleApiReady = (api: ExcalidrawImperativeAPI) => {
+    apiRef.current = api;
+    const pending = pendingSnapshotRef.current;
+    if (pending) {
+      pendingSnapshotRef.current = null;
+      applyRemoteSnapshot(pending);
     }
   };
-
-  const handleElementChangeEvent = (event: ExcalidrawElementChange) => {
-    if (excalidrawAPI) {
-      excalidrawAPI.updateScene({ elements: event.data });
-      console.log("Element change event received:", event);
-    }
-  };
-
-  const sendEventViaSocket = useBufferedWebSocket(drawId, handleMessage);
 
   return (
     <div style={{ height: "100vh", width: "100%" }}>
       <Excalidraw
+        excalidrawAPI={handleApiReady}
+        onChange={() => {
+          if (hydratedRef.current) {
+            scheduleSync();
+          }
+        }}
         onPointerUpdate={(payload) => {
-          sendEventViaSocket(
+          sendEvent(
             PointerEventSchema.parse({
               type: "pointer",
               data: {
-                userId: userId,
+                userId,
                 x: payload.pointer.x,
                 y: payload.pointer.y,
               },
             })
           );
         }}
-        onPointerUp={() => {
-          if (excalidrawAPI) {
-            sendEventViaSocket(
-              ExcalidrawElementChangeSchema.parse({
-                type: "elementChange",
-                data: excalidrawAPI.getSceneElements(),
-              })
-            );
-          }
-        }}
-        excalidrawAPI={(api) => setExcalidrawAPI(api)}
       />
     </div>
   );
