@@ -8,7 +8,9 @@ import {
 } from "../../src/react-app/hooks/socket-buffer";
 import type {
   ExcalidrawElementChange,
+  FollowEvent,
   PointerEvent,
+  ViewportEvent,
 } from "../../src/types/event.schema";
 
 const element = (id: string, version = 1) => ({
@@ -22,6 +24,23 @@ const element = (id: string, version = 1) => ({
 const pointer = (userId: string, x: number, y = 0): PointerEvent => ({
   type: "pointer",
   data: { userId, x, y },
+});
+
+const viewport = (
+  userId: string,
+  bounds: [number, number, number, number]
+): ViewportEvent => ({
+  type: "viewport",
+  data: { userId, bounds },
+});
+
+const follow = (
+  userId: string,
+  targetUserId: string,
+  action: "follow" | "unfollow"
+): FollowEvent => ({
+  type: "follow",
+  data: { userId, targetUserId, action },
 });
 
 describe("outgoing elementChange buffering", () => {
@@ -192,5 +211,53 @@ describe("buffered flush and pointer throttling", () => {
     expect(result.ready).toHaveLength(1);
     expect(result.ready[0].event.type).toBe("elementChange");
     expect(result.remaining).toEqual({});
+  });
+});
+
+describe("outgoing viewport and follow buffering", () => {
+  test("coalesces viewport frames to the latest per user", () => {
+    const buffered: BufferedEvents = {};
+    bufferOutgoingEvent(buffered, viewport("u1", [0, 0, 100, 100]));
+    bufferOutgoingEvent(buffered, viewport("u2", [10, 10, 20, 20]));
+    bufferOutgoingEvent(buffered, viewport("u1", [5, 6, 15, 16]));
+    expect(Object.keys(buffered).sort()).toEqual([
+      "viewport:u1",
+      "viewport:u2",
+    ]);
+    expect(buffered["viewport:u1"]).toEqual({
+      type: "viewport",
+      data: { userId: "u1", bounds: [5, 6, 15, 16] },
+    });
+    expect(buffered["viewport:u2"]).toEqual({
+      type: "viewport",
+      data: { userId: "u2", bounds: [10, 10, 20, 20] },
+    });
+  });
+
+  test("viewport frames flush on the next tick and remain independent of pointer throttling", () => {
+    const buffered: BufferedEvents = {
+      "pointer:u1": pointer("u1", 1),
+      "viewport:u1": viewport("u1", [0, 0, 100, 100]),
+    };
+    const lastSent = new Map([["pointer:u1", 1000]]);
+    const result = collectFlushableBufferedEvents(buffered, 1001, lastSent);
+    expect(result.ready.map((item) => item.key)).toEqual(["viewport:u1"]);
+    expect(result.remaining["pointer:u1"]).toBeDefined();
+  });
+
+  test("buffers follow frames by actor and target without merging scenes", () => {
+    const buffered: BufferedEvents = {};
+    bufferOutgoingEvent(buffered, follow("u1", "u2", "follow"));
+    bufferOutgoingEvent(buffered, follow("u1", "u3", "follow"));
+    bufferOutgoingEvent(buffered, follow("u1", "u2", "unfollow"));
+    expect(Object.keys(buffered).sort()).toEqual([
+      "follow:u1:u2",
+      "follow:u1:u3",
+    ]);
+    expect(buffered["follow:u1:u2"]).toEqual({
+      type: "follow",
+      data: { userId: "u1", targetUserId: "u2", action: "unfollow" },
+    });
+    expect(buffered.elementChange).toBeUndefined();
   });
 });

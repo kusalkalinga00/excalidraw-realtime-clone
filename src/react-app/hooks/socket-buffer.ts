@@ -52,13 +52,25 @@ export const mergeElementChangeEvent = (
   };
 };
 
-/** Buffer one outgoing event; pointer events overwrite per-user latest. */
+/** Buffer one outgoing event; ephemeral frames overwrite latest per key. */
 export const bufferOutgoingEvent = (
   buffered: BufferedEvents,
   event: BufferEventType
 ): void => {
   if (event.type === "pointer") {
     buffered[`pointer:${event.data.userId}`] = event;
+    return;
+  }
+
+  if (event.type === "viewport") {
+    buffered[`viewport:${event.data.userId}`] = event;
+    return;
+  }
+
+  if (event.type === "follow") {
+    buffered[
+      `follow:${event.data.userId}:${event.data.targetUserId}`
+    ] = event;
     return;
   }
 

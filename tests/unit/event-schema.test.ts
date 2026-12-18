@@ -17,11 +17,13 @@ import {
   parseClientMessage,
   PASSPHRASE_MAX_LENGTH,
   PASSPHRASE_MIN_LENGTH,
+  PointerEventSchema,
   PROTOCOL_LIMITS,
   ROOM_RETENTION_MS,
   ServerMessageSchema,
   StoredFileRefSchema,
   UPLOAD_IP_RATE_LIMIT,
+  ViewportEventSchema,
   WS_RATE_LIMIT,
 } from "../../src/types/event.schema";
 
@@ -496,5 +498,229 @@ describe("parseClientMessage auth and fileRefs", () => {
         retryAfterMs: -1,
       }).success
     ).toBe(false);
+  });
+});
+
+describe("pointer metadata schema", () => {
+  test("accepts optional tool, button, and trimmed username", () => {
+    const result = parseClientMessage(
+      JSON.stringify({
+        type: "pointer",
+        data: {
+          userId: "u1",
+          x: 1,
+          y: 2,
+          tool: "laser",
+          button: "down",
+          username: "  Alice  ",
+        },
+      })
+    );
+    expect(result).toEqual({
+      ok: true,
+      message: {
+        type: "pointer",
+        data: {
+          userId: "u1",
+          x: 1,
+          y: 2,
+          tool: "laser",
+          button: "down",
+          username: "Alice",
+        },
+      },
+    });
+  });
+
+  test("accepts each optional field independently and preserves legacy frames", () => {
+    for (const extra of [
+      { tool: "pointer" },
+      { tool: "laser" },
+      { button: "up" },
+      { button: "down" },
+      { username: "Bob" },
+    ]) {
+      const result = parseClientMessage(
+        JSON.stringify({
+          type: "pointer",
+          data: { userId: "u1", x: 0, y: 0, ...extra },
+        })
+      );
+      expect(result.ok).toBe(true);
+    }
+    const legacy = parseClientMessage(
+      JSON.stringify({
+        type: "pointer",
+        data: { userId: "u1", x: 0, y: 0 },
+      })
+    );
+    expect(legacy).toEqual({
+      ok: true,
+      message: { type: "pointer", data: { userId: "u1", x: 0, y: 0 } },
+    });
+  });
+
+  test("rejects invalid tool, button, and usernames", () => {
+    const badValues: Array<Record<string, unknown>> = [
+      { tool: "hand" },
+      { tool: null },
+      { button: "pressed" },
+      { button: 1 },
+      { username: "" },
+      { username: "   " },
+      { username: "x".repeat(65) },
+      { username: 123 },
+      { username: "bad\u0000name" },
+      { username: "line\nbreak" },
+      { username: "carriage\rreturn" },
+      { username: "tab\there" },
+      { username: "delete\u007f" },
+      { username: "c1\u0085control" },
+      { username: "trailing\n" },
+    ];
+    for (const extra of badValues) {
+      const result = parseClientMessage(
+        JSON.stringify({
+          type: "pointer",
+          data: { userId: "u1", x: 0, y: 0, ...extra },
+        })
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe("INVALID_PAYLOAD");
+      }
+    }
+  });
+
+  test("accepts a 64-character username after trimming", () => {
+    const name = "a".repeat(64);
+    const result = PointerEventSchema.safeParse({
+      type: "pointer",
+      data: { userId: "u1", x: 0, y: 0, username: `  ${name}  ` },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.data.username).toBe(name);
+    }
+  });
+});
+
+describe("follow message schema", () => {
+  test("accepts follow and unfollow frames through parse and server schemas", () => {
+    for (const action of ["follow", "unfollow"] as const) {
+      const message = {
+        type: "follow",
+        data: { userId: "u-a", targetUserId: "u-b", action },
+      };
+      expect(parseClientMessage(JSON.stringify(message))).toEqual({
+        ok: true,
+        message,
+      });
+      expect(ServerMessageSchema.safeParse(message)).toEqual({
+        success: true,
+        data: message,
+      });
+    }
+  });
+
+  test("rejects missing ids, bad actions, and oversized ids", () => {
+    const base = {
+      type: "follow",
+      data: { userId: "u-a", targetUserId: "u-b", action: "follow" },
+    };
+    const bad = [
+      { ...base, data: { ...base.data, userId: "" } },
+      { ...base, data: { ...base.data, targetUserId: "" } },
+      { ...base, data: { ...base.data, action: "toggle" } },
+      { ...base, data: { ...base.data, action: "FOLLOW" } },
+      { ...base, data: { ...base.data, userId: 42 } },
+      { ...base, data: { ...base.data, targetUserId: null } },
+      {
+        ...base,
+        data: {
+          ...base.data,
+          userId: "x".repeat(PROTOCOL_LIMITS.maxIdLength + 1),
+        },
+      },
+      {
+        ...base,
+        data: {
+          ...base.data,
+          targetUserId: "x".repeat(PROTOCOL_LIMITS.maxIdLength + 1),
+        },
+      },
+      { ...base, data: null },
+      { ...base, data: undefined },
+    ];
+    for (const payload of bad) {
+      const result = parseClientMessage(JSON.stringify(payload));
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe("INVALID_PAYLOAD");
+      }
+    }
+  });
+});
+
+describe("viewport message schema", () => {
+  test("accepts valid bounds including degenerate and negative coordinates", () => {
+    for (const bounds of [
+      [0, 0, 100, 200],
+      [-50.5, -25, 10.25, 0],
+      [5, 5, 5, 5],
+      [0, 0, 0, 10],
+    ]) {
+      const message = {
+        type: "viewport",
+        data: { userId: "u-a", bounds },
+      };
+      expect(parseClientMessage(JSON.stringify(message))).toEqual({
+        ok: true,
+        message,
+      });
+      expect(ServerMessageSchema.safeParse(message)).toEqual({
+        success: true,
+        data: message,
+      });
+    }
+  });
+
+  test("rejects unordered, non-finite, malformed, and oversized bounds", () => {
+    const base = {
+      type: "viewport",
+      data: { userId: "u-a", bounds: [0, 0, 100, 100] },
+    };
+    const bad = [
+      { ...base, data: { ...base.data, bounds: [10, 0, 5, 10] } },
+      { ...base, data: { ...base.data, bounds: [0, 10, 10, 5] } },
+      { ...base, data: { ...base.data, bounds: [0, 0, 100] } },
+      { ...base, data: { ...base.data, bounds: [0, 0, 100, 100, 100] } },
+      { ...base, data: { ...base.data, bounds: ["0", 0, 100, 100] } },
+      { ...base, data: { ...base.data, bounds: [0, null, 100, 100] } },
+      { ...base, data: { ...base.data, bounds: null } },
+      { ...base, data: { ...base.data, bounds: [0, 0, Infinity, 100] } },
+      { ...base, data: { ...base.data, bounds: [0, 0, NaN, 100] } },
+      { ...base, data: { ...base.data, bounds: [0, -Infinity, 100, 100] } },
+      { ...base, data: { ...base.data, userId: "" } },
+      {
+        ...base,
+        data: {
+          ...base.data,
+          userId: "x".repeat(PROTOCOL_LIMITS.maxIdLength + 1),
+        },
+      },
+      { ...base, data: null },
+    ];
+    for (const payload of bad) {
+      const direct = ViewportEventSchema.safeParse(payload);
+      expect(direct.success).toBe(false);
+      // JSON cannot represent non-finite numbers; they serialize as null and
+      // are still rejected as invalid payloads by the client parser.
+      const result = parseClientMessage(JSON.stringify(payload));
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe("INVALID_PAYLOAD");
+      }
+    }
   });
 });
