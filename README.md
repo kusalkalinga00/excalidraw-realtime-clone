@@ -15,6 +15,8 @@ Use this as a reference for building low‑latency, globally available realtime 
 - Authoritative, per-element server merge using Excalidraw's conflict rule (converges concurrent edits, deletes/tombstones, undo/redo, and text/style changes)
 - Initial state sync on connect from DO storage ("cold start" resume) with legacy `"elements"` storage migration
 - Client‑side scene diffing + throttling, event buffering, and reconnect with bounded exponential backoff
+- Connection status badge (Connecting / Connected / Reconnecting) and non-blocking notices for oversized images (kept local) and sync errors (auto-retry/clear on recovery)
+- Friendly remote cursors: deterministic `Guest XXXX` display names derived from the per-tab user id, deterministic colors, and 15s cursor expiry
 - SPA routing with URL rooms: `/excalidraw/:drawId`
 - Type‑safe message contracts with Zod and strict payload validation/limits
 
@@ -99,7 +101,9 @@ Buffering, reconnect, and presence
 
 - The client buffers outgoing events for ~10ms; pointer events are keyed per user and merged, scene events merge per element id.
 - The socket effect is keyed only on the room id, reconnects with bounded exponential backoff + jitter, sends `"setup"` on every open, and clears sent tracking/re-sends unsynced local edits after reconnect. Parsing of incoming messages is guarded with `try/catch`.
-- Per-tab identity is stored in `sessionStorage`/lazily initialized (never null in pointer events). Remote cursors expire after a 15s TTL. Collaborator updates use `CaptureUpdateAction.NEVER`.
+- Per-tab identity is stored in `sessionStorage`/lazily initialized (never null in pointer events). Remote cursors show a deterministic `Guest XXXX` label and deterministic color derived from the remote user id, and expire after a 15s TTL. Collaborator updates use `CaptureUpdateAction.NEVER`.
+- A passive `role="status"` connection badge (`pointer-events: none`) reflects `connecting` / `connected` / `reconnecting`; it moves into the top strip on narrow viewports so it never covers the Excalidraw toolbar.
+- Non-blocking toasts report oversized images (over the 380 KiB dataURL limit, kept local only) with dismiss + ~8s auto-dismiss, transient `PERSISTENCE_FAILED` retries, and rejected server changes (dismiss + ~10s auto-dismiss); server notices clear on the next snapshot or reconnect.
 
 ## Getting started
 
@@ -191,7 +195,7 @@ Key `wrangler.json` entries
 
 Potential enhancements
 
-- Presence and avatars, names, and colors
+- Presence roster with custom avatars and editable display names
 - Element‑level deltas/journal, undo/redo across clients
 - Persist large assets to R2 instead of inline dataURLs
 - Share links with tokens and permissions
