@@ -12,6 +12,8 @@ export const PROTOCOL_LIMITS = {
 } as const;
 
 export const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024;
+/** Maximum UTF-8 byte length of the persisted scene JSON (headroom under the 8 MB DO entry limit). */
+export const MAX_SCENE_BYTES = 6 * 1024 * 1024;
 export const MAX_FILE_REFS_PER_MESSAGE = 100;
 export const PASSPHRASE_MIN_LENGTH = 8;
 export const PASSPHRASE_MAX_LENGTH = 128;
@@ -229,6 +231,25 @@ export const ExcalidrawElementChangeSchema = z
       path: ["fileRefs"],
     }
   );
+
+/** Error codes sent by the room Durable Object in `{ type: "error" }` frames. */
+export const SOCKET_ERROR_CODES = [
+  "MESSAGE_TOO_LARGE",
+  "INVALID_JSON",
+  "INVALID_MESSAGE",
+  "UNKNOWN_MESSAGE_TYPE",
+  "INVALID_PAYLOAD",
+  "BINARY_NOT_SUPPORTED",
+  "RATE_LIMITED",
+  "READ_ONLY",
+  "INVALID_PASSPHRASE",
+  "INVALID_TOKEN",
+  "INVALID_FILE_REF",
+  "PERSISTENCE_FAILED",
+  "SCENE_TOO_LARGE",
+] as const;
+
+export type SocketErrorCode = (typeof SOCKET_ERROR_CODES)[number];
 
 export const ErrorMessageSchema = z.object({
   type: z.literal("error"),

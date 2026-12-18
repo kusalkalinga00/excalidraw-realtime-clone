@@ -1,6 +1,8 @@
 import {
   BinaryFileSchema,
   ExcalidrawElementSchema,
+  getUtf8ByteLength,
+  MAX_SCENE_BYTES,
   PROTOCOL_LIMITS,
   StoredFileRefSchema,
   type StoredFileRef,
@@ -115,6 +117,24 @@ export const toPersistedScene = (snapshot: SceneSnapshot): PersistedScene => ({
   files: snapshot.files,
   fileRefs: snapshot.fileRefs ?? {},
 });
+
+/**
+ * UTF-8 byte length of the persisted scene JSON, matching what is written
+ * under the `"scene"` storage key.
+ */
+export const measurePersistedSceneBytes = (scene: SceneSnapshot): number =>
+  getUtf8ByteLength(JSON.stringify(toPersistedScene(scene)));
+
+/**
+ * Reject scene growth that would exceed the cap, but keep accepting changes
+ * that shrink or keep the size of an already over-cap room so users can
+ * recover by removing content.
+ */
+export const shouldRejectSceneGrowth = (
+  currentBytes: number,
+  nextBytes: number,
+  maxBytes: number = MAX_SCENE_BYTES
+): boolean => nextBytes > maxBytes && nextBytes > currentBytes;
 
 /**
  * Element conflict rule matching @excalidraw/excalidraw's reconcileElements:
