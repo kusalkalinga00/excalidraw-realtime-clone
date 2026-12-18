@@ -138,11 +138,19 @@ describe("parseClientMessage elementChange", () => {
   test("rejects too many elements", () => {
     const data = Array.from(
       { length: PROTOCOL_LIMITS.maxElementsPerMessage + 1 },
-      (_, index) => ({ ...validElement, id: `el-${index}` })
+      (_, index) => ({
+        id: `e${index}`,
+        type: "rectangle",
+        version: 1,
+        versionNonce: 0,
+        isDeleted: false,
+      })
     );
-    const result = parseClientMessage(
-      JSON.stringify({ type: "elementChange", data })
+    const payload = JSON.stringify({ type: "elementChange", data });
+    expect(getUtf8ByteLength(payload)).toBeLessThan(
+      PROTOCOL_LIMITS.maxMessageBytes
     );
+    const result = parseClientMessage(payload);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.code).toBe("INVALID_PAYLOAD");

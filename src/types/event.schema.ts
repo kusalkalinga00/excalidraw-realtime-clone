@@ -2,11 +2,11 @@ import { z } from "zod";
 
 export const PROTOCOL_LIMITS = {
   /** Maximum UTF-8 byte length of a single WebSocket text message. */
-  maxMessageBytes: 4 * 1024 * 1024,
+  maxMessageBytes: 512 * 1024,
   maxElementsPerMessage: 5000,
   maxFilesPerMessage: 100,
   /** Maximum dataURL string length for a single embedded image file. */
-  maxFileDataUrlChars: 3 * 1024 * 1024,
+  maxFileDataUrlChars: 380 * 1024,
   maxIdLength: 256,
   maxTypeLength: 64,
 } as const;
