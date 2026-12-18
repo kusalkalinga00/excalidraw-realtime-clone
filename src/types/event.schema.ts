@@ -11,6 +11,57 @@ export const PROTOCOL_LIMITS = {
   maxTypeLength: 64,
 } as const;
 
+export const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_FILE_REFS_PER_MESSAGE = 100;
+export const PASSPHRASE_MIN_LENGTH = 8;
+export const PASSPHRASE_MAX_LENGTH = 128;
+export const MAX_CONNECTIONS_PER_ROOM = 50;
+export const WS_RATE_LIMIT = {
+  messageCapacity: 120,
+  messageRefillPerSec: 60,
+  byteCapacity: 4 * 1024 * 1024,
+  byteRefillPerSec: 1024 * 1024,
+  elementChangeMessageCost: 5,
+  authMessageCost: 5,
+} as const;
+export const AUTH_SOCKET_RATE_LIMIT = {
+  maxFailures: 5,
+  windowMs: 60_000,
+} as const;
+export const AUTH_IP_RATE_LIMIT = {
+  maxFailures: 10,
+  windowMs: 5 * 60_000,
+} as const;
+export const UPLOAD_IP_RATE_LIMIT = {
+  maxUploads: 30,
+  windowMs: 60_000,
+} as const;
+export const MAX_STORED_FILES_PER_ROOM = 200;
+export const MAX_STORED_BYTES_PER_ROOM = 100 * 1024 * 1024;
+export const ROOM_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+export const ALLOWED_IMAGE_MIME_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/svg+xml",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+  "image/avif",
+  "image/jfif",
+] as const;
+
+export type AllowedImageMimeType = (typeof ALLOWED_IMAGE_MIME_TYPES)[number];
+
+const ALLOWED_IMAGE_MIME_TYPE_SET = new Set<string>(ALLOWED_IMAGE_MIME_TYPES);
+
+export const normalizeMimeType = (value: string): string =>
+  value.split(";")[0].trim().toLowerCase();
+
+export const isAllowedImageMimeType = (value: string): boolean =>
+  ALLOWED_IMAGE_MIME_TYPE_SET.has(normalizeMimeType(value));
+
 /**
  * Structural schema for an Excalidraw element.
  *
@@ -39,12 +90,43 @@ export const BinaryFileSchema = z.looseObject({
 
 export type SyncFile = z.infer<typeof BinaryFileSchema>;
 
+/** Reference to a large image stored in R2 instead of an inline dataURL. */
+export const StoredFileRefSchema = z
+  .looseObject({
+    id: z.string().min(1).max(PROTOCOL_LIMITS.maxIdLength),
+    mimeType: z.string().min(1).max(PROTOCOL_LIMITS.maxTypeLength),
+    created: z.number().finite(),
+    version: z.number().finite().optional(),
+    size: z.number().int().min(0).max(MAX_UPLOAD_FILE_BYTES),
+    storage: z.literal("r2"),
+  })
+  .refine((value) => !("dataURL" in value), {
+    message: "fileRef must not include dataURL",
+  })
+  .refine(
+    (value) => ALLOWED_IMAGE_MIME_TYPE_SET.has(value.mimeType),
+    {
+      message: "fileRef mimeType is not an allowed image type",
+    }
+  );
+
+export type StoredFileRef = z.infer<typeof StoredFileRefSchema>;
+
 const BinaryFilesRecordSchema = z
   .record(z.string(), BinaryFileSchema)
   .refine(
     (files) => Object.keys(files).length <= PROTOCOL_LIMITS.maxFilesPerMessage,
     {
       message: `Too many files (max ${PROTOCOL_LIMITS.maxFilesPerMessage})`,
+    }
+  );
+
+const FileRefsRecordSchema = z
+  .record(z.string(), StoredFileRefSchema)
+  .refine(
+    (fileRefs) => Object.keys(fileRefs).length <= MAX_FILE_REFS_PER_MESSAGE,
+    {
+      message: `Too many file refs (max ${MAX_FILE_REFS_PER_MESSAGE})`,
     }
   );
 
@@ -57,20 +139,67 @@ export const PointerEventSchema = z.object({
   }),
 });
 
-export const ExcalidrawElementChangeSchema = z.object({
-  type: z.literal("elementChange"),
-  data: z
-    .array(ExcalidrawElementSchema)
-    .max(PROTOCOL_LIMITS.maxElementsPerMessage),
-  files: BinaryFilesRecordSchema.optional(),
-  revision: z.number().int().nonnegative().optional(),
+export const AuthMessageSchema = z.object({
+  type: z.literal("auth"),
+  token: z.string(),
 });
+
+export type AuthMessage = z.infer<typeof AuthMessageSchema>;
+
+export const ExcalidrawElementChangeSchema = z
+  .object({
+    type: z.literal("elementChange"),
+    data: z
+      .array(ExcalidrawElementSchema)
+      .max(PROTOCOL_LIMITS.maxElementsPerMessage),
+    files: BinaryFilesRecordSchema.optional(),
+    fileRefs: FileRefsRecordSchema.optional(),
+    revision: z.number().int().nonnegative().optional(),
+    auth: z
+      .object({
+        protected: z.boolean(),
+        role: z.enum(["editor", "viewer"]),
+      })
+      .optional(),
+  })
+  .refine(
+    (message) => {
+      if (!message.files || !message.fileRefs) {
+        return true;
+      }
+      const fileIds = new Set<string>();
+      for (const [key, file] of Object.entries(message.files)) {
+        fileIds.add(key);
+        fileIds.add(file.id);
+      }
+      for (const [key, ref] of Object.entries(message.fileRefs)) {
+        if (fileIds.has(key) || fileIds.has(ref.id)) {
+          return false;
+        }
+      }
+      return true;
+    },
+    {
+      message: "fileRef id must not also be present in inline files",
+      path: ["fileRefs"],
+    }
+  );
 
 export const ErrorMessageSchema = z.object({
   type: z.literal("error"),
   code: z.string().min(1),
   message: z.string(),
+  retryAfterMs: z.number().finite().nonnegative().optional(),
 });
+
+/** Server -> client auth state notification. */
+export const AuthStateMessageSchema = z.object({
+  type: z.literal("auth"),
+  protected: z.boolean(),
+  role: z.enum(["editor", "viewer"]),
+});
+
+export type AuthStateMessage = z.infer<typeof AuthStateMessageSchema>;
 
 export type PointerEvent = z.infer<typeof PointerEventSchema>;
 export type ExcalidrawElementChange = z.infer<
@@ -96,7 +225,10 @@ export type ServerMessage = z.infer<typeof ServerMessageSchema>;
 export type ClientMessage =
   | { type: "setup" }
   | PointerEvent
-  | ExcalidrawElementChange;
+  | ExcalidrawElementChange
+  | AuthMessage;
+
+export type ClientMessageType = ClientMessage["type"];
 
 export type ParseClientMessageResult =
   | { ok: true; message: ClientMessage }
@@ -190,6 +322,18 @@ export const parseClientMessage = (
 
   if (type === "elementChange") {
     const result = ExcalidrawElementChangeSchema.safeParse(parsed);
+    if (!result.success) {
+      return {
+        ok: false,
+        code: "INVALID_PAYLOAD",
+        error: formatZodError(result.error),
+      };
+    }
+    return { ok: true, message: result.data };
+  }
+
+  if (type === "auth") {
+    const result = AuthMessageSchema.safeParse(parsed);
     if (!result.success) {
       return {
         ok: false,

@@ -11,6 +11,10 @@ Use this as a reference for building low‑latency, globally available realtime 
 ## Key features
 
 - Realtime collaboration over WebSockets (live cursors, scene elements, embedded image files)
+- Optional room edit passphrase: open viewing/downloads, authenticated editing (PBKDF2-SHA256 hash only; any passphrase holder can edit, change, or remove it; no recovery)
+- Hybrid large-image storage: small images stay inline dataURLs, large images upload to Cloudflare R2 via `/api/rooms/:roomId/files/:fileId` and sync as validated `fileRefs`
+- Per-socket message/byte token-bucket rate limits, authentication-attempt throttles, upload rate limits, and a 50-connection-per-room cap
+- Room cleanup after 90 days without connections via Durable Object alarm, plus `/api/health` and structured JSON logs
 - Room-per-drawing via Durable Objects (`idFromName(drawId)`) for isolated state
 - Authoritative, per-element server merge using Excalidraw's conflict rule (converges concurrent edits, deletes/tombstones, undo/redo, and text/style changes)
 - Initial state sync on connect from DO storage ("cold start" resume) with legacy `"elements"` storage migration
@@ -22,10 +26,11 @@ Use this as a reference for building low‑latency, globally available realtime 
 
 ## Architecture
 
-- Client: React app (Vite + TanStack Router) renders Excalidraw and opens a WebSocket to `/api/ws/:drawingId` (same-origin `ws:`/`wss:` by default; optional `VITE_API` override).
-- Edge runtime: Cloudflare Worker (Hono) serves `/api/ws/:drawingId`. `assets.run_worker_first` routes `/api/*` to the Worker before static assets, so API requests never fall through to the SPA fallback; non-upgrade requests get `400` text (`Expected Upgrade: websocket`) instead of `index.html`.
-- Room id validation: the decoded `:drawingId` must be 1–256 characters (same limit as protocol ids) and may contain URL-encoded special characters; invalid ids get `400` text. The Worker requires a case-insensitive `Upgrade: websocket` header and forwards the upgrade to the Durable Object identified by `idFromName(drawingId)`.
-- Durable Object: Holds the authoritative scene (elements including tombstones + image files), validates and merges incoming changes per element id, persists before broadcasting the canonical snapshot to every socket (including the sender).
+- Client: React app (Vite + TanStack Router) renders Excalidraw and opens a WebSocket to `/api/ws/:drawingId` (same-origin `ws:`/`wss:` by default; optional `VITE_API` override). Auth/fileRefs client UI is the next wave; the server contract below is already implemented.
+- Edge runtime: Cloudflare Worker (Hono) serves `/api/ws/:drawingId`, `/api/health`, and `/api/rooms/:roomId/auth` + `/api/rooms/:roomId/files/:fileId`; `/api/*` is routed to the Worker before static assets (`run_worker_first`), so API requests never fall through to the SPA fallback; non-upgrade `/api/ws` requests get `400` text (`Expected Upgrade: websocket`) instead of `index.html`. The Worker validates room ids, overwrites the internal `x-room-client-ip` header from `CF-Connecting-IP` (fallback `local`), and forwards the request to the room's Durable Object.
+- Room id validation: the decoded `:drawingId` must be 1–256 characters (same limit as protocol ids) and may contain URL-encoded special characters; invalid ids get `400` text on `/api/ws` and `400` JSON `{ code: "INVALID_ROOM_ID" }` on `/api/rooms`. The Worker requires a case-insensitive `Upgrade: websocket` header and forwards the upgrade to the Durable Object identified by `idFromName(drawingId)`.
+- Durable Object: Holds the authoritative scene (elements including tombstones, inline files, R2 file refs) and auth record; validates and merges incoming changes, persists before broadcasting the canonical snapshot to every socket (including the sender), and enforces connection/rate/auth limits.
+- R2: `ROOM_FILES` binding stores uploaded images under `rooms/<sha256(roomId)>/files/<encodeURIComponent(fileId)>`; scene sync carries only validated `StoredFileRef` metadata.
 
 Request/flow
 
@@ -50,14 +55,18 @@ Request/flow
 - `src/react-app/components/ExcalidrawComponent.tsx` – Canvas UI, hydration/reconciliation, scene diffing, files, presence, socket integration
 - `src/react-app/hooks/socket.tsx` – Reconnecting WebSocket client, URL resolution, buffered sends (`ws://localhost:5173/api/ws/:id` in dev)
 - `src/react-app/routes/excalidraw/$drawId.tsx` – Route that mounts a fresh component (keyed by `drawId`) per room
-- `src/types/event.schema.ts` – Zod schemas, protocol limits, and `parseClientMessage` validation
-- `src/types/scene.ts` – Per-element/file merge rules, storage load/migration, client diff helpers
-- `src/worker/index.ts` – Hono app and `/api/ws/:drawingId` upgrade endpoint (case-insensitive `Upgrade` check)
+- `src/types/event.schema.ts` – Zod schemas, protocol/security/rate-limit constants, auth state schema, `StoredFileRef`, and `parseClientMessage` validation
+- `src/types/scene.ts` – Per-element/file/fileRef merge rules (including cross-map inline vs R2 refs), storage load/migration, client diff helpers
+- `src/worker/index.ts` – Hono app, health, `/api/ws/:drawingId`, `/api/rooms/:roomId/auth`, `/api/rooms/:roomId/files/:fileId`, room id validation, CORS, internal IP header
 - `src/worker/room-id.ts` – Room id validation helper (1–256 decoded characters)
-- `src/worker/durable-object.ts` – `ExcalidrawWebSocketServer` DO: validate → merge → persist → broadcast
-- `tests/unit/` – `bun test` unit tests; `scripts/integration-test.ts` – end-to-end WebSocket, API routing, and persistence suite against the dev server
-- `wrangler.json` – Worker, Durable Object binding, and assets config (`run_worker_first` for `/api/*`)
-- `vite.config.ts` – Vite + Cloudflare + TanStack Router plugins
+- `src/worker/durable-object.ts` – `ExcalidrawWebSocketServer` DO: auth/roles, rate limiting, connection caps, validate → merge → persist → broadcast, R2 file endpoints, alarm cleanup
+- `src/worker/auth.ts` – PBKDF2-SHA256 passphrase hashing/verification, constant-time compare, auth record sanitization/transitions, Bearer parsing
+- `src/worker/rate-limit.ts` – Pure token-bucket and fixed-window throttle helpers (injected clock) plus socket attachment state
+- `src/worker/file-store.ts` – R2 key derivation, file id validation, quota evaluation, upload metadata/download headers, head validation, paginated cleanup delete
+- `src/worker/http.ts`, `src/worker/log.ts`, `src/worker/env.d.ts` – JSON response/body-drain helpers, structured JSON logger, `ROOM_FILES` binding types
+- `tests/unit/` – `bun test` unit tests; `scripts/integration-test.ts` – end-to-end WebSocket, auth, file/R2, rate-limit, cap, cleanup-coverage, and persistence suite against the dev server
+- `wrangler.json` – Worker, Durable Object binding, R2 bucket binding `ROOM_FILES`, and assets config (`run_worker_first` for `/api/*`)
+- `vite.config.ts` – Vite + Cloudflare + TanStack Router plugins; dev `server.cors: false` lets the Worker own `/api/*` CORS/preflight in dev
 - `.env.example` – Documents the optional `VITE_API` override (no `.env` required)
 - `.github/workflows/ci.yml` – CI: lint, unit tests, integration tests, and `bun run check`
 
@@ -68,34 +77,68 @@ Wire messages (room WebSocket `/api/ws/:drawingId`). All client frames are valid
 Client → server
 
 - `"setup"` (raw string) or `{ "type": "setup" }` – request the canonical snapshot for this socket only.
+- Auth:
+  - Shape: `{ "type": "auth", "token": string }`
+  - On an unprotected room: sets/replies editor auth state. On a protected room: verifies the passphrase (PBKDF2-SHA256) and either promotes the socket to `editor` with `{ type: "auth", protected: true, role: "editor" }` or returns `INVALID_TOKEN` (throttled attempts return `RATE_LIMITED` with `retryAfterMs`). Malformed tokens return `INVALID_PASSPHRASE`; tokens are never echoed in errors/logs. A viewer can still send pointer/auth/setup.
 - Pointer:
   - Shape: `{ "type": "pointer", "data": { "userId": string, "x": number, "y": number } }`
-  - Behavior: ephemeral cursor relay; broadcast to every other socket in the room (never echoed to the sender) and never persisted or merged into room state.
+  - Behavior: ephemeral cursor relay; broadcast to every other socket in the room (never echoed to the sender) and never persisted or merged into room state. Allowed for viewers.
 - Element change:
-  - Shape: `{ "type": "elementChange", "data": Element[], "files"?: Record<string, BinaryFileData> }`
-  - Legacy shape `{ "type": "elementChange", "data": Element[] }` (no `files`) is still accepted.
+  - Shape: `{ "type": "elementChange", "data": Element[], "files"?: Record<string, BinaryFileData>, "fileRefs"?: Record<string, StoredFileRef> }`
+  - Legacy shape `{ "type": "elementChange", "data": Element[] }` (no `files`/`fileRefs`) is still accepted.
   - `Element` requires `id`, `type`, `version`, `versionNonce`, `isDeleted` (extra Excalidraw fields are preserved). Deleted elements are tombstones and are sent/persisted like any other element.
-  - Behavior: merged into canonical room state per element `id`; files merged by file `id`; persisted with `await storage.put`; then broadcast as the canonical snapshot to ALL sockets including the sender.
-- Practical limits: 512 KiB max UTF-8 message (oversized frames are rejected with `MESSAGE_TOO_LARGE`), 5000 elements per message, 100 files per message, 380 KiB max dataURL chars per file. The client skips image files over the dataURL limit locally (and omits elements referencing them from sync), so oversized images stay local and are never sent.
+  - `StoredFileRef` is a loose object (no `dataURL` allowed): `{ id, mimeType (allowed image MIME), created, version?, size (int 0..10 MiB), storage: "r2" }`. `fileRefs` max 100/message; an id cannot appear in both `files` and `fileRefs` in one payload.
+  - Server validates every incoming `fileRef` against `ROOM_FILES.head(key)`: object must exist, `size` must match, `httpMetadata.contentType` must equal `mimeType`, and `customMetadata.fileId` (when present) must match. Failure returns sender-only `INVALID_FILE_REF` with no mutation/broadcast/persistence.
+  - Behavior: viewers on a protected room get sender-only `{ type: "error", code: "READ_ONLY", message: "Editing requires the room passphrase" }` and no mutation/broadcast/persistence. Editors' changes are merged into canonical room state per element `id`; inline files + R2 refs are merged per `id`; persisted with `await storage.put`; then broadcast as the canonical snapshot to ALL sockets including the sender.
+- Practical limits: 512 KiB max UTF-8 message (oversized frames are rejected with `MESSAGE_TOO_LARGE`), 5000 elements per message, 100 inline files + 100 fileRefs per message, 380 KiB max dataURL chars per inline file, 10 MiB max uploaded file, room R2 quota 200 files / 100 MiB. The client skips images over the inline dataURL limit locally (and omits elements referencing them from sync), so oversized inline images stay local; larger images are intended to move to R2 via the HTTP endpoints (client wiring in a later wave).
 
 Server → client
 
-- Setup reply (requester only): `{ "type": "elementChange", "data": canonicalElements, "files": filesMap, "revision": number }`
-- Accepted scene change (all sockets): same shape as setup reply; `data` is the full canonical array (including tombstones), `files` is the full files map, and `revision` increments monotonically only when canonical state actually changed. No-op updates produce no write and no broadcast. This shape remains readable by older clients that only parse `{ type: "elementChange", data: [...] }`.
+- Setup reply (requester only): `{ "type": "elementChange", "data": canonicalElements, "files": filesMap, "fileRefs"?: fileRefsMap, "revision": number, "auth": { "protected": boolean, "role": "editor" | "viewer" } }`
+- Accepted scene change (all sockets): same shape as setup reply; `data` is the full canonical array (including tombstones), `files` is the full files map, `fileRefs` is included only when non-empty, `auth` is per-recipient, and `revision` increments monotonically only when canonical state actually changed. No-op updates produce no write and no broadcast. Older clients that only parse `{ type: "elementChange", data: [...] }` keep working; auth/fileRefs fields are ignored/stripped as unknown fields.
+- Auth state reply/broadcast: `{ "type": "auth", "protected": boolean, "role": "editor" | "viewer" }` after a successful WS `auth` message, and to all sockets when the passphrase is set/changed/removed over HTTP (set/change downgrades all sockets to `viewer`; remove promotes all to `editor`). Exported separately as `AuthStateMessageSchema` for the next-wave client.
 - Pointer relay (other sockets): `{ "type": "pointer", "data": { "userId", "x", "y" } }`
-- Error (sender only): `{ "type": "error", "code": string, "message": string }` with codes such as `INVALID_JSON`, `INVALID_MESSAGE`, `UNKNOWN_MESSAGE_TYPE`, `INVALID_PAYLOAD`, `MESSAGE_TOO_LARGE`, `BINARY_NOT_SUPPORTED`, `PERSISTENCE_FAILED`.
+- Error (sender only): `{ "type": "error", "code": string, "message": string, "retryAfterMs"?: number }` with codes such as `INVALID_JSON`, `INVALID_MESSAGE`, `UNKNOWN_MESSAGE_TYPE`, `INVALID_PAYLOAD`, `MESSAGE_TOO_LARGE`, `BINARY_NOT_SUPPORTED`, `PERSISTENCE_FAILED`, `READ_ONLY`, `INVALID_TOKEN`, `RATE_LIMITED`, `INVALID_PASSPHRASE`, `INVALID_FILE_REF`.
 
 Merge rule
 
 - Server is authoritative and convergent. For the same element `id`, the incoming element wins when its `version` is higher; if versions are equal, the one with the lowest `versionNonce` wins (matching `@excalidraw/excalidraw`'s `reconcileElements`). Equal version + nonce is a no-op (idempotent).
 - Existing elements absent from an incoming (partial/stale) payload are kept. Tombstones are never dropped, so stale non-deleted sends cannot resurrect deleted elements.
-- Files are keyed by `id`: missing files are added, existing files are only replaced by a strictly higher `version`.
+- Files and file refs are keyed by `id`, merged with the same strict version rule (existing entry is kept unless incoming `version` is strictly higher). Inline files and R2 refs share one id space: the higher version wins across maps, ties keep the existing entry, and the losing entry is removed. Missing entries are added.
 - If persistence fails, the in-memory canonical state is not advanced and the sender receives a `PERSISTENCE_FAILED` error; no uncommitted state is broadcast.
+
+### Room edit passphrase / trust model
+
+- **Unprotected room** (default, backward compatible): every socket is an `editor`; anyone may claim/set a passphrase via `PUT /api/rooms/:roomId/auth` (or authenticate over WS, which just replies editor).
+- **Protected room**: everyone can connect, view the scene, relay cursors, fetch `GET /auth`, and download files by URL (`GET`/`HEAD /api/rooms/:roomId/files/:fileId`) without a passphrase. Only sockets that authenticated with the passphrase get `editor` role and may send `elementChange` or upload files (`PUT .../files/...`); HTTP auth changes (`PUT`/`DELETE .../auth`) require `Authorization: Bearer <current token>`.
+- **Trust caveat**: there are no accounts or ownership records. Anyone who knows the passphrase can edit, change the passphrase, or remove it, and there is no recovery mechanism. Viewing/downloading is open to anyone with the room URL. The passphrase is never stored in plaintext: the DO stores a PBKDF2-SHA256 record (100,000 iterations, 16-byte random salt, 32-byte derived key, base64) under storage key `"auth"` and verifies with constant-time comparison (`crypto.subtle.timingSafeEqual` with a constant-time fallback). Every set/change/remove increments `authVersion` and is persisted with `await` before broadcast. Per-socket `role`/`authVersion`/rate-limit state is stored in the WebSocket attachment so it survives hibernation.
+- **HTTP auth endpoints**:
+  - `GET /api/rooms/:roomId/auth` → `200 { protected: boolean }` (no secret).
+  - `PUT /api/rooms/:roomId/auth` body `{ token: string }` — when already protected requires valid Bearer; validates new passphrase (trimmed 8–128 chars, rejects control chars/whitespace-only → `400 INVALID_PASSPHRASE`), hashes new salt, bumps `authVersion`, persists awaited, downgrades all sockets to viewer + broadcasts auth state, returns `200 { protected: true, authVersion }`. Missing/invalid Bearer → `401 INVALID_TOKEN`; throttled → `429 RATE_LIMITED` + `Retry-After`.
+  - `DELETE /api/rooms/:roomId/auth` — when protected requires valid Bearer; clears token, protected=false, bumps `authVersion`, persists awaited, promotes all sockets to editor + broadcasts auth state, returns `200 { protected: false, authVersion }`. Idempotent `200` when already unprotected.
+
+### Large-file HTTP endpoints
+
+- All under `/api/rooms/:roomId/...`; Worker validates room id (`400 JSON { code: "INVALID_ROOM_ID" }`), overwrites internal `x-room-client-ip`, and forwards to the room DO. CORS: OPTIONS preflight returns `204` with methods `GET,PUT,DELETE,HEAD,OPTIONS` and headers `Authorization, Content-Type, X-File-Created, X-File-Version`; origin is echoed (or `*`).
+- R2 key layout: `rooms/<sha256(roomId) hex>/files/<encodeURIComponent(fileId)>`. `fileId` is validated as 1–256 chars matching `[A-Za-z0-9._~-]+` (`.`/`..` rejected) → `400 INVALID_FILE_ID`.
+- `PUT /api/rooms/:roomId/files/:fileId` (201 `{ fileRef }`): protected rooms require valid Bearer (401/429); `Content-Type` must be an allowed image MIME (`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `image/svg+xml`, `image/bmp`, `image/x-icon`, `image/vnd.microsoft.icon`, `image/avif`, `image/jfif`) else `415 UNSUPPORTED_MEDIA_TYPE`; `Content-Length` must be a positive integer (`411 LENGTH_REQUIRED`) ≤ 10 MiB (`413 FILE_TOO_LARGE`); `X-File-Created` is required and optional `X-File-Version` must be finite non-negative numbers (`400 INVALID_FILE_METADATA`); per-IP+room upload limit 30/min (`429 RATE_LIMITED` + `Retry-After`); actual `request.arrayBuffer()` byte length must match `Content-Length`; room R2 quota 200 files / 100 MiB enforced via `ROOM_FILES.list({ prefix, limit: 1000 })` with same-key overwrite subtracting its existing size, else `413 ROOM_STORAGE_LIMIT`; stores bytes with `httpMetadata.contentType` + `customMetadata` (`roomHash`, `fileId`, `created`, `version?`, `mimeType`); returns `201 { fileRef: { id, mimeType, created, version?, size, storage: "r2" } }`. Upload alone does not mutate the scene — the client announces the returned ref via `elementChange.fileRefs`.
+- `GET`/`HEAD /api/rooms/:roomId/files/:fileId` (open, no token): `200` streams the R2 object with `Content-Type` from `httpMetadata`, `Content-Length`, `ETag` (when present), `Cache-Control: private, max-age=3600`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Content-Disposition: attachment`; missing → `404 JSON { code: "FILE_NOT_FOUND" }`.
+- `GET /api/health` (Worker) → `200 { status: "ok" }`.
+
+### Rate limiting, connection caps, cleanup, logs
+
+- **WS token buckets** (per socket, in attachment, checked before parsing/validation/mutation for every text/binary frame; insufficient budget drops the frame and sends sender-only `RATE_LIMITED` with `retryAfterMs`): message tokens capacity 120, refill 60/s, base cost 1, `elementChange` cost 5, `auth` cost 5; byte tokens capacity 4 MiB, refill 1 MiB/s, cost UTF-8 bytes (or binary byte length). Viewers' frames also consume tokens.
+- **Connection cap**: max 50 sockets per room; accept past cap returns `503 JSON { code: "ROOM_FULL", message: "Room is full", retryAfterSeconds: 5 }` + `Retry-After: 5`.
+- **Auth throttles**: per-socket 5 failures/60 s (kept in attachment; reset on successful WS auth); per-IP+room 10 failures/5 min in DO memory fixed-window map keyed by SHA-256 hash of `x-room-client-ip` (pruned/capped, no raw IP stored or logged); HTTP auth failures use the IP map and return `401 INVALID_TOKEN` until throttled at `429 RATE_LIMITED` + `Retry-After`. Upload rate limit is 30 uploads/min per IP+room.
+- **Retention/cleanup**: WS close schedules the DO alarm at `Date.now() + 90 days`; accepting a socket calls `deleteAlarm()` to clear stale alarms. `alarm()` reschedules if any socket is still connected, otherwise pages through `ROOM_FILES.list({ prefix: "rooms/<roomHash>/files/", limit: ≤1000 })` deleting all keys in ≤1000-key batches, calls `storage.deleteAll()`, resets in-memory scene/auth, and logs `room.cleanup`. Rooms are not deleted while anyone stays connected; they are removed only 90 days after the last disconnect. The integration suite does not wait 90 days; cleanup helpers are unit-tested.
+- **Structured logs**: JSON lines via `console.log`/`console.error` with `{ event, ...fields }` using event names `ws.connect`, `ws.close`, `ws.room_full`, `ws.rate_limited`, `auth.failure`, `auth.change`, `file.upload`, `file.quota_exceeded`, `file.missing`, `room.cleanup`, `persistence.failed`, `invalid_message` (plus a few helper events). Fields include room hash/counts/roles; tokens, passphrases, raw IPs, dataURLs, and file bytes are never logged.
 
 Storage layout and migration (Durable Object storage)
 
-- Canonical state is persisted under key `"scene"` as `{ version: 1, revision, elements, files }`.
+- Canonical state is persisted under key `"scene"` as `{ version: 1, revision, elements, files, fileRefs }`. Older scene records without `fileRefs` load with `fileRefs: {}`.
+- Auth is persisted under key `"auth"` as `{ protected, authVersion, token?: { algorithm: "PBKDF2-SHA256", iterations, salt, hash }, updatedAt }` (hash only; token omitted when unprotected). `"roomHash"` stores the SHA-256 room hash for alarm cleanup.
 - Legacy rooms stored only the elements array under key `"elements"`. When `"scene"` is absent, the DO loads `"elements"` into memory without deleting or rewriting the legacy key, so existing drawings (for example `/excalidraw/1`) keep loading. The next accepted change persists the new `"scene"` record.
+- `ROOM_FILES` is an R2 bucket named `excalidraw-room-files`; local dev/tests use Miniflare's local R2 so no real bucket is required to run tests.
 
 Buffering, reconnect, and presence
 
@@ -146,23 +189,27 @@ bun run build            # typecheck + production bundle
 bun run check            # typecheck + build + wrangler deploy dry-run
 ```
 
-The integration test uses persisted DO state under `.wrangler/` (removed afterwards if it did not exist before the run) and exercises concurrent edits, conflicts, tombstones, malformed/binary/oversized frames, pointer relay, no-op updates, legacy `"elements"` migration, restart persistence, API/SPA routing, room id validation, and encoded special-character room ids.
+The integration test uses persisted DO + local R2 state under `.wrangler/` (removed afterwards if it did not exist before the run) and exercises concurrent edits, conflicts, tombstones, malformed/binary/oversized frames, pointer relay, no-op updates, legacy `"elements"` migration, restart persistence, API/SPA routing, room id validation, encoded special-character room ids, health/CORS, R2 upload/download/HEAD/validation/upload-rate-limit, fileRef announce/validate/merge/invalid-ref rejection, auth set/change/remove + WS roles + `READ_ONLY`, auth throttles (socket/IP/HTTP), WS burst rate limiting, the 50-connection cap, and auth/fileRef/file persistence across restart.
 
 CI runs the same checks in `.github/workflows/ci.yml` on pull requests to `main` and pushes to `main`: `bun install --frozen-lockfile`, then `bun run lint`, `bun run test`, `bun run test:integration`, and `bun run check` (typecheck + production build + `wrangler deploy --dry-run`). No secrets or deploy steps are involved.
 
 ## Deploy to Cloudflare
 
-This project ships with `wrangler` configured locally.
+Prerequisite for real deployment: enable R2 on the Cloudflare account and create the bucket **before** deploying, otherwise the Worker deploy/binding will fail:
 
 ```bash
+wrangler r2 bucket create excalidraw-room-files
 bun run deploy
 ```
+
+Local dev and the integration suite use Miniflare's local R2 implementation, so no real bucket or account is needed to test; `wrangler deploy --dry-run` passes without the bucket existing.
 
 Notes
 
 - The Durable Object is bound as `DURABLE_OBJECT` and class `ExcalidrawWebSocketServer`.
+- The R2 bucket is bound as `ROOM_FILES` to bucket `excalidraw-room-files`; keys are `rooms/<sha256(roomId)>/files/<encodeURIComponent(fileId)>`.
 - The current migration in `wrangler.json` uses tag `v2` with `new_sqlite_classes` for the Durable Object class (do not change the existing migration tag; it is already applied on deployments).
-- Static assets are served from `./dist/client` with SPA fallback. `"run_worker_first": ["/api/*"]` ensures `/api/*` (including WebSocket upgrades and non-upgrade API requests) always reaches the Worker instead of returning the SPA `index.html`.
+- Static assets are served from `./dist/client` with SPA fallback. `"run_worker_first": ["/api/*"]` ensures `/api/*` (including WebSocket upgrades, auth/file endpoints, and health) always reaches the Worker instead of returning the SPA `index.html`.
 - No `.env` is needed for local dev or production: the client derives its WebSocket URL from the current origin. Set `VITE_API` only when the API lives on another host; copy `.env.example` to `.env.local` and use a bare host, protocol-relative, or full http/https/ws/wss URL (only the host is used; the path is always `/api/ws/:drawingId`). Invalid values fall back to same-origin. `.env*` files are ignored except `.env.example`.
 
 Key `wrangler.json` entries
@@ -176,6 +223,9 @@ Key `wrangler.json` entries
     ],
   },
   "migrations": [{ "tag": "v2", "new_sqlite_classes": ["ExcalidrawWebSocketServer"] }],
+  "r2_buckets": [
+    { "binding": "ROOM_FILES", "bucket_name": "excalidraw-room-files" },
+  ],
   "assets": {
     "directory": "./dist/client",
     "not_found_handling": "single-page-application",
@@ -186,19 +236,21 @@ Key `wrangler.json` entries
 
 ## Limitations and next steps
 
-- No authentication or access control (all users can join with a URL)
+- Auth is a single room edit passphrase, not user accounts: anyone with the passphrase can edit, change, or remove it (no recovery), and anyone with the room URL can view/download files. PBKDF2-SHA256 at 100,000 iterations adds CPU cost per auth attempt; auth and upload throttles bound abuse.
+- Client UI for entering/changing the passphrase, uploading large files to R2, and rendering `fileRefs` is the next wave (shared schemas/endpoints and WS per-recipient `auth` fields are ready; the old client ignores auth messages and still works on unprotected rooms). `AuthStateMessageSchema` is exported separately from `ServerMessageSchema` to preserve legacy client typing until that UI lands.
 - Per-element merge uses Excalidraw `version`/`versionNonce` rather than a server-side operation log/CRDT; tombstones are retained forever and the canonical payload is bounded by the message size limits
-- Practical bounds: 512 KiB max WebSocket message, 380 KiB max dataURL chars per image; oversized images stay local to the importing client and are not synced
+- Practical bounds: 512 KiB max WebSocket message, 380 KiB max inline dataURL chars per image, 10 MiB max R2 uploaded file, 200 files / 100 MiB per room; oversized inline images stay local to the importing client and are not synced
 - No persistence history or snapshots beyond the latest canonical room state
-- Cloudflare observability is enabled in `wrangler.json`, but there is no app-level analytics or structured error reporting; socket and storage errors are logged with `console` only
-- Production hardening: rate limiting, room limits, and per-user quotas
+- Room cleanup runs via DO alarm 90 days after the last WebSocket disconnect; it is not exercised by waiting in integration tests (paging helpers are unit-tested). A room with someone continuously connected is never auto-deleted.
+- Structured JSON logs are emitted with `console` (`ws.connect`, `ws.close`, `ws.room_full`, `ws.rate_limited`, `auth.failure`, `auth.change`, `file.upload`, `file.quota_exceeded`, `file.missing`, `room.cleanup`, `persistence.failed`, `invalid_message`, etc.); Cloudflare observability is enabled in `wrangler.json`.
+- In dev, `vite.config.ts` sets `server.cors: false` so Vite does not intercept `/api/*` OPTIONS preflights before the Worker; production CORS is handled by the Worker.
 
 Potential enhancements
 
 - Presence roster with custom avatars and editable display names
 - Element‑level deltas/journal, undo/redo across clients
-- Persist large assets to R2 instead of inline dataURLs
-- Share links with tokens and permissions
+- Share links with tokens and multi-user permissions
+- Passphrase recovery/ownership or per-user roles
 
 ## Acknowledgements
 

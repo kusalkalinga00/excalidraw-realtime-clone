@@ -1,8 +1,28 @@
 import { describe, expect, test } from "bun:test";
 import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  AuthStateMessageSchema,
+  AUTH_IP_RATE_LIMIT,
+  AUTH_SOCKET_RATE_LIMIT,
+  ErrorMessageSchema,
+  ExcalidrawElementChangeSchema,
   getUtf8ByteLength,
+  isAllowedImageMimeType,
+  MAX_CONNECTIONS_PER_ROOM,
+  MAX_FILE_REFS_PER_MESSAGE,
+  MAX_STORED_BYTES_PER_ROOM,
+  MAX_STORED_FILES_PER_ROOM,
+  MAX_UPLOAD_FILE_BYTES,
+  normalizeMimeType,
   parseClientMessage,
+  PASSPHRASE_MAX_LENGTH,
+  PASSPHRASE_MIN_LENGTH,
   PROTOCOL_LIMITS,
+  ROOM_RETENTION_MS,
+  ServerMessageSchema,
+  StoredFileRefSchema,
+  UPLOAD_IP_RATE_LIMIT,
+  WS_RATE_LIMIT,
 } from "../../src/types/event.schema";
 
 const validElement = {
@@ -228,5 +248,236 @@ describe("parseClientMessage malformed input", () => {
     if (!result.ok) {
       expect(result.code).toBe("MESSAGE_TOO_LARGE");
     }
+  });
+});
+
+const validFileRef = {
+  id: "ref-1",
+  mimeType: "image/png",
+  created: 1700000000000,
+  version: 2,
+  size: 1234,
+  storage: "r2",
+};
+
+describe("security and storage constants", () => {
+  test("exports frozen limits", () => {
+    expect(MAX_UPLOAD_FILE_BYTES).toBe(10 * 1024 * 1024);
+    expect(MAX_FILE_REFS_PER_MESSAGE).toBe(100);
+    expect(PASSPHRASE_MIN_LENGTH).toBe(8);
+    expect(PASSPHRASE_MAX_LENGTH).toBe(128);
+    expect(MAX_CONNECTIONS_PER_ROOM).toBe(50);
+    expect(WS_RATE_LIMIT).toEqual({
+      messageCapacity: 120,
+      messageRefillPerSec: 60,
+      byteCapacity: 4 * 1024 * 1024,
+      byteRefillPerSec: 1024 * 1024,
+      elementChangeMessageCost: 5,
+      authMessageCost: 5,
+    });
+    expect(AUTH_SOCKET_RATE_LIMIT).toEqual({
+      maxFailures: 5,
+      windowMs: 60_000,
+    });
+    expect(AUTH_IP_RATE_LIMIT).toEqual({
+      maxFailures: 10,
+      windowMs: 5 * 60_000,
+    });
+    expect(UPLOAD_IP_RATE_LIMIT).toEqual({
+      maxUploads: 30,
+      windowMs: 60_000,
+    });
+    expect(MAX_STORED_FILES_PER_ROOM).toBe(200);
+    expect(MAX_STORED_BYTES_PER_ROOM).toBe(100 * 1024 * 1024);
+    expect(ROOM_RETENTION_MS).toBe(90 * 24 * 60 * 60 * 1000);
+    expect(ALLOWED_IMAGE_MIME_TYPES).toEqual([
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+      "image/svg+xml",
+      "image/bmp",
+      "image/x-icon",
+      "image/vnd.microsoft.icon",
+      "image/avif",
+      "image/jfif",
+    ]);
+    expect(isAllowedImageMimeType("image/png")).toBe(true);
+    expect(isAllowedImageMimeType("IMAGE/PNG; charset=binary")).toBe(true);
+    expect(normalizeMimeType(" Image/PNG; charset=binary ")).toBe("image/png");
+    expect(isAllowedImageMimeType("text/html")).toBe(false);
+    expect(isAllowedImageMimeType("image/pngx")).toBe(false);
+  });
+});
+
+describe("StoredFileRef schema", () => {
+  test("accepts a valid R2 file ref and preserves extra fields", () => {
+    const result = StoredFileRefSchema.safeParse({
+      ...validFileRef,
+      custom: "kept",
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.id).toBe("ref-1");
+      expect(result.data.custom).toBe("kept");
+    }
+    expect(
+      StoredFileRefSchema.safeParse({ ...validFileRef, version: undefined })
+        .success
+    ).toBe(true);
+  });
+
+  test("rejects dataURL, disallowed MIME, bad sizes, and missing storage", () => {
+    for (const bad of [
+      { ...validFileRef, dataURL: "data:image/png;base64,AAAA" },
+      { ...validFileRef, dataURL: "" },
+      { ...validFileRef, mimeType: "text/html" },
+      { ...validFileRef, mimeType: "IMAGE/PNG" },
+      { ...validFileRef, mimeType: "image/png; charset=utf-8" },
+      { ...validFileRef, mimeType: "" },
+      { ...validFileRef, size: -1 },
+      { ...validFileRef, size: 1.5 },
+      { ...validFileRef, size: MAX_UPLOAD_FILE_BYTES + 1 },
+      { ...validFileRef, size: "10" },
+      { ...validFileRef, created: Infinity },
+      { ...validFileRef, version: NaN },
+      { ...validFileRef, storage: "inline" },
+      { ...validFileRef, id: "" },
+      { ...validFileRef, id: "x".repeat(PROTOCOL_LIMITS.maxIdLength + 1) },
+    ]) {
+      expect(StoredFileRefSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+});
+
+describe("parseClientMessage auth and fileRefs", () => {
+  test("parses auth frames and rejects malformed shapes", () => {
+    expect(
+      parseClientMessage(JSON.stringify({ type: "auth", token: "secret123" }))
+    ).toEqual({
+      ok: true,
+      message: { type: "auth", token: "secret123" },
+    });
+    expect(
+      parseClientMessage(JSON.stringify({ type: "auth", token: "" }))
+    ).toEqual({ ok: true, message: { type: "auth", token: "" } });
+    for (const bad of [
+      { type: "auth" },
+      { type: "auth", token: 123 },
+      { type: "auth", token: null },
+      { type: "auth", token: ["x"] },
+    ]) {
+      const result = parseClientMessage(JSON.stringify(bad));
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe("INVALID_PAYLOAD");
+      }
+    }
+    expect(AuthStateMessageSchema.parse({ type: "auth", protected: true, role: "viewer" })).toEqual({
+      type: "auth",
+      protected: true,
+      role: "viewer",
+    });
+  });
+
+  test("accepts elementChange with fileRefs and optional server auth field", () => {
+    const result = parseClientMessage(
+      JSON.stringify({
+        type: "elementChange",
+        data: [validElement],
+        fileRefs: { [validFileRef.id]: validFileRef },
+      })
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok && result.message.type === "elementChange") {
+      expect(result.message.fileRefs?.["ref-1"]).toEqual(validFileRef);
+    }
+
+    const serverShape = ExcalidrawElementChangeSchema.safeParse({
+      type: "elementChange",
+      data: [validElement],
+      files: { [validFile.id]: validFile },
+      fileRefs: { [validFileRef.id]: validFileRef },
+      revision: 3,
+      auth: { protected: true, role: "viewer" },
+    });
+    expect(serverShape.success).toBe(true);
+    expect(
+      ServerMessageSchema.safeParse({
+        type: "elementChange",
+        data: [validElement],
+        files: {},
+        revision: 3,
+        auth: { protected: false, role: "editor" },
+      }).success
+    ).toBe(true);
+  });
+
+  test("rejects overlapping inline file and fileRef ids and too many refs", () => {
+    const overlap = parseClientMessage(
+      JSON.stringify({
+        type: "elementChange",
+        data: [],
+        files: { shared: { ...validFile, id: "shared" } },
+        fileRefs: {
+          shared: { ...validFileRef, id: "shared" },
+        },
+      })
+    );
+    expect(overlap.ok).toBe(false);
+    if (!overlap.ok) {
+      expect(overlap.code).toBe("INVALID_PAYLOAD");
+    }
+
+    const fileRefs: Record<string, typeof validFileRef> = {};
+    for (
+      let index = 0;
+      index <= MAX_FILE_REFS_PER_MESSAGE;
+      index += 1
+    ) {
+      fileRefs[`r-${index}`] = { ...validFileRef, id: `r-${index}` };
+    }
+    const tooMany = parseClientMessage(
+      JSON.stringify({ type: "elementChange", data: [], fileRefs })
+    );
+    expect(tooMany.ok).toBe(false);
+    if (!tooMany.ok) {
+      expect(tooMany.code).toBe("INVALID_PAYLOAD");
+    }
+
+    const badRef = parseClientMessage(
+      JSON.stringify({
+        type: "elementChange",
+        data: [],
+        fileRefs: { bad: { ...validFileRef, dataURL: "data:image/png;base64,AA" } },
+      })
+    );
+    expect(badRef.ok).toBe(false);
+  });
+
+  test("error messages accept optional retryAfterMs", () => {
+    expect(
+      ErrorMessageSchema.safeParse({
+        type: "error",
+        code: "RATE_LIMITED",
+        message: "Slow down",
+        retryAfterMs: 250,
+      }).success
+    ).toBe(true);
+    expect(
+      ErrorMessageSchema.safeParse({
+        type: "error",
+        code: "RATE_LIMITED",
+        message: "Slow down",
+      }).success
+    ).toBe(true);
+    expect(
+      ErrorMessageSchema.safeParse({
+        type: "error",
+        code: "RATE_LIMITED",
+        message: "Slow down",
+        retryAfterMs: -1,
+      }).success
+    ).toBe(false);
   });
 });
