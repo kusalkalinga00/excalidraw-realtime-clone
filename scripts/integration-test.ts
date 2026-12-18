@@ -295,11 +295,18 @@ class TestSocket {
 
 const connect = async (
   port: number,
-  roomId: string
+  roomId: string,
+  origin?: string
 ): Promise<TestSocket> => {
-  const ws = new WebSocket(
-    `ws://127.0.0.1:${port}/api/ws/${encodeURIComponent(roomId)}`
-  );
+  const url = `ws://127.0.0.1:${port}/api/ws/${encodeURIComponent(roomId)}`;
+  // Bun's WebSocket accepts extra connection options (headers) as the second
+  // argument; the DOM typings only know about `protocols`.
+  const ws =
+    origin === undefined
+      ? new WebSocket(url)
+      : new WebSocket(url, {
+          headers: { Origin: origin },
+        } as unknown as string[]);
   await new Promise<void>((resolveOpen, rejectOpen) => {
     const timer = setTimeout(
       () => rejectOpen(new Error("Timed out opening WebSocket")),
@@ -324,6 +331,45 @@ const connect = async (
   });
   return new TestSocket(ws);
 };
+
+/**
+ * Assert that a WebSocket connection attempt with the given `Origin` header
+ * is rejected before opening. Bun's WebSocket accepts extra connection
+ * options (headers) as the second argument; the DOM typings only know about
+ * `protocols`.
+ */
+const expectWebSocketRejected = (
+  port: number,
+  roomId: string,
+  origin: string
+): Promise<void> =>
+  new Promise((resolveRejected, rejectRejected) => {
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}/api/ws/${encodeURIComponent(roomId)}`,
+      { headers: { Origin: origin } } as unknown as string[]
+    );
+    const timer = setTimeout(() => {
+      ws.close();
+      rejectRejected(new Error("Timed out waiting for rejected WebSocket"));
+    }, 3000);
+    ws.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        ws.close();
+        rejectRejected(new Error("WebSocket unexpectedly opened"));
+      },
+      { once: true }
+    );
+    ws.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        resolveRejected();
+      },
+      { once: true }
+    );
+  });
 
 type ElementChangeMessage = Extract<
   ServerMessage,
@@ -1243,9 +1289,10 @@ const tests: TestDefinition[] = [
     },
   },
   {
-    name: "health endpoint, CORS preflight, and JSON room id validation for HTTP routes",
+    name: "health endpoint, CORS origin enforcement, and JSON room id validation for HTTP routes",
     run: async () => {
       const base = `http://127.0.0.1:${port}`;
+      const sameOrigin = base;
       const health = await fetch(`${base}/api/health`);
       assert.equal(health.status, 200);
       assert.match(
@@ -1253,24 +1300,41 @@ const tests: TestDefinition[] = [
         /application\/json/
       );
       assert.deepEqual(await readJson(health), { status: "ok", fileStorage: true });
+      // Requests without Origin get no CORS headers by default (not "*").
+      assert.equal(health.headers.get("access-control-allow-origin"), null);
+      assert.equal(health.headers.get("access-control-allow-methods"), null);
 
-      const origin = "https://client.example";
-      const preflight = await fetch(`${base}/api/rooms/some-room/auth`, {
+      // OPTIONS without Origin is still handled by the Worker, with no CORS headers.
+      const noOriginPreflight = await fetch(`${base}/api/rooms/some-room/auth`, {
         method: "OPTIONS",
-        headers: { Origin: origin, "Access-Control-Request-Method": "PUT" },
       });
-      assert.equal(preflight.status, 204);
+      assert.equal(noOriginPreflight.status, 204);
       assert.equal(
-        preflight.headers.get("access-control-allow-origin"),
-        origin
+        noOriginPreflight.headers.get("access-control-allow-origin"),
+        null
       );
+
+      // Same-origin is always allowed and echoes the origin with Vary: Origin.
+      const sameOriginPreflight = await fetch(`${base}/api/rooms/some-room/auth`, {
+        method: "OPTIONS",
+        headers: {
+          Origin: sameOrigin,
+          "Access-Control-Request-Method": "PUT",
+        },
+      });
+      assert.equal(sameOriginPreflight.status, 204);
+      assert.equal(
+        sameOriginPreflight.headers.get("access-control-allow-origin"),
+        sameOrigin
+      );
+      assert.equal(sameOriginPreflight.headers.get("vary"), "Origin");
       const allowedMethods =
-        preflight.headers.get("access-control-allow-methods") ?? "";
-      for (const method of ["GET", "PUT", "DELETE", "HEAD", "OPTIONS"]) {
+        sameOriginPreflight.headers.get("access-control-allow-methods") ?? "";
+      for (const method of ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"]) {
         assert.match(allowedMethods, new RegExp(method));
       }
       const allowedHeaders =
-        preflight.headers.get("access-control-allow-headers") ?? "";
+        sameOriginPreflight.headers.get("access-control-allow-headers") ?? "";
       for (const header of [
         "Authorization",
         "Content-Type",
@@ -1280,14 +1344,89 @@ const tests: TestDefinition[] = [
         assert.match(allowedHeaders, new RegExp(header, "i"));
       }
 
-      const withCors = await fetch(`${base}/api/health`, {
-        headers: { Origin: origin },
+      const sameOriginHealth = await fetch(`${base}/api/health`, {
+        headers: { Origin: sameOrigin },
       });
-      assert.equal(withCors.status, 200);
+      assert.equal(sameOriginHealth.status, 200);
       assert.equal(
-        withCors.headers.get("access-control-allow-origin"),
-        origin
+        sameOriginHealth.headers.get("access-control-allow-origin"),
+        sameOrigin
       );
+      assert.equal(sameOriginHealth.headers.get("vary"), "Origin");
+
+      // Disallowed cross-origin preflights return JSON 403 with no CORS headers.
+      const disallowedOrigin = "https://client.example";
+      for (const origin of [disallowedOrigin, "null"]) {
+        const preflight = await fetch(`${base}/api/rooms/some-room/auth`, {
+          method: "OPTIONS",
+          headers: { Origin: origin, "Access-Control-Request-Method": "PUT" },
+        });
+        assert.equal(preflight.status, 403);
+        assert.equal(
+          preflight.headers.get("access-control-allow-origin"),
+          null
+        );
+        const body = await readJson<{ code: string; message: string }>(
+          preflight
+        );
+        assert.equal(body.code, "ORIGIN_NOT_ALLOWED");
+        assert.equal(typeof body.message, "string");
+      }
+
+      // Disallowed actual requests still proceed, but without CORS headers.
+      const disallowedActual = await fetch(`${base}/api/health`, {
+        headers: { Origin: disallowedOrigin },
+      });
+      assert.equal(disallowedActual.status, 200);
+      assert.equal(
+        disallowedActual.headers.get("access-control-allow-origin"),
+        null
+      );
+      assert.equal(disallowedActual.headers.get("vary"), null);
+      assert.deepEqual(await readJson(disallowedActual), {
+        status: "ok",
+        fileStorage: true,
+      });
+      const nullOriginActual = await fetch(`${base}/api/health`, {
+        headers: { Origin: "null" },
+      });
+      assert.equal(nullOriginActual.status, 200);
+      assert.equal(
+        nullOriginActual.headers.get("access-control-allow-origin"),
+        null
+      );
+
+      // WebSocket upgrades: disallowed Origin gets 403 before the DO;
+      // same-origin and no-Origin connections still open.
+      const wsRoom = uniqueRoom("cors-ws");
+      const wsPath = `${base}/api/ws/${encodeURIComponent(wsRoom)}`;
+      // Vite's dev WebSocket bridge destroys the socket when the Worker
+      // declines the upgrade, so assert the Worker's 403 response through the
+      // HTTP handler and separately assert the live upgrade is rejected.
+      const blockedUpgrade = await fetch(wsPath, {
+        headers: { Origin: disallowedOrigin, Upgrade: "websocket" },
+      });
+      assert.equal(blockedUpgrade.status, 403);
+      assert.equal(
+        blockedUpgrade.headers.get("access-control-allow-origin"),
+        null
+      );
+      const blockedUpgradeBody = await readJson<{
+        code: string;
+        message: string;
+      }>(blockedUpgrade);
+      assert.equal(blockedUpgradeBody.code, "ORIGIN_NOT_ALLOWED");
+      assert.equal(typeof blockedUpgradeBody.message, "string");
+      await expectWebSocketRejected(port, wsRoom, disallowedOrigin);
+      await expectWebSocketRejected(port, wsRoom, "null");
+      const sameOriginSocket = track(await connect(port, wsRoom, sameOrigin));
+      const sameOriginSnapshot = await requestSetup(sameOriginSocket);
+      assert.deepEqual(sameOriginSnapshot.data, []);
+      sameOriginSocket.close();
+      const noOriginSocket = track(await connect(port, wsRoom));
+      const noOriginSnapshot = await requestSetup(noOriginSocket);
+      assert.deepEqual(noOriginSnapshot.data, []);
+      noOriginSocket.close();
 
       const longRoom = "a".repeat(PROTOCOL_LIMITS.maxIdLength + 1);
       const badAuth = await fetch(`${base}/api/rooms/${longRoom}/auth`);
@@ -1968,10 +2107,10 @@ const tests: TestDefinition[] = [
         empty.headers.get("content-type") ?? "",
         /application\/json/
       );
-      assert.equal(empty.headers.get("access-control-allow-origin"), "*");
+      assert.equal(empty.headers.get("access-control-allow-origin"), null);
       assert.deepEqual(await readJson(empty), { name: null, updatedAt: null });
 
-      const origin = "https://meta-client.example";
+      const origin = baseUrl();
       const preflight = await fetch(url, {
         method: "OPTIONS",
         headers: { Origin: origin, "Access-Control-Request-Method": "PUT" },
@@ -1981,6 +2120,18 @@ const tests: TestDefinition[] = [
         preflight.headers.get("access-control-allow-origin"),
         origin
       );
+      const disallowedPreflight = await fetch(url, {
+        method: "OPTIONS",
+        headers: {
+          Origin: "https://meta-client.example",
+          "Access-Control-Request-Method": "PUT",
+        },
+      });
+      assert.equal(disallowedPreflight.status, 403);
+      assert.equal(
+        disallowedPreflight.headers.get("access-control-allow-origin"),
+        null
+      );
 
       const a = track(await connect(port, room));
       const b = track(await connect(port, room));
@@ -1989,7 +2140,7 @@ const tests: TestDefinition[] = [
 
       const put = await setMeta(room, "  Team Board  ");
       assert.equal(put.status, 200);
-      assert.equal(put.headers.get("access-control-allow-origin"), "*");
+      assert.equal(put.headers.get("access-control-allow-origin"), null);
       const putBody = await readJson<{
         name: string | null;
         updatedAt: number | null;
