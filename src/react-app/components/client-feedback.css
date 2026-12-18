@@ -59,14 +59,15 @@
 
 .excal-client-notices {
   position: fixed;
-  top: 52px;
-  right: 12px;
+  bottom: 16px;
+  left: 50%;
   z-index: 20;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
   width: min(360px, calc(100vw - 24px));
+  transform: translateX(-50%);
   pointer-events: none;
 }
 
