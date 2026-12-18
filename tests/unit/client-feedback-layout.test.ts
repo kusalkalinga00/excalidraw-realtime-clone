@@ -16,7 +16,7 @@ const ruleBody = (selector: string, source = css): string => {
 };
 
 const narrowBlock = (() => {
-  const start = css.indexOf("@media (max-width: 940px)");
+  const start = css.indexOf("@media (max-width: 1080px)");
   if (start === -1) {
     return "";
   }
@@ -86,10 +86,11 @@ describe("client feedback overlay layout", () => {
 
     const popover = ruleBody(".excal-client-access__popover", narrowBlock);
     expect(popover).toContain("position: fixed");
-    expect(popover).toContain("top: 30px");
-    expect(popover).toContain("right: 8px");
+    expect(popover).toContain("top: 72px");
+    expect(popover).toContain("right: auto");
     expect(popover).toContain("left: 8px");
-    expect(popover).toContain("width: auto");
+    expect(popover).toContain("width: min(330px, calc(100vw - 56px))");
+    expect(popover).toContain("max-height: calc(100dvh - 250px)");
 
     const notices = ruleBody(".excal-client-notices", narrowBlock);
     expect(notices).toContain("bottom: 64px");
@@ -115,8 +116,11 @@ describe("client feedback overlay layout", () => {
 
   test("access popover and form controls are touch-friendly and scroll-safe", () => {
     const popover = ruleBody(".excal-client-access__popover");
+    expect(popover).toContain("top: calc(100% + 36px)");
     expect(popover).toContain("width: 330px");
     expect(popover).toContain("max-width: calc(100vw - 16px)");
+    expect(popover).toContain("max-height: calc(100vh - 200px)");
+    expect(popover).toContain("overflow-y: auto");
     expect(popover).toContain("pointer-events: auto");
     expect(popover).toContain("z-index: 30");
     const input = ruleBody(".excal-client-access__input");

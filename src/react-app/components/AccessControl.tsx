@@ -71,8 +71,10 @@ const AccessControl = ({
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   const busyRef = useRef<BusyAction>(busy);
+  const errorRef = useRef<string | null>(error);
   openRef.current = open;
   busyRef.current = busy;
+  errorRef.current = error;
 
   const baseId = useId();
   const dialogId = `${baseId}-dialog`;
@@ -115,11 +117,19 @@ const AccessControl = ({
 
   // Reset transient form state when the room's access mode changes underneath
   // an open dialog (for example an external downgrade or passphrase removal).
-  // Skip while a request is in flight so its inline error can still render.
+  // Skip while a request is in flight, and keep an inline request error (for
+  // example a 401 that also flips the role to viewer) visible after settling.
   useEffect(() => {
-    if (busyRef.current === null) {
-      resetTransient();
+    if (busyRef.current !== null) {
+      return;
     }
+    if (errorRef.current !== null) {
+      setValue("");
+      setShowPassphrase(false);
+      setConfirmingRemove(false);
+      return;
+    }
+    resetTransient();
   }, [mode, resetTransient]);
 
   // Escape / outside pointer closes the popover; capture listeners prevent

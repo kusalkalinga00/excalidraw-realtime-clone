@@ -158,6 +158,34 @@ describe("socket rate budget", () => {
     );
     expect(later.allowed).toBe(true);
   });
+
+  test("sustains max-rate scene sync plus pointer traffic without rate limiting", () => {
+    // Client throttle allows up to 20 elementChange/s (50ms) and ~30
+    // pointer frames/s. Simulate 10 seconds of that sustained mix.
+    let now = 0;
+    let buckets = createSocketRateBuckets(now);
+    let elementChangesSent = 0;
+    let pointersSent = 0;
+    const totalFrames = 500;
+    for (let frame = 0; frame < totalFrames; frame += 1) {
+      now = Math.round((frame * 1000) / 50);
+      const isElementChange = frame % 5 < 2;
+      const cost = isElementChange
+        ? WS_RATE_LIMIT.elementChangeMessageCost
+        : 1;
+      const result = consumeSocketRateBudget(buckets, cost, 64, now);
+      expect(result.allowed).toBe(true);
+      buckets = result.buckets;
+      if (isElementChange) {
+        elementChangesSent += 1;
+      } else {
+        pointersSent += 1;
+      }
+    }
+    expect(elementChangesSent).toBe(200);
+    expect(pointersSent).toBe(300);
+    expect(now).toBe(9_980);
+  });
 });
 
 describe("fixed window throttling", () => {

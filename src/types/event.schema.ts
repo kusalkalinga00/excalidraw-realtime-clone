@@ -17,8 +17,11 @@ export const PASSPHRASE_MIN_LENGTH = 8;
 export const PASSPHRASE_MAX_LENGTH = 128;
 export const MAX_CONNECTIONS_PER_ROOM = 50;
 export const WS_RATE_LIMIT = {
-  messageCapacity: 120,
-  messageRefillPerSec: 60,
+  // Sustained Scene sync throttle is 50ms (~20 elementChange/s = 100 tokens/s)
+  // plus pointer throttling (~30/s = 30 tokens/s); 200/s refill leaves
+  // headroom for normal collaboration while bursts still hit the cap.
+  messageCapacity: 300,
+  messageRefillPerSec: 200,
   byteCapacity: 4 * 1024 * 1024,
   byteRefillPerSec: 1024 * 1024,
   elementChangeMessageCost: 5,

@@ -268,8 +268,8 @@ describe("security and storage constants", () => {
     expect(PASSPHRASE_MAX_LENGTH).toBe(128);
     expect(MAX_CONNECTIONS_PER_ROOM).toBe(50);
     expect(WS_RATE_LIMIT).toEqual({
-      messageCapacity: 120,
-      messageRefillPerSec: 60,
+      messageCapacity: 300,
+      messageRefillPerSec: 200,
       byteCapacity: 4 * 1024 * 1024,
       byteRefillPerSec: 1024 * 1024,
       elementChangeMessageCost: 5,
