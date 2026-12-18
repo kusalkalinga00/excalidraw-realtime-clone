@@ -8,6 +8,7 @@ import {
   removeRecentRoom,
   type RecentRoom,
 } from "../recent-rooms";
+import { parseShareLinkInput, setStoredLinkToken } from "../link-tokens";
 import "./home.css";
 
 const MINUTE_MS = 60_000;
@@ -136,6 +137,13 @@ const HomePage = () => {
     if (!result.ok) {
       setJoinError(result.error);
       return;
+    }
+    const parsedLink = parseShareLinkInput(joinValue);
+    if (
+      parsedLink &&
+      (parsedLink.roomId === null || parsedLink.roomId === result.id)
+    ) {
+      setStoredLinkToken(result.id, parsedLink.token);
     }
     setJoinError(null);
     navigate({

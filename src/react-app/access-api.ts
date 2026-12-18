@@ -330,18 +330,27 @@ export const uploadRoomFile = async (
   return { ok: true, fileRef };
 };
 
+export interface DownloadRoomFileOptions extends RoomApiRequestOptions {
+  authToken?: string | null;
+}
+
 /** `GET /api/rooms/:roomId/files/:fileId` (raw image bytes). */
 export const downloadRoomFile = async (
   roomId: string,
   fileId: string,
-  options: RoomApiRequestOptions = {}
+  options: DownloadRoomFileOptions = {}
 ): Promise<DownloadFileResponse> => {
   const fetchImpl = getFetch(options);
+  const headers: Record<string, string> = {};
+  if (typeof options.authToken === "string" && options.authToken.length > 0) {
+    headers.Authorization = `Bearer ${options.authToken}`;
+  }
   const result = await requestSafely(
     fetchImpl,
     buildRoomFileUrl(roomId, fileId, options.apiUrl, getLocation(options)),
     {
       method: "GET",
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     }
   );

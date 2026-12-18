@@ -7,6 +7,7 @@ import {
   createBlockedFileNotice,
   createDownloadFailedNotice,
   createOversizedFileNotice,
+  createSavedLinkInvalidNotice,
   createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
   createViewOnlyNotice,
@@ -74,6 +75,11 @@ describe("notice helpers", () => {
       tone: "warning",
       message: "You now have view-only access.",
     });
+    expect(createSavedLinkInvalidNotice()).toMatchObject({
+      id: "room-access:saved-link-invalid",
+      tone: "warning",
+    });
+    expect(createSavedLinkInvalidNotice().message).toContain("no longer valid");
     expect(createAccessSuccessNotice("Passphrase saved.")).toMatchObject({
       id: "room-access:success",
       tone: "success",

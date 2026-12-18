@@ -143,6 +143,13 @@ export const createSavedPassphraseInvalidNotice = (): ClientNotice => ({
   autoDismissMs: NOTICE_LIMITS.accessNoticeAutoDismissMs,
 });
 
+export const createSavedLinkInvalidNotice = (): ClientNotice => ({
+  id: "room-access:saved-link-invalid",
+  tone: "warning",
+  message: "Saved link is no longer valid. You are viewing as a guest.",
+  autoDismissMs: NOTICE_LIMITS.accessNoticeAutoDismissMs,
+});
+
 export const createViewOnlyNotice = (): ClientNotice => ({
   id: "room-access:view-only",
   tone: "warning",

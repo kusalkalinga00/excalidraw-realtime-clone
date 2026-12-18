@@ -5,6 +5,7 @@ import {
   clearStoredAccessToken,
   getAccessMode,
   getRoomAccessStorageKey,
+  getRoomCredential,
   isUsableAccessToken,
   mapAccessErrorMessage,
   readStoredAccessToken,
@@ -167,6 +168,25 @@ describe("room access token storage", () => {
     expect(() => clearStoredAccessToken("r", throwing)).not.toThrow();
     expect(readStoredAccessToken("r", null)).toBeNull();
     expect(writeStoredAccessToken("r", "secret-1", null)).toBe(false);
+  });
+});
+
+describe("room credential resolution", () => {
+  test("prefers a stored passphrase and falls back to the stored link token", () => {
+    expect(getRoomCredential("passphrase-1", "link-token")).toEqual({
+      kind: "passphrase",
+      token: "passphrase-1",
+    });
+    expect(getRoomCredential(null, "link-token")).toEqual({
+      kind: "link",
+      token: "link-token",
+    });
+    expect(getRoomCredential("", "link-token")).toEqual({
+      kind: "link",
+      token: "link-token",
+    });
+    expect(getRoomCredential(null, null)).toBeNull();
+    expect(getRoomCredential(undefined, "")).toBeNull();
   });
 });
 

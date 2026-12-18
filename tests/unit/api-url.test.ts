@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildApiUrl,
+  buildRoomAccessUrl,
   buildRoomAuthUrl,
   buildRoomFileUrl,
+  buildRoomLinkKindUrl,
+  buildRoomLinksUrl,
   buildRoomMetaUrl,
   resolveApiOrigin,
 } from "../../src/react-app/api-url";
@@ -69,5 +72,20 @@ describe("buildApiUrl", () => {
     expect(
       buildRoomMetaUrl("room 1", "https://api.example.com", httpsLocation)
     ).toBe("https://api.example.com/api/rooms/room%201/meta");
+  });
+
+  test("builds link and access endpoint URLs with encoded room ids", () => {
+    expect(buildRoomLinksUrl("room/a?b", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/rooms/room%2Fa%3Fb/links"
+    );
+    expect(
+      buildRoomLinkKindUrl("room 1", "view", "https://api.example.com", httpsLocation)
+    ).toBe("https://api.example.com/api/rooms/room%201/links/view");
+    expect(buildRoomLinkKindUrl("room 1", "edit", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/rooms/room%201/links/edit"
+    );
+    expect(buildRoomAccessUrl("room/a?b", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/rooms/room%2Fa%3Fb/access"
+    );
   });
 });
