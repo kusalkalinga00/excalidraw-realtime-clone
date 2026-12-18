@@ -6,5 +6,6 @@ export const Route = createFileRoute("/excalidraw/$drawId")({
 });
 
 function RouteComponent() {
-  return <ExcalidrawComponent />;
+  const { drawId } = Route.useParams();
+  return <ExcalidrawComponent key={drawId} />;
 }
