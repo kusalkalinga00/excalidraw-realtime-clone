@@ -6,6 +6,7 @@ import {
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
+import "../components/client-feedback.css";
 
 const RootNotFoundPage = () => (
   <main className="excal-route-page">
