@@ -3,6 +3,7 @@ import {
   buildApiUrl,
   buildRoomAuthUrl,
   buildRoomFileUrl,
+  buildRoomMetaUrl,
   resolveApiOrigin,
 } from "../../src/react-app/api-url";
 
@@ -62,5 +63,11 @@ describe("buildApiUrl", () => {
     expect(
       buildRoomFileUrl("room 1", "file/2.png", "https://api.example.com", httpsLocation)
     ).toBe("https://api.example.com/api/rooms/room%201/files/file%2F2.png");
+    expect(buildRoomMetaUrl("room/a?b", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/rooms/room%2Fa%3Fb/meta"
+    );
+    expect(
+      buildRoomMetaUrl("room 1", "https://api.example.com", httpsLocation)
+    ).toBe("https://api.example.com/api/rooms/room%201/meta");
   });
 });
