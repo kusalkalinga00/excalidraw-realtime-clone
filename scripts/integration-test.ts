@@ -8,7 +8,9 @@ import {
 import {
   existsSync,
   readdirSync,
+  readFileSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
@@ -33,6 +35,33 @@ const doStateDir = resolve(
   "state/v3/do/excalidraw-demo-ExcalidrawWebSocketServer"
 );
 const wranglerExistedBefore = existsSync(wranglerDir);
+
+// The local Miniflare/workerd SQLite backend rejects persisted values well
+// below 6 MiB, so the integration suite injects a smaller scene cap through
+// the test-only MAX_SCENE_BYTES env binding (via a temporary .dev.vars; not
+// configured in wrangler.json). The default stays MAX_SCENE_BYTES.
+const TEST_SCENE_CAP_BYTES = 512 * 1024;
+const devVarsPath = resolve(repoRoot, ".dev.vars");
+const originalDevVars = existsSync(devVarsPath)
+  ? readFileSync(devVarsPath, "utf8")
+  : null;
+const installTestSceneCapEnv = (): void => {
+  const lines = (originalDevVars ?? "")
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*MAX_SCENE_BYTES\s*=/.test(line));
+  while (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  lines.push(`MAX_SCENE_BYTES=${TEST_SCENE_CAP_BYTES}`);
+  writeFileSync(devVarsPath, `${lines.join("\n")}\n`);
+};
+const restoreDevVars = (): void => {
+  if (originalDevVars === null) {
+    rmSync(devVarsPath, { force: true });
+  } else {
+    writeFileSync(devVarsPath, originalDevVars);
+  }
+};
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
@@ -532,6 +561,7 @@ interface TestDefinition {
   run: () => Promise<void>;
 }
 
+installTestSceneCapEnv();
 let port = await getFreePort();
 let server = await startDevServer(port);
 const sockets: TestSocket[] = [];
@@ -2386,6 +2416,178 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "scene size cap rejects growth with SCENE_TOO_LARGE and accepts a later shrink",
+    run: async () => {
+      const room = uniqueRoom("scene-cap");
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+
+      const bigElementId = "cap-big-note";
+      const bigElement = {
+        ...makeElement(bigElementId),
+        payload: "B".repeat(100 * 1024),
+      };
+      a.sendJson({ type: "elementChange", data: [bigElement] });
+      const initial = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === bigElementId)
+      );
+      assert.ok(initial.type === "elementChange");
+      let lastRevision = initial.revision;
+      await b.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === bigElementId)
+      );
+
+      const largePrefix = "data:image/png;base64,";
+      const largeFileChars = 160 * 1024;
+      const largeDataUrl = `${largePrefix}${"A".repeat(
+        largeFileChars - largePrefix.length
+      )}`;
+      const makeLargeFile = (id: string) => ({
+        id,
+        mimeType: "image/png",
+        dataURL: largeDataUrl,
+        created: 1700000000000,
+      });
+
+      const acceptedFileIds: string[] = [];
+      let rejectedFileId: string | null = null;
+      for (let index = 0; index < 10; index += 1) {
+        const fileId = `cap-file-${index}`;
+        a.sendJson({
+          type: "elementChange",
+          data: [],
+          files: { [fileId]: makeLargeFile(fileId) },
+        });
+        const response = await a.nextMessage(
+          (message) =>
+            message.type === "error" ||
+            (message.type === "elementChange" &&
+              message.files !== undefined &&
+              fileId in message.files),
+          10000
+        );
+        if (response.type === "error") {
+          assert.equal(
+            response.code,
+            "SCENE_TOO_LARGE",
+            `unexpected error: ${response.message}`
+          );
+          rejectedFileId = fileId;
+          break;
+        }
+        assert.ok(response.type === "elementChange");
+        lastRevision = response.revision;
+        acceptedFileIds.push(fileId);
+        const peerBroadcast = await b.nextMessage(
+          (message) =>
+            message.type === "elementChange" &&
+            message.files !== undefined &&
+            fileId in message.files
+        );
+        assert.equal(peerBroadcast.type, "elementChange");
+      }
+
+      assert.ok(acceptedFileIds.length >= 2);
+      assert.ok(rejectedFileId !== null);
+      assert.ok(
+        acceptedFileIds.length * largeFileChars < TEST_SCENE_CAP_BYTES
+      );
+
+      // The rejected growth is sender-only: no broadcast reaches peers.
+      await b.expectNoMessage(
+        (message) => message.type === "elementChange",
+        300
+      );
+
+      // Canonical state did not advance on rejection.
+      const c = track(await connect(port, room));
+      const snapshot = await requestSetup(c);
+      assert.equal(snapshot.revision, lastRevision);
+      const snapshotFiles = snapshot.files ?? {};
+      assert.equal(Object.keys(snapshotFiles).length, acceptedFileIds.length);
+      assert.equal(snapshotFiles[rejectedFileId], undefined);
+
+      // Deleting a large element shrinks the scene and is accepted again.
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement(bigElementId, {
+            version: 2,
+            versionNonce: 1,
+            isDeleted: true,
+          }),
+        ],
+      });
+      const deleted = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) => element.id === bigElementId && element.isDeleted
+          )
+      );
+      assert.ok(deleted.type === "elementChange");
+      const deletedElement = deleted.data.find(
+        (element) => element.id === bigElementId
+      );
+      assert.ok(deletedElement !== undefined);
+      assert.equal(
+        (deletedElement as { payload?: unknown }).payload,
+        undefined
+      );
+      await b.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) => element.id === bigElementId && element.isDeleted
+          )
+      );
+
+      // Replacing a large inline file with a smaller version also shrinks and
+      // is accepted, while no SCENE_TOO_LARGE error is emitted.
+      const shrunkId = acceptedFileIds[0];
+      const shrunkDataUrl = "data:image/png;base64,AA==";
+      a.sendJson({
+        type: "elementChange",
+        data: [],
+        files: {
+          [shrunkId]: {
+            id: shrunkId,
+            mimeType: "image/png",
+            dataURL: shrunkDataUrl,
+            created: 1700000000000,
+            version: 2,
+          },
+        },
+      });
+      const shrunk = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.files?.[shrunkId]?.dataURL === shrunkDataUrl
+      );
+      assert.ok(shrunk.type === "elementChange");
+      assert.equal(shrunk.revision, lastRevision + 2);
+      await b.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.files?.[shrunkId]?.dataURL === shrunkDataUrl
+      );
+      await a.expectNoMessage((message) => message.type === "error", 100);
+
+      const output = server.output();
+      assert.ok(
+        output.includes('"event":"scene.too_large"'),
+        "expected scene.too_large log entry"
+      );
+      assert.ok(output.includes(`"maxBytes":${TEST_SCENE_CAP_BYTES}`));
+    },
+  },
+  {
     // Must stay last: it swaps the shared server for one without R2.
     name: "without R2 binding: health reports no file storage, uploads 501, fileRefs rejected, inline sync works",
     run: async () => {
@@ -2463,6 +2665,7 @@ try {
 } finally {
   closeAllSockets();
   await server.stop();
+  restoreDevVars();
   if (!wranglerExistedBefore) {
     rmSync(wranglerDir, { recursive: true, force: true });
   }
