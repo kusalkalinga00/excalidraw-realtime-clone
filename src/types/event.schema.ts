@@ -16,6 +16,7 @@ export const MAX_FILE_REFS_PER_MESSAGE = 100;
 export const PASSPHRASE_MIN_LENGTH = 8;
 export const PASSPHRASE_MAX_LENGTH = 128;
 export const MAX_CONNECTIONS_PER_ROOM = 50;
+export const MAX_ROOM_NAME_LENGTH = 80;
 export const WS_RATE_LIMIT = {
   // Sustained Scene sync throttle is 50ms (~20 elementChange/s = 100 tokens/s)
   // plus pointer throttling (~30/s = 30 tokens/s); 200/s refill leaves
@@ -204,6 +205,20 @@ export const AuthStateMessageSchema = z.object({
 
 export type AuthStateMessage = z.infer<typeof AuthStateMessageSchema>;
 
+export const RoomMetaSchema = z.object({
+  name: z.string().nullable(),
+  updatedAt: z.number().nullable(),
+});
+
+export type RoomMeta = z.infer<typeof RoomMetaSchema>;
+
+/** Server -> client room metadata notification. */
+export const RoomMetaMessageSchema = z.object({
+  type: z.literal("meta"),
+  name: z.string().nullable(),
+  updatedAt: z.number().nullable(),
+});
+
 export type PointerEvent = z.infer<typeof PointerEventSchema>;
 export type ExcalidrawElementChange = z.infer<
   typeof ExcalidrawElementChangeSchema
@@ -222,6 +237,7 @@ export const ServerMessageSchema = z.union([
   ExcalidrawElementChangeSchema,
   ErrorMessageSchema,
   AuthStateMessageSchema,
+  RoomMetaMessageSchema,
 ]);
 
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;

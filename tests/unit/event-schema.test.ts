@@ -10,6 +10,7 @@ import {
   isAllowedImageMimeType,
   MAX_CONNECTIONS_PER_ROOM,
   MAX_FILE_REFS_PER_MESSAGE,
+  MAX_ROOM_NAME_LENGTH,
   MAX_STORED_BYTES_PER_ROOM,
   MAX_STORED_FILES_PER_ROOM,
   MAX_UPLOAD_FILE_BYTES,
@@ -18,6 +19,8 @@ import {
   PASSPHRASE_MAX_LENGTH,
   PASSPHRASE_MIN_LENGTH,
   PROTOCOL_LIMITS,
+  RoomMetaMessageSchema,
+  RoomMetaSchema,
   ROOM_RETENTION_MS,
   ServerMessageSchema,
   StoredFileRefSchema,
@@ -496,5 +499,49 @@ describe("parseClientMessage auth and fileRefs", () => {
         retryAfterMs: -1,
       }).success
     ).toBe(false);
+  });
+});
+
+describe("room metadata schemas", () => {
+  test("exposes the 80 code point room name limit", () => {
+    expect(MAX_ROOM_NAME_LENGTH).toBe(80);
+  });
+
+  test("parses nullable name and updatedAt room meta", () => {
+    expect(RoomMetaSchema.parse({ name: null, updatedAt: null })).toEqual({
+      name: null,
+      updatedAt: null,
+    });
+    expect(RoomMetaSchema.parse({ name: "Team board", updatedAt: 123 })).toEqual({
+      name: "Team board",
+      updatedAt: 123,
+    });
+    expect(RoomMetaSchema.safeParse({ name: 1, updatedAt: 123 }).success).toBe(
+      false
+    );
+    expect(
+      RoomMetaSchema.safeParse({ name: "ok", updatedAt: "now" }).success
+    ).toBe(false);
+    expect(RoomMetaSchema.safeParse({ name: "ok" }).success).toBe(false);
+  });
+
+  test("parses meta server messages and includes them in ServerMessageSchema", () => {
+    const meta = { type: "meta", name: "Team board", updatedAt: 123 };
+    expect(RoomMetaMessageSchema.parse(meta)).toEqual(meta);
+    expect(ServerMessageSchema.parse(meta)).toEqual(meta);
+    expect(
+      ServerMessageSchema.parse({ type: "meta", name: null, updatedAt: null })
+    ).toEqual({ type: "meta", name: null, updatedAt: null });
+    expect(
+      RoomMetaMessageSchema.safeParse({ type: "meta", name: 1, updatedAt: 2 })
+        .success
+    ).toBe(false);
+    expect(
+      RoomMetaMessageSchema.safeParse({ type: "meta", name: "x" }).success
+    ).toBe(false);
+    expect(
+      ServerMessageSchema.safeParse({ type: "meta", name: "x", updatedAt: 1 })
+        .success
+    ).toBe(true);
   });
 });

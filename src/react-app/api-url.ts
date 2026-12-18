@@ -107,6 +107,13 @@ export const buildRoomAuthUrl = (
 ): string =>
   buildApiUrl(`/api/rooms/${encodeURIComponent(roomId)}/auth`, apiUrl, locationLike);
 
+export const buildRoomMetaUrl = (
+  roomId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(`/api/rooms/${encodeURIComponent(roomId)}/meta`, apiUrl, locationLike);
+
 export const buildRoomFileUrl = (
   roomId: string,
   fileId: string,
