@@ -10,11 +10,12 @@ export const RECENT_ROOMS_STORAGE_KEY = "excalidraw-recent-rooms";
 export const MAX_RECENT_ROOMS = 20;
 
 const ROOM_ID_MAX_LENGTH = 256;
+const MAX_DATE_TIMESTAMP = 8_640_000_000_000_000;
 
 const recentRoomSchema = z.object({
   id: z.string().min(1).max(ROOM_ID_MAX_LENGTH),
   name: z.string().nullable(),
-  lastVisitedAt: z.number().finite().nonnegative(),
+  lastVisitedAt: z.number().finite().nonnegative().max(MAX_DATE_TIMESTAMP),
 });
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
