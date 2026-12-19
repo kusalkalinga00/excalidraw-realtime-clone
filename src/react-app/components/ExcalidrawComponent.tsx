@@ -3521,7 +3521,7 @@ const ExcalidrawComponent = () => {
       style={{ height: "100vh", width: "100%" }}
     >
       {!presenting ? (
-        <div className="excal-client-hud">
+        <div className="excal-client-hud pointer-events-none fixed top-3 left-[62px] z-[25] flex items-center gap-2 max-[1080px]:top-0.5 max-[1080px]:left-2 max-[1080px]:max-w-[calc(100vw-16px)] max-[1080px]:gap-[5px] max-[480px]:gap-1">
           <ConnectionBadge status={connectionStatus} />
           <RoomName
             name={roomName}

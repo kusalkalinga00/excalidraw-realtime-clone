@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import {
   UNTITLED_ROOM_LABEL,
   mapRoomNameErrorMessage,
   type RoomNameSaveResult,
 } from "../room-name";
 import { validateRoomNameInput } from "../room-meta-api";
-import "./client-feedback.css";
 
 export interface RoomNameProps {
   name: string | null;
@@ -21,6 +29,12 @@ const normalizeRoomName = (name: string | null): string | null => {
   const trimmed = name.trim();
   return trimmed.length > 0 ? trimmed : null;
 };
+
+const CHIP_CLASS = cn(
+  "h-6 max-w-full min-w-0 touch-manipulation rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none",
+  "max-[1080px]:h-5 max-[1080px]:px-2 max-[1080px]:text-[11px]",
+  "max-[480px]:px-1.5"
+);
 
 /**
  * Room name chip in the HUD. Editors can rename inline (Enter/blur saves,
@@ -208,20 +222,18 @@ const RoomName = ({ name, canEdit, onRename }: RoomNameProps) => {
   return (
     <div
       ref={containerRef}
-      className={`excal-client-room-name${
-        hasName ? "" : " excal-client-room-name--untitled"
-      }${editing ? " excal-client-room-name--editing" : ""}`}
+      className="pointer-events-none relative flex max-w-[180px] min-w-0 flex-[0_1_auto] items-center max-[1080px]:max-w-[140px] max-[480px]:max-w-[84px]"
     >
       {editing ? (
         <form
-          className="excal-client-room-name__form"
+          className="pointer-events-auto inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-full border border-ring bg-popover px-2 shadow-sm ring-[3px] ring-ring/30 max-[1080px]:h-5 max-[1080px]:px-1.5"
           onSubmit={handleSubmit}
           noValidate
           aria-busy={saving ? "true" : undefined}
         >
-          <input
+          <Input
             ref={inputRef}
-            className="excal-client-room-name__input"
+            className="h-5 w-[160px] max-w-[42vw] min-w-0 flex-[1_1_auto] border-0 bg-transparent p-0 text-base font-medium shadow-none focus-visible:ring-0 md:text-base dark:bg-transparent max-[1080px]:w-[120px]"
             type="text"
             value={draft}
             onChange={(event) => {
@@ -242,34 +254,55 @@ const RoomName = ({ name, canEdit, onRename }: RoomNameProps) => {
             aria-describedby={error ? errorId : undefined}
           />
           {saving ? (
-            <span className="excal-client-room-name__saving" role="status">
+            <span
+              className="shrink-0 text-[11px] whitespace-nowrap text-muted-foreground"
+              role="status"
+            >
               Saving…
             </span>
           ) : null}
         </form>
       ) : canEdit ? (
-        <button
-          ref={chipRef}
-          type="button"
-          className="excal-client-room-name__chip"
-          title={label}
-          aria-label={`Rename room: ${label}`}
-          onClick={startEditing}
-        >
-          <span className="excal-client-room-name__label">{label}</span>
-        </button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              ref={chipRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              className={cn(
+                CHIP_CLASS,
+                "pointer-events-auto",
+                hasName ? "" : "text-muted-foreground"
+              )}
+              aria-label={`Rename room: ${label}`}
+              onClick={startEditing}
+            >
+              <span className="block min-w-0 truncate">{label}</span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{label}</TooltipContent>
+        </Tooltip>
       ) : (
         <span
-          className="excal-client-room-name__chip excal-client-room-name__chip--readonly"
+          className={cn(
+            CHIP_CLASS,
+            "inline-flex items-center",
+            hasName ? "" : "text-muted-foreground"
+          )}
           title={label}
         >
-          <span className="excal-client-room-name__label">{label}</span>
+          <span className="block min-w-0 truncate">{label}</span>
         </span>
       )}
       {error ? (
-        <p id={errorId} className="excal-client-room-name__error" role="alert">
+        <Alert
+          variant="destructive"
+          id={errorId}
+          className="pointer-events-none absolute top-[calc(100%+36px)] left-0 z-[30] w-max max-w-[min(280px,calc(100vw-24px))] rounded-lg border-destructive/30 bg-popover px-2.5 py-2 text-xs font-medium shadow-lg max-[1080px]:fixed max-[1080px]:top-[72px] max-[1080px]:left-2 max-[1080px]:max-w-[min(280px,calc(100vw-16px))]"
+        >
           {error}
-        </p>
+        </Alert>
       ) : null}
     </div>
   );

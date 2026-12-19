@@ -9,6 +9,12 @@ const css = readFileSync(
   "utf8"
 );
 
+const readComponent = (name: string): string =>
+  readFileSync(
+    new URL(`../../src/react-app/components/${name}`, import.meta.url),
+    "utf8"
+  );
+
 const ruleBody = (selector: string, source = css): string => {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const match = source.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
@@ -77,28 +83,33 @@ const reducedMotionBlock = (() => {
 
 describe("client feedback overlay layout", () => {
   test("desktop HUD positions the passive badge beside the access chip", () => {
-    const hud = ruleBody(".excal-client-hud");
-    expect(hud).toContain("position: fixed");
-    expect(hud).toContain("top: 12px");
-    expect(hud).toContain("left: 62px");
-    expect(hud).toContain("display: flex");
-    expect(hud).toContain("pointer-events: none");
+    const canvasSource = readComponent("ExcalidrawComponent.tsx");
+    expect(canvasSource).toContain(
+      "excal-client-hud pointer-events-none fixed top-3 left-[62px] z-[25] flex items-center gap-2"
+    );
 
-    const badge = ruleBody(".excal-client-status");
-    expect(badge).not.toContain("position: fixed");
-    expect(badge).toContain("pointer-events: none");
+    const badgeSource = readComponent("ConnectionBadge.tsx");
+    expect(badgeSource).toContain('from "@/components/ui/badge"');
+    expect(badgeSource).toContain("pointer-events-none");
+    expect(badgeSource).toContain('role="status"');
+    expect(badgeSource).toContain('aria-live="polite"');
+    expect(badgeSource).toContain("motion-reduce:animate-none");
+    expect(badgeSource).not.toContain("client-feedback.css");
   });
 
   test("narrow viewports keep the HUD in the top strip and lift toasts", () => {
-    expect(narrowBlock.length).toBeGreaterThan(0);
-    const hud = ruleBody(".excal-client-hud", narrowBlock);
-    expect(hud).toContain("top: 2px");
-    expect(hud).toContain("left: 8px");
-    expect(hud).toContain("gap: 5px");
+    const canvasSource = readComponent("ExcalidrawComponent.tsx");
+    expect(canvasSource).toContain("max-[1080px]:top-0.5");
+    expect(canvasSource).toContain("max-[1080px]:left-2");
+    expect(canvasSource).toContain("max-[1080px]:gap-[5px]");
+    expect(canvasSource).toContain(
+      "max-[1080px]:max-w-[calc(100vw-16px)]"
+    );
+    expect(canvasSource).toContain("max-[480px]:gap-1");
 
-    const badge = ruleBody(".excal-client-status", narrowBlock);
-    expect(badge).toContain("padding: 2px 8px");
-    expect(badge).toContain("font-size: 11px");
+    const badgeSource = readComponent("ConnectionBadge.tsx");
+    expect(badgeSource).toContain("max-[1080px]:px-2");
+    expect(badgeSource).toContain("max-[1080px]:text-[11px]");
 
     const chip = ruleBody(".excal-client-access__chip", narrowBlock);
     expect(chip).toContain("min-height: 20px");
@@ -257,178 +268,91 @@ describe("client feedback overlay layout", () => {
   });
 
   test("room name chip truncates, edits inline, and adapts on narrow viewports", () => {
-    const wrapper = ruleBody(".excal-client-room-name");
-    expect(wrapper).toContain("position: relative");
-    expect(wrapper).toContain("pointer-events: none");
-    expect(wrapper).toContain("max-width: 180px");
+    const source = readComponent("RoomName.tsx");
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain('from "@/components/ui/input"');
+    expect(source).toContain('from "@/components/ui/alert"');
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).not.toContain("client-feedback.css");
 
-    const chip = ruleBody(".excal-client-room-name__chip");
-    expect(chip).toContain("min-height: 24px");
-    expect(chip).toContain("padding: 4px 10px");
-    expect(chip).toContain("pointer-events: auto");
-    expect(chip).toContain("cursor: pointer");
-    expect(chip).toContain("touch-action: manipulation");
-    expect(chip).toContain("max-width: 100%");
-    expect(ruleBody(".excal-client-room-name__chip:focus-visible")).toContain(
-      "outline"
-    );
-
-    const label = ruleBody(".excal-client-room-name__label");
-    expect(label).toContain("overflow: hidden");
-    expect(label).toContain("text-overflow: ellipsis");
-    expect(label).toContain("white-space: nowrap");
-
-    const readonly = ruleBody(".excal-client-room-name__chip--readonly");
-    expect(readonly).toContain("cursor: default");
-    expect(readonly).not.toContain("cursor: pointer");
-    expect(
-      ruleBody(".excal-client-room-name--untitled .excal-client-room-name__chip")
-    ).toContain("#94a3b8");
-
-    const form = ruleBody(".excal-client-room-name__form");
-    expect(form).toContain("pointer-events: auto");
-    expect(form).toContain("max-width: 100%");
-    const input = ruleBody(".excal-client-room-name__input");
-    expect(input).toContain("font: 500 16px");
-    expect(input).toContain("max-width: 42vw");
-    expect(input).toContain("flex: 1 1 auto");
-    const error = ruleBody(".excal-client-room-name__error");
-    expect(error).toContain("position: absolute");
-    expect(error).toContain("top: calc(100% + 36px)");
-    expect(error).toContain("z-index: 30");
-    const narrowError = ruleBody(".excal-client-room-name__error", narrowBlock);
-    expect(narrowError).toContain("position: fixed");
-    expect(narrowError).toContain("top: 72px");
-    expect(narrowError).toContain("left: 8px");
-
-    expect(ruleBody(".excal-client-room-name", narrowBlock)).toContain(
-      "max-width: 140px"
-    );
-    const narrowChip = ruleBody(".excal-client-room-name__chip", narrowBlock);
-    expect(narrowChip).toContain("min-height: 20px");
-    expect(narrowChip).toContain("padding: 2px 8px");
-    expect(narrowChip).toContain("font-size: 11px");
-    expect(ruleBody(".excal-client-room-name__form", narrowBlock)).toContain(
-      "min-height: 20px"
-    );
-
-    expect(reducedMotionBlock).toContain(".excal-client-room-name__chip");
-    expect(reducedMotionBlock).toContain("transition: none");
+    expect(source).toContain("pointer-events-none relative flex max-w-[180px]");
+    expect(source).toContain("max-[1080px]:max-w-[140px]");
+    expect(source).toContain("max-[480px]:max-w-[84px]");
+    expect(source).toContain("h-6 max-w-full min-w-0");
+    expect(source).toContain("h-5");
+    expect(source).toContain("pointer-events-auto");
+    expect(source).toContain("touch-manipulation");
+    expect(source).toContain("motion-reduce:transition-none");
+    expect(source).toContain("block min-w-0 truncate");
+    expect(source).toContain("text-muted-foreground");
+    expect(source).toContain("pointer-events-auto inline-flex h-6");
+    expect(source).toContain("h-5 w-[160px] max-w-[42vw]");
+    expect(source).toContain("text-base font-medium");
+    expect(source).toContain("md:text-base");
+    expect(source).toContain("Saving…");
+    expect(source).toContain('role="status"');
+    expect(source).toContain("<Alert");
+    expect(source).toContain("top-[calc(100%+36px)]");
+    expect(source).toContain("max-[1080px]:fixed max-[1080px]:top-[72px]");
+    expect(source).toContain('aria-label={`Rename room: ${label}`}');
+    expect(source).toContain("Escape");
+    expect(source).toContain("stopImmediatePropagation");
   });
 
   test("display name chip has an accessible popover and narrow-viewport layout", () => {
-    const wrapper = ruleBody(".excal-client-display-name");
-    expect(wrapper).toContain("position: relative");
-    expect(wrapper).toContain("pointer-events: auto");
-    expect(wrapper).toContain("max-width: 180px");
+    const source = readComponent("DisplayNameControl.tsx");
+    expect(source).toContain('from "@/components/ui/popover"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain('from "@/components/ui/input"');
+    expect(source).toContain('from "@/components/ui/label"');
+    expect(source).not.toContain("client-feedback.css");
+    expect(source).not.toContain("matchMedia");
 
-    const chip = ruleBody(".excal-client-display-name__chip");
-    expect(chip).toContain("min-height: 24px");
-    expect(chip).toContain("padding: 4px 10px");
-    expect(chip).toContain("pointer-events: auto");
-    expect(chip).toContain("cursor: pointer");
-    expect(chip).toContain("touch-action: manipulation");
-    expect(chip).toContain("max-width: 100%");
-    expect(
-      ruleBody(".excal-client-display-name__chip:focus-visible")
-    ).toContain("outline");
+    expect(source).toContain("h-6 max-w-[180px] min-w-0 shrink");
+    expect(source).toContain("max-[1080px]:max-w-[120px]");
+    expect(source).toContain("max-[480px]:max-w-[84px]");
+    expect(source).toContain("touch-manipulation");
+    expect(source).toContain("motion-reduce:transition-none");
+    expect(source).toContain("pointer-events-auto");
+    expect(source).toContain("block min-w-0 truncate");
+    expect(source).toContain('data-display-name-state={customName ? "custom" : "guest"}');
+    expect(source).toContain('aria-label={chipLabel}');
 
-    const label = ruleBody(".excal-client-display-name__chip-label");
-    expect(label).toContain("overflow: hidden");
-    expect(label).toContain("text-overflow: ellipsis");
-    expect(label).toContain("white-space: nowrap");
+    expect(source).toContain("w-[300px] max-w-[calc(100vw-2rem)]");
+    expect(source).toContain("max-h-[calc(100dvh-6rem)]");
+    expect(source).toContain("max-[1080px]:max-h-[calc(100dvh-250px)]");
+    expect(source).toContain("overflow-y-auto overscroll-contain");
+    expect(source).toContain("sideOffset={36}");
+    expect(source).toContain("max-[1080px]:mt-3.5");
+    expect(source).toContain("motion-reduce:animate-none");
+    expect(source).toContain('role="dialog"');
 
-    const popover = ruleBody(".excal-client-display-name__popover");
-    expect(popover).toContain("top: calc(100% + 36px)");
-    expect(popover).toContain("width: 300px");
-    expect(popover).toContain("max-width: calc(100vw - 16px)");
-    expect(popover).toContain("max-height: calc(100vh - 200px)");
-    expect(popover).toContain("overflow-y: auto");
-    expect(popover).toContain("pointer-events: auto");
-    expect(popover).toContain("z-index: 30");
-
-    const input = ruleBody(".excal-client-display-name__input");
-    expect(input).toContain("font: 400 16px");
-    expect(input).toContain("min-height: 40px");
-    expect(input).toContain("width: 100%");
-    expect(ruleBody(".excal-client-display-name__button")).toContain(
-      "min-height: 36px"
-    );
-    expect(ruleBody(".excal-client-display-name__error")).toContain(
-      "border-radius"
-    );
-
-    expect(ruleBody(".excal-client-display-name", narrowBlock)).toContain(
-      "max-width: 120px"
-    );
-    const narrowChip = ruleBody(
-      ".excal-client-display-name__chip",
-      narrowBlock
-    );
-    expect(narrowChip).toContain("min-height: 20px");
-    expect(narrowChip).toContain("padding: 2px 8px");
-    expect(narrowChip).toContain("font-size: 11px");
-
-    const narrowPopover = ruleBody(
-      ".excal-client-display-name__popover",
-      narrowBlock
-    );
-    expect(narrowPopover).toContain("position: fixed");
-    expect(narrowPopover).toContain("top: 72px");
-    expect(narrowPopover).toContain("right: auto");
-    expect(narrowPopover).toContain("left: 8px");
-    expect(narrowPopover).toContain("width: min(300px, calc(100vw - 56px))");
-    expect(narrowPopover).toContain("max-height: calc(100dvh - 250px)");
-
-    expect(reducedMotionBlock).toContain(".excal-client-display-name__chip");
-    expect(reducedMotionBlock).toContain("transition: none");
-    expect(reducedMotionBlock).toContain(
-      ".excal-client-display-name__popover"
-    );
-    expect(reducedMotionBlock).toContain("animation: none");
+    expect(source).toContain("h-10 text-base md:text-base");
+    expect(source).toContain("h-10 sm:h-9");
+    expect(source).toContain("Alert");
+    expect(source).toContain("Escape");
+    expect(source).toContain("stopImmediatePropagation");
+    expect(source).toContain("onOpenAutoFocus");
+    expect(source).toContain("input.select()");
   });
 
   test("account controls live inside the display-name popover (no 7th HUD chip)", () => {
-    const account = ruleBody(".excal-client-display-name__account");
-    expect(account).toContain("display: flex");
-    expect(account).toContain("border-top");
-
-    const text = ruleBody(".excal-client-display-name__account-text");
-    expect(text).toContain("overflow-wrap: anywhere");
-    expect(text).toContain("font-size: 12px");
-
-    const actions = ruleBody(".excal-client-display-name__account-actions");
-    expect(actions).toContain("flex-wrap: wrap");
-
-    const link = ruleBody(".excal-client-display-name__account-link");
-    expect(link).toContain("min-height: 36px");
-    expect(link).toContain("touch-action: manipulation");
-    expect(ruleBody(".excal-client-display-name__account-link:focus-visible")).toContain(
-      "outline"
-    );
-
-    const displayNameSource = readFileSync(
-      new URL(
-        "../../src/react-app/components/DisplayNameControl.tsx",
-        import.meta.url
-      ),
-      "utf8"
-    );
+    const displayNameSource = readComponent("DisplayNameControl.tsx");
     expect(displayNameSource).toContain("useAccount()");
-    expect(displayNameSource).toContain("excal-client-display-name__account-link");
     expect(displayNameSource).toContain("Sign out");
     expect(displayNameSource).toContain("Dashboard");
+    expect(displayNameSource).toContain("Sign in");
+    expect(displayNameSource).toContain("flex flex-col gap-2 border-t pt-3");
+    expect(displayNameSource).toContain("wrap-anywhere");
+    expect(displayNameSource).toContain("flex flex-wrap items-center gap-2");
+    expect(displayNameSource).toContain('to="/dashboard"');
+    expect(displayNameSource).toContain('to="/login"');
+    expect(displayNameSource).toContain("asChild");
 
     // The HUD strip keeps the six existing chips; account UI is not a new
     // top-level chip rendered by ExcalidrawComponent next to the others.
-    const canvasSource = readFileSync(
-      new URL(
-        "../../src/react-app/components/ExcalidrawComponent.tsx",
-        import.meta.url
-      ),
-      "utf8"
-    );
-    const hudStart = canvasSource.indexOf('<div className="excal-client-hud">');
+    const canvasSource = readComponent("ExcalidrawComponent.tsx");
+    const hudStart = canvasSource.indexOf('className="excal-client-hud');
     const hudEnd = canvasSource.indexOf("<RoomLoading", hudStart);
     const hudMarkup = canvasSource.slice(hudStart, hudEnd);
     expect(hudMarkup).not.toContain("AccountMenu");
@@ -437,30 +361,22 @@ describe("client feedback overlay layout", () => {
   });
 
   test("compact phone HUD fits within 375px by hiding the status label visually", () => {
-    const narrowHud = ruleBody(".excal-client-hud", narrowBlock);
-    expect(narrowHud).toContain("max-width: calc(100vw - 16px)");
-    expect(ruleBody(".excal-client-status", narrowBlock)).toContain(
-      "flex: 0 0 auto"
-    );
-    expect(ruleBody(".excal-client-room-name", narrowBlock)).toContain(
-      "flex: 0 1 auto"
-    );
-    expect(ruleBody(".excal-client-display-name", narrowBlock)).toContain(
-      "flex: 0 1 auto"
-    );
+    const canvasSource = readComponent("ExcalidrawComponent.tsx");
+    expect(canvasSource).toContain("max-[1080px]:max-w-[calc(100vw-16px)]");
+    expect(canvasSource).toContain("max-[480px]:gap-1");
 
-    expect(compactBlock.length).toBeGreaterThan(0);
-    expect(ruleBody(".excal-client-hud", compactBlock)).toContain("gap: 4px");
-    expect(ruleBody(".excal-client-status", compactBlock)).toContain(
-      "padding: 6px"
-    );
-    expect(compactBlock).toContain(".excal-client-room-name__chip");
-    expect(compactBlock).toContain(".excal-client-display-name__chip");
-    expect(compactBlock).toContain("padding: 2px 6px");
-    const hiddenLabel = ruleBody(".excal-client-status__label", compactBlock);
-    expect(hiddenLabel).toContain("position: absolute");
-    expect(hiddenLabel).toContain("overflow: hidden");
-    expect(hiddenLabel).toContain("clip: rect(0, 0, 0, 0)");
+    const badgeSource = readComponent("ConnectionBadge.tsx");
+    expect(badgeSource).toContain("max-[480px]:p-1.5");
+    expect(badgeSource).toContain('className="max-[480px]:sr-only"');
+    expect(badgeSource).toContain("max-[1080px]:size-1.5");
+
+    const roomSource = readComponent("RoomName.tsx");
+    expect(roomSource).toContain("max-[480px]:max-w-[84px]");
+    expect(roomSource).toContain("max-[480px]:px-1.5");
+
+    const displayNameSource = readComponent("DisplayNameControl.tsx");
+    expect(displayNameSource).toContain("max-[480px]:max-w-[84px]");
+    expect(displayNameSource).toContain("max-[480px]:px-1.5");
   });
 
   test("history chip and version history panel are accessible, scroll-safe, and fit small viewports", () => {
@@ -537,7 +453,6 @@ describe("client feedback overlay layout", () => {
     expect(ruleBody(".excal-client-history__chip", compactBlock)).toContain(
       "padding: 2px 6px"
     );
-    expect(compactBlock).toContain(".excal-client-share__chip,");
     expect(compactBlock).toContain(".excal-client-history__chip");
 
     expect(reducedMotionBlock).toContain(".excal-client-history__chip");
@@ -656,16 +571,9 @@ describe("client feedback overlay layout", () => {
     const compactChip = ruleBody(".excal-client-comments__chip", compactBlock);
     expect(compactChip).toContain("padding: 2px 6px");
     expect(compactChip).toContain("gap: 3px");
-    expect(compactBlock).toContain(".excal-client-share__chip-label");
     expect(compactBlock).toContain(".excal-client-history__chip-label");
     expect(compactBlock).toContain(".excal-client-comments__label");
     expect(compactBlock).toContain("display: none");
-    expect(ruleBody(".excal-client-room-name", compactBlock)).toContain(
-      "max-width: 84px"
-    );
-    expect(ruleBody(".excal-client-display-name", compactBlock)).toContain(
-      "max-width: 84px"
-    );
   });
 
   test("slides chip matches HUD chips, fits 375px, and the panel is accessible and scroll-safe", () => {
