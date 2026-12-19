@@ -925,7 +925,9 @@ const SlidesPanel = ({
         className={`excal-client-slides__chip${
           open ? " excal-client-slides__chip--active" : ""
         }`}
-        aria-label="Slides"
+        aria-label={`Slides, ${slides.length} ${
+          slides.length === 1 ? "slide" : "slides"
+        }`}
         title="Slides"
         aria-haspopup="dialog"
         aria-expanded={open}
