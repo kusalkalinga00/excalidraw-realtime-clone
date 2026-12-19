@@ -100,6 +100,11 @@ describe("account and dashboard layout", () => {
     expect(ruleBody(".dashboard-action", narrow)).toContain("flex: 1 1 auto");
     expect(ruleBody(".home-topbar", narrow)).toContain("flex-wrap: wrap");
     expect(ruleBody(".account-menu__name", narrow)).toContain("max-width: 96px");
+    expect(narrow).toContain(".home-topbar,\n  .dashboard-topbar {\n    position: relative;");
+    expect(ruleBody(".account-menu", narrow)).toContain("position: static");
+    expect(ruleBody(".account-menu__popover", narrow)).toContain(
+      "width: min(250px, calc(100vw - 28px))"
+    );
   });
 
   test("dashboard skeleton and popover respect reduced motion", () => {

@@ -816,6 +816,23 @@ a.home-button {
 }
 
 @media (max-width: 560px) {
+  .home-topbar,
+  .dashboard-topbar {
+    position: relative;
+  }
+
+  /* Anchor the popover to the header (not the shifted account button) so it
+     stays inside 375px viewports even when the topbar wraps. */
+  .account-menu {
+    position: static;
+  }
+
+  .account-menu__popover {
+    right: 0;
+    left: auto;
+    width: min(250px, calc(100vw - 28px));
+  }
+
   .home-topbar {
     flex-wrap: wrap;
     row-gap: 8px;
