@@ -7,6 +7,9 @@ import {
   buildRoomLinkKindUrl,
   buildRoomLinksUrl,
   buildRoomMetaUrl,
+  buildRoomSnapshotRestoreUrl,
+  buildRoomSnapshotUrl,
+  buildRoomSnapshotsUrl,
   resolveApiOrigin,
 } from "../../src/react-app/api-url";
 
@@ -86,6 +89,32 @@ describe("buildApiUrl", () => {
     );
     expect(buildRoomAccessUrl("room/a?b", undefined, httpLocation)).toBe(
       "http://localhost:5173/api/rooms/room%2Fa%3Fb/access"
+    );
+  });
+
+  test("builds snapshot list, detail, and restore URLs with encoded ids", () => {
+    expect(buildRoomSnapshotsUrl("room/a?b", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/rooms/room%2Fa%3Fb/snapshots"
+    );
+    expect(
+      buildRoomSnapshotsUrl(
+        "room 1",
+        "https://api.example.com",
+        httpsLocation
+      )
+    ).toBe("https://api.example.com/api/rooms/room%201/snapshots");
+    expect(
+      buildRoomSnapshotUrl("room 1", "snap/2", undefined, httpLocation)
+    ).toBe("http://localhost:5173/api/rooms/room%201/snapshots/snap%2F2");
+    expect(
+      buildRoomSnapshotRestoreUrl(
+        "room/a?b",
+        "snap 2",
+        "https://api.example.com",
+        httpsLocation
+      )
+    ).toBe(
+      "https://api.example.com/api/rooms/room%2Fa%3Fb/snapshots/snap%202/restore"
     );
   });
 });

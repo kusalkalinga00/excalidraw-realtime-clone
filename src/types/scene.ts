@@ -71,6 +71,41 @@ const sanitizeStoredFileRefs = (
 };
 
 /**
+ * Sanitize a persisted scene record read from storage. Returns null when the
+ * value is not a scene record with an elements array.
+ */
+export const sanitizePersistedScene = (
+  value: unknown
+): PersistedScene | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Partial<PersistedScene>;
+  if (!Array.isArray(record.elements)) {
+    return null;
+  }
+  const revision =
+    typeof record.revision === "number" &&
+    Number.isInteger(record.revision) &&
+    record.revision >= 0
+      ? record.revision
+      : 0;
+  const version =
+    typeof record.version === "number" &&
+    Number.isInteger(record.version) &&
+    record.version > 0
+      ? record.version
+      : PERSISTED_SCENE_VERSION;
+  return {
+    version,
+    revision,
+    elements: sanitizeStoredElements(record.elements),
+    files: sanitizeStoredFiles(record.files),
+    fileRefs: sanitizeStoredFileRefs(record.fileRefs),
+  };
+};
+
+/**
  * Load the canonical room scene.
  *
  * New rooms persist a `{ version, revision, elements, files, fileRefs }`

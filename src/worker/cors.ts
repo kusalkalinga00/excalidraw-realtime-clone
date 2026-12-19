@@ -5,7 +5,7 @@ export interface AllowedOrigins {
   readonly origins: ReadonlySet<string>;
 }
 
-const CORS_METHODS = "GET,POST,PUT,DELETE,HEAD,OPTIONS";
+const CORS_METHODS = "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS";
 const CORS_ALLOW_HEADERS =
   "Authorization, Content-Type, X-File-Created, X-File-Version";
 const CORS_MAX_AGE = "86400";

@@ -10,6 +10,7 @@ import {
   createSavedLinkInvalidNotice,
   createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
+  createVersionRestoredNotice,
   createViewOnlyNotice,
   dismissNotice,
   formatCharacterLimit,
@@ -92,6 +93,15 @@ describe("notice helpers", () => {
       autoDismissMs: 3000,
     });
     expect(NOTICE_LIMITS.shareLinkAutoDismissMs).toBe(3000);
+    expect(
+      createVersionRestoredNotice("Alice restored a version from just now")
+    ).toEqual({
+      id: "history:restored",
+      tone: "warning",
+      message: "Alice restored a version from just now",
+      autoDismissMs: NOTICE_LIMITS.historyRestoredAutoDismissMs,
+    });
+    expect(NOTICE_LIMITS.historyRestoredAutoDismissMs).toBe(6000);
     expect(createDownloadFailedNotice("f1").id).toBe("file-download:f1");
     expect(createDownloadFailedNotice().id).toBe("file-download");
   });

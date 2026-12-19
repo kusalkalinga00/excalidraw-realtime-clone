@@ -17,6 +17,7 @@ import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
+  AUTO_SNAPSHOT_QUIET_MS,
   MAX_CONNECTIONS_PER_ROOM,
   MAX_ROOM_NAME_LENGTH,
   MAX_UPLOAD_FILE_BYTES,
@@ -24,6 +25,8 @@ import {
   PROTOCOL_LIMITS,
   type AuthStateMessage,
   type ServerMessage,
+  type SnapshotSummary,
+  type SnapshotsMessage,
   type StoredFileRef,
   type SyncElement,
 } from "../src/types/event.schema";
@@ -65,6 +68,10 @@ const restoreDevVars = (): void => {
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+// Wait a little past the settled auto-snapshot quiet window for tests that
+// open History (GET /snapshots) after editing.
+const AUTO_SNAPSHOT_SETTLE_WAIT_MS = AUTO_SNAPSHOT_QUIET_MS + 150;
 
 const getFreePort = (): Promise<number> =>
   new Promise((resolvePort, rejectPort) => {
@@ -507,6 +514,15 @@ const roomMetaUrl = (roomId: string): string =>
 const roomFileUrl = (roomId: string, fileId: string): string =>
   `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}`;
 
+const roomSnapshotsUrl = (roomId: string): string =>
+  `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/snapshots`;
+
+const roomSnapshotUrl = (roomId: string, snapshotId: string): string =>
+  `${roomSnapshotsUrl(roomId)}/${encodeURIComponent(snapshotId)}`;
+
+const roomSnapshotRestoreUrl = (roomId: string, snapshotId: string): string =>
+  `${roomSnapshotUrl(roomId, snapshotId)}/restore`;
+
 const roomLinksUrl = (roomId: string): string =>
   `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/links`;
 
@@ -632,6 +648,129 @@ const setMeta = (
     body: JSON.stringify({ name }),
   });
 };
+
+interface SnapshotRequestOptions {
+  bearer?: string;
+  clientIp?: string;
+}
+
+const snapshotHeaders = (
+  options: SnapshotRequestOptions = {}
+): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  if (options.bearer !== undefined) {
+    headers.Authorization = `Bearer ${options.bearer}`;
+  }
+  if (options.clientIp !== undefined) {
+    headers["CF-Connecting-IP"] = options.clientIp;
+  }
+  return headers;
+};
+
+const createSnapshot = (
+  roomId: string,
+  body: Record<string, unknown> = {},
+  options: SnapshotRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomSnapshotsUrl(roomId), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...snapshotHeaders(options),
+    },
+    body: JSON.stringify(body),
+  });
+
+const listSnapshots = (
+  roomId: string,
+  options: SnapshotRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomSnapshotsUrl(roomId), {
+    headers: snapshotHeaders(options),
+  });
+
+const getSnapshot = (
+  roomId: string,
+  snapshotId: string,
+  options: SnapshotRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomSnapshotUrl(roomId, snapshotId), {
+    headers: snapshotHeaders(options),
+  });
+
+const renameSnapshot = (
+  roomId: string,
+  snapshotId: string,
+  name: string | null,
+  options: SnapshotRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomSnapshotUrl(roomId, snapshotId), {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      ...snapshotHeaders(options),
+    },
+    body: JSON.stringify({ name }),
+  });
+
+const deleteSnapshot = (
+  roomId: string,
+  snapshotId: string,
+  options: SnapshotRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomSnapshotUrl(roomId, snapshotId), {
+    method: "DELETE",
+    headers: snapshotHeaders(options),
+  });
+
+const restoreSnapshot = (
+  roomId: string,
+  snapshotId: string,
+  body: Record<string, unknown> = {},
+  options: SnapshotRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomSnapshotRestoreUrl(roomId, snapshotId), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...snapshotHeaders(options),
+    },
+    body: JSON.stringify(body),
+  });
+
+const nextSnapshotsMessage = async (
+  socket: TestSocket,
+  predicate: (message: SnapshotsMessage) => boolean = () => true
+): Promise<SnapshotsMessage> => {
+  const message = await socket.nextMessage(
+    (candidate) =>
+      candidate.type === "snapshots" && predicate(candidate as SnapshotsMessage)
+  );
+  assert.equal(message.type, "snapshots");
+  return message as SnapshotsMessage;
+};
+
+interface SnapshotListBody {
+  snapshots: SnapshotSummary[];
+}
+
+interface SnapshotCreateBody {
+  snapshot: SnapshotSummary;
+}
+
+interface SnapshotDetailBody {
+  snapshot: SnapshotSummary;
+  scene: {
+    elements: SyncElement[];
+    files: Record<string, unknown>;
+    fileRefs: Record<string, unknown>;
+  };
+}
+
+interface SnapshotRestoreBody {
+  preRestore: SnapshotSummary;
+  revision: number;
+}
 
 const uploadFile = (
   roomId: string,
@@ -814,7 +953,7 @@ const tests: TestDefinition[] = [
         data: [makeElement("from-b", { x: 2 })],
       });
 
-      const both = (message: ServerMessage): boolean =>
+      const both = (message: WireServerMessage): boolean =>
         message.type === "elementChange" &&
         elementIds(message).join(",") === "from-a,from-b";
 
@@ -863,7 +1002,7 @@ const tests: TestDefinition[] = [
         ],
       });
 
-      const winner = (message: ServerMessage): boolean =>
+      const winner = (message: WireServerMessage): boolean =>
         message.type === "elementChange" &&
         message.data.length === 1 &&
         message.data[0].version === 2 &&
@@ -891,7 +1030,7 @@ const tests: TestDefinition[] = [
           }),
         ],
       });
-      const versionWinner = (message: ServerMessage): boolean =>
+      const versionWinner = (message: WireServerMessage): boolean =>
         message.type === "elementChange" &&
         message.data.length === 1 &&
         message.data[0].version === 3 &&
@@ -921,7 +1060,7 @@ const tests: TestDefinition[] = [
         type: "elementChange",
         data: [makeElement("target", { version: 1, versionNonce: 50 })],
       });
-      const created = (message: ServerMessage): boolean =>
+      const created = (message: WireServerMessage): boolean =>
         message.type === "elementChange" &&
         message.data.length === 1 &&
         !message.data[0].isDeleted;
@@ -937,7 +1076,7 @@ const tests: TestDefinition[] = [
           }),
         ],
       });
-      const deleted = (message: ServerMessage): boolean =>
+      const deleted = (message: WireServerMessage): boolean =>
         message.type === "elementChange" &&
         message.data.length === 1 &&
         message.data[0].isDeleted === true &&
@@ -1020,7 +1159,7 @@ const tests: TestDefinition[] = [
         type: "elementChange",
         data: [makeElement("after-errors")],
       });
-      const broadcast = (message: ServerMessage): boolean =>
+      const broadcast = (message: WireServerMessage): boolean =>
         message.type === "elementChange" &&
         elementIds(message).join(",") === "after-errors";
       await Promise.all([a.nextMessage(broadcast), b.nextMessage(broadcast)]);
@@ -1237,7 +1376,7 @@ const tests: TestDefinition[] = [
         files: { [file.id]: file },
       };
       a.sendJson(payload);
-      const first = (message: ServerMessage): boolean =>
+      const first = (message: WireServerMessage): boolean =>
         message.type === "elementChange" &&
         message.data.length === 1 &&
         message.files?.["file-1"]?.id === "file-1";
@@ -4130,6 +4269,1327 @@ const tests: TestDefinition[] = [
       assert.ok(
         typeof throttled.retryAfterMs === "number" &&
           throttled.retryAfterMs > 0
+      );
+    },
+  },
+  {
+    name: "snapshots create/list/get/rename/delete, validation, errors, auto snapshot and disconnect capture",
+    run: async () => {
+      const room = uniqueRoom("snap-crud");
+      const a = track(await connect(port, room));
+      await requestSetup(a);
+
+      const emptyList = await listSnapshots(room);
+      assert.equal(emptyList.status, 200);
+      assert.match(
+        emptyList.headers.get("content-type") ?? "",
+        /application\/json/
+      );
+      assert.deepEqual(await readJson<SnapshotListBody>(emptyList), {
+        snapshots: [],
+      });
+
+      const firstCreate = await createSnapshot(room, {
+        name: "  First  ",
+        createdBy: " Alice ",
+      });
+      assert.equal(firstCreate.status, 201);
+      const first = (await readJson<SnapshotCreateBody>(firstCreate)).snapshot;
+      assert.equal(first.kind, "manual");
+      assert.equal(first.name, "First");
+      assert.equal(first.createdBy, "Alice");
+      assert.equal(first.revision, 0);
+      assert.equal(first.elementCount, 0);
+      assert.ok(first.bytes > 0);
+      assert.match(first.id, /^[0-9a-z]+-[0-9a-z]{8}$/);
+      const firstCreated = await nextSnapshotsMessage(
+        a,
+        (message) => message.snapshotId === first.id
+      );
+      assert.deepEqual(firstCreated, {
+        type: "snapshots",
+        reason: "created",
+        snapshotId: first.id,
+        by: "Alice",
+      });
+
+      const secondCreate = await createSnapshot(room, {
+        name: "   ",
+        createdBy: "   ",
+      });
+      assert.equal(secondCreate.status, 201);
+      const second = (await readJson<SnapshotCreateBody>(secondCreate))
+        .snapshot;
+      assert.equal(second.kind, "manual");
+      assert.equal(second.name, null);
+      assert.equal(second.createdBy, null);
+      const secondCreated = await nextSnapshotsMessage(
+        a,
+        (message) => message.snapshotId === second.id
+      );
+      assert.equal(secondCreated.reason, "created");
+      assert.equal(secondCreated.by, null);
+
+      const listed = await readJson<SnapshotListBody>(await listSnapshots(room));
+      assert.deepEqual(
+        listed.snapshots.map((snapshot) => snapshot.id),
+        [second.id, first.id]
+      );
+      assert.deepEqual(listed.snapshots[1], first);
+
+      const detailFirst = await getSnapshot(room, first.id);
+      assert.equal(detailFirst.status, 200);
+      assert.deepEqual(await readJson<SnapshotDetailBody>(detailFirst), {
+        snapshot: first,
+        scene: { elements: [], files: {}, fileRefs: {} },
+      });
+
+      const renamed = await renameSnapshot(room, first.id, "  Renamed  ");
+      assert.equal(renamed.status, 200);
+      const renamedSnapshot = (await readJson<SnapshotCreateBody>(renamed))
+        .snapshot;
+      assert.equal(renamedSnapshot.id, first.id);
+      assert.equal(renamedSnapshot.name, "Renamed");
+      assert.equal(renamedSnapshot.kind, "manual");
+      assert.equal(renamedSnapshot.createdAt, first.createdAt);
+      const renamedMessage = await nextSnapshotsMessage(
+        a,
+        (message) => message.snapshotId === first.id
+      );
+      assert.equal(renamedMessage.reason, "renamed");
+      assert.equal(renamedMessage.by, null);
+
+      // Idempotent rename returns 200 without a broadcast.
+      const sameRename = await renameSnapshot(room, first.id, "Renamed");
+      assert.equal(sameRename.status, 200);
+      assert.equal(
+        (await readJson<SnapshotCreateBody>(sameRename)).snapshot.name,
+        "Renamed"
+      );
+      await a.expectNoMessage((message) => message.type === "snapshots", 250);
+
+      const deleted = await deleteSnapshot(room, first.id);
+      assert.equal(deleted.status, 204);
+      assert.equal(await deleted.text(), "");
+      const deletedMessage = await nextSnapshotsMessage(
+        a,
+        (message) => message.snapshotId === first.id
+      );
+      assert.equal(deletedMessage.reason, "deleted");
+      assert.equal(deletedMessage.by, null);
+
+      const missingAfterDelete = await getSnapshot(room, first.id);
+      assert.equal(missingAfterDelete.status, 404);
+      assert.equal(
+        (await readJson<{ code: string }>(missingAfterDelete)).code,
+        "SNAPSHOT_NOT_FOUND"
+      );
+      const deleteMissing = await deleteSnapshot(room, first.id);
+      assert.equal(deleteMissing.status, 404);
+      assert.equal(
+        (await readJson<{ code: string }>(deleteMissing)).code,
+        "SNAPSHOT_NOT_FOUND"
+      );
+
+      // Validation: name/actor limits, body shape/size, malformed JSON.
+      const tooLongName = await createSnapshot(room, {
+        name: "x".repeat(81),
+      });
+      assert.equal(tooLongName.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(tooLongName)).code,
+        "INVALID_BODY"
+      );
+      const tooLongActor = await createSnapshot(room, {
+        createdBy: "x".repeat(65),
+      });
+      assert.equal(tooLongActor.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(tooLongActor)).code,
+        "INVALID_BODY"
+      );
+      const badShape = await createSnapshot(room, { name: 123 });
+      assert.equal(badShape.status, 400);
+      const badJson = await fetch(roomSnapshotsUrl(room), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{not-json",
+      });
+      assert.equal(badJson.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badJson)).code,
+        "INVALID_BODY"
+      );
+      const oversizedBody = await fetch(roomSnapshotsUrl(room), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "x".repeat(4 * 1024) }),
+      });
+      assert.equal(oversizedBody.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(oversizedBody)).code,
+        "INVALID_BODY"
+      );
+      const badRenameBody = await fetch(roomSnapshotUrl(room, second.id), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(badRenameBody.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badRenameBody)).code,
+        "INVALID_BODY"
+      );
+      const badRenameType = await renameSnapshot(
+        room,
+        second.id,
+        // Intentionally invalid type for validation coverage.
+        5 as unknown as string
+      );
+      assert.equal(badRenameType.status, 400);
+
+      // Wrong methods, malformed ids, unknown snapshots, invalid room id.
+      const methodCollection = await fetch(roomSnapshotsUrl(room), {
+        method: "PUT",
+      });
+      assert.equal(methodCollection.status, 405);
+      assert.equal(methodCollection.headers.get("allow"), "GET, POST");
+      assert.equal(
+        (await readJson<{ code: string }>(methodCollection)).code,
+        "METHOD_NOT_ALLOWED"
+      );
+      const methodItem = await fetch(roomSnapshotUrl(room, second.id), {
+        method: "POST",
+      });
+      assert.equal(methodItem.status, 405);
+      assert.equal(
+        methodItem.headers.get("allow"),
+        "GET, PATCH, DELETE"
+      );
+      const methodRestore = await fetch(
+        roomSnapshotRestoreUrl(room, second.id),
+        { method: "GET" }
+      );
+      assert.equal(methodRestore.status, 405);
+      assert.equal(methodRestore.headers.get("allow"), "POST");
+
+      for (const malformed of ["not-valid", "ABC-12345678", "a-123"]) {
+        const listBad = await getSnapshot(room, malformed);
+        assert.equal(listBad.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(listBad)).code,
+          "INVALID_SNAPSHOT_ID"
+        );
+        const patchBad = await renameSnapshot(room, malformed, "x");
+        assert.equal(patchBad.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(patchBad)).code,
+          "INVALID_SNAPSHOT_ID"
+        );
+        const deleteBad = await deleteSnapshot(room, malformed);
+        assert.equal(deleteBad.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(deleteBad)).code,
+          "INVALID_SNAPSHOT_ID"
+        );
+        const restoreBad = await restoreSnapshot(room, malformed, {});
+        assert.equal(restoreBad.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(restoreBad)).code,
+          "INVALID_SNAPSHOT_ID"
+        );
+      }
+
+      const unknownId = "zz-12345678";
+      for (const response of [
+        await getSnapshot(room, unknownId),
+        await renameSnapshot(room, unknownId, "Nope"),
+        await deleteSnapshot(room, unknownId),
+        await restoreSnapshot(room, unknownId, {}),
+      ]) {
+        assert.equal(response.status, 404);
+        assert.equal(
+          (await readJson<{ code: string }>(response)).code,
+          "SNAPSHOT_NOT_FOUND"
+        );
+      }
+
+      const longRoom = "a".repeat(PROTOCOL_LIMITS.maxIdLength + 1);
+      const badRoom = await fetch(
+        `${baseUrl()}/api/rooms/${longRoom}/snapshots`
+      );
+      assert.equal(badRoom.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badRoom)).code,
+        "INVALID_ROOM_ID"
+      );
+
+      // Auto snapshot only after the edit goes quiet: the first edit is not
+      // captured immediately while a drag burst may still be in progress.
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("auto-el", { version: 1 })],
+      });
+      const autoChange = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "auto-el")
+      );
+      assert.ok(autoChange.type === "elementChange");
+      const beforeQuietList = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      assert.equal(
+        beforeQuietList.snapshots.some((snapshot) => snapshot.kind === "auto"),
+        false
+      );
+      await sleep(AUTO_SNAPSHOT_SETTLE_WAIT_MS);
+      const autoList = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      const autoSummary = autoList.snapshots.find(
+        (snapshot) => snapshot.kind === "auto"
+      );
+      assert.ok(autoSummary);
+      assert.equal(autoSummary.name, null);
+      assert.equal(autoSummary.createdBy, null);
+      assert.equal(autoSummary.revision, 1);
+      assert.equal(autoSummary.elementCount, 1);
+      const autoDetail = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, autoSummary.id)
+      );
+      assert.deepEqual(autoDetail.snapshot, autoSummary);
+      assert.equal(autoDetail.scene.elements.length, 1);
+      assert.equal(autoDetail.scene.elements[0].id, "auto-el");
+
+      // A second edit soon after does not produce another auto snapshot.
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("auto-el-2", { version: 1 })],
+      });
+      const secondChange = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "auto-el-2")
+      );
+      assert.ok(secondChange.type === "elementChange");
+      await a.expectNoMessage(
+        (message) => message.type === "snapshots" && message.reason === "created",
+        300
+      );
+
+      // Last socket disconnect captures when the revision changed since the
+      // latest snapshot of any kind (revision 2 > auto snapshot revision 1).
+      a.close();
+      const deadline = Date.now() + 5000;
+      let disconnectList = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      while (disconnectList.snapshots.length < 3 && Date.now() < deadline) {
+        await sleep(100);
+        disconnectList = await readJson<SnapshotListBody>(
+          await listSnapshots(room)
+        );
+      }
+      assert.equal(disconnectList.snapshots.length, 3);
+      const disconnectAuto = disconnectList.snapshots.find(
+        (snapshot) => snapshot.kind === "auto" && snapshot.revision === 2
+      );
+      assert.ok(disconnectAuto);
+      assert.equal(disconnectAuto.elementCount, 2);
+
+      // Naming an auto snapshot converts it to manual (pins it).
+      const pinned = await renameSnapshot(
+        room,
+        disconnectAuto.id,
+        "  Pinned auto  "
+      );
+      assert.equal(pinned.status, 200);
+      const pinnedSnapshot = (await readJson<SnapshotCreateBody>(pinned))
+        .snapshot;
+      assert.equal(pinnedSnapshot.kind, "manual");
+      assert.equal(pinnedSnapshot.name, "Pinned auto");
+      const pinnedList = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      assert.equal(
+        pinnedList.snapshots.find((snapshot) => snapshot.id === disconnectAuto.id)
+          ?.kind,
+        "manual"
+      );
+
+      assert.ok(server.output().includes('"event":"snapshot.create"'));
+      assert.ok(server.output().includes('"event":"snapshot.delete"'));
+    },
+  },
+  {
+    name: "auto snapshot captures settled resized scene after a 0x0 drag burst and pre-change state on later edits",
+    run: async () => {
+      const room = uniqueRoom("snap-settled");
+      const a = track(await connect(port, room));
+      await requestSetup(a);
+
+      const hasShape = (
+        version: number,
+        message: WireServerMessage
+      ): boolean =>
+        message.type === "elementChange" &&
+        message.revision === version &&
+        message.data.some((element) => element.id === "drag-shape");
+
+      // Excalidraw emits a newly created shape at 0x0, then resizes it on the
+      // next sync within a drag burst (< 100 ms).
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("drag-shape", {
+            version: 1,
+            width: 0,
+            height: 0,
+          }),
+        ],
+      });
+      await a.nextMessage((message) => hasShape(1, message));
+      await sleep(40);
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("drag-shape", {
+            version: 2,
+            versionNonce: 101,
+            width: 160,
+            height: 90,
+          }),
+        ],
+      });
+      await a.nextMessage((message) => hasShape(2, message));
+
+      // Mid-burst GET does not capture the in-progress 0x0 shape.
+      const midBurst = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      assert.equal(
+        midBurst.snapshots.some((snapshot) => snapshot.kind === "auto"),
+        false
+      );
+
+      // Once quiet, opening History captures the settled resized scene.
+      await sleep(AUTO_SNAPSHOT_SETTLE_WAIT_MS);
+      const settled = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      const settledAutos = settled.snapshots.filter(
+        (snapshot) => snapshot.kind === "auto"
+      );
+      assert.equal(settledAutos.length, 1);
+      const settledDetail = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, settledAutos[0].id)
+      );
+      assert.equal(settledDetail.scene.elements.length, 1);
+      assert.equal(settledDetail.scene.elements[0].id, "drag-shape");
+      assert.equal(settledDetail.scene.elements[0].version, 2);
+      assert.equal(settledDetail.scene.elements[0].width, 160);
+      assert.equal(settledDetail.scene.elements[0].height, 90);
+
+      // With no auto snapshot present and edits quiet again, the next change
+      // captures the settled pre-change scene before applying itself.
+      const cleared = await deleteSnapshot(room, settledAutos[0].id);
+      assert.equal(cleared.status, 204);
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("drag-shape", {
+            version: 3,
+            versionNonce: 102,
+            width: 320,
+            height: 200,
+          }),
+        ],
+      });
+      await a.nextMessage((message) => hasShape(3, message));
+      const preChangeList = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      const preChangeAuto = preChangeList.snapshots.find(
+        (snapshot) => snapshot.kind === "auto"
+      );
+      assert.ok(preChangeAuto);
+      assert.equal(preChangeAuto.revision, 2);
+      const preChangeDetail = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, preChangeAuto.id)
+      );
+      assert.equal(preChangeDetail.scene.elements.length, 1);
+      assert.equal(preChangeDetail.scene.elements[0].version, 2);
+      assert.equal(preChangeDetail.scene.elements[0].width, 160);
+      assert.equal(preChangeDetail.scene.elements[0].height, 90);
+      a.close();
+    },
+  },
+  {
+    name: "snapshot restore creates pre-restore, converges sockets, wins over stale changes, and resurrects deleted elements",
+    run: async () => {
+      const room = uniqueRoom("snap-restore");
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+
+      const hasId =
+        (id: string, options: { revision?: number } = {}) =>
+        (message: WireServerMessage): boolean =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === id) &&
+          (options.revision === undefined || message.revision === options.revision);
+
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("keep", { version: 1, x: 10 })],
+      });
+      await Promise.all([
+        a.nextMessage(hasId("keep", { revision: 1 })),
+        b.nextMessage(hasId("keep", { revision: 1 })),
+      ]);
+
+      const createRes = await createSnapshot(room, {
+        name: "Target",
+        createdBy: "Alice",
+      });
+      assert.equal(createRes.status, 201);
+      const target = (await readJson<SnapshotCreateBody>(createRes)).snapshot;
+      const [createdA, createdB] = await Promise.all([
+        nextSnapshotsMessage(a, (message) => message.snapshotId === target.id),
+        nextSnapshotsMessage(b, (message) => message.snapshotId === target.id),
+      ]);
+      assert.equal(createdA.reason, "created");
+      assert.equal(createdA.by, "Alice");
+      assert.equal(createdB.reason, "created");
+      assert.equal(createdB.by, "Alice");
+
+      const targetDetail = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, target.id)
+      );
+      assert.equal(targetDetail.scene.elements.length, 1);
+      assert.equal(targetDetail.scene.elements[0].id, "keep");
+      assert.equal(targetDetail.scene.elements[0].version, 1);
+      assert.equal(targetDetail.scene.elements[0].x, 10);
+
+      // Advance the scene past the snapshot.
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("keep", { version: 3, x: 99, versionNonce: 5 }),
+          makeElement("added", { version: 1, x: 5 }),
+        ],
+      });
+      await Promise.all([
+        a.nextMessage(hasId("added", { revision: 2 })),
+        b.nextMessage(hasId("added", { revision: 2 })),
+      ]);
+
+      const restoreRes = await restoreSnapshot(room, target.id, {
+        by: "Bob",
+      });
+      assert.equal(restoreRes.status, 200);
+      const restoreBody = await readJson<SnapshotRestoreBody>(restoreRes);
+      assert.equal(restoreBody.revision, 3);
+      assert.equal(restoreBody.preRestore.kind, "pre-restore");
+      assert.equal(restoreBody.preRestore.name, null);
+      assert.equal(restoreBody.preRestore.createdBy, "Bob");
+      assert.equal(restoreBody.preRestore.revision, 2);
+      assert.equal(restoreBody.preRestore.elementCount, 2);
+
+      const restoredPredicate = (message: WireServerMessage): boolean =>
+        message.type === "elementChange" && message.revision === 3;
+      const [restoredA, restoredB] = await Promise.all([
+        a.nextMessage(restoredPredicate),
+        b.nextMessage(restoredPredicate),
+      ]);
+      for (const message of [restoredA, restoredB]) {
+        assert.equal(message.type, "elementChange");
+        if (message.type !== "elementChange") {
+          continue;
+        }
+        assert.equal(message.revision, 3);
+        const byId = new Map(
+          message.data.map((element) => [element.id, element])
+        );
+        const keep = byId.get("keep");
+        assert.ok(keep);
+        assert.equal(keep.isDeleted, false);
+        assert.equal(keep.version, 4);
+        assert.equal(keep.x, 10);
+        assert.equal(typeof keep.updated, "number");
+        const added = byId.get("added");
+        assert.ok(added);
+        assert.equal(added.isDeleted, true);
+        assert.equal(added.version, 2);
+        assert.equal(typeof added.updated, "number");
+      }
+      const [restoredMsgA, restoredMsgB] = await Promise.all([
+        nextSnapshotsMessage(
+          a,
+          (message) =>
+            message.reason === "restored" && message.snapshotId === target.id
+        ),
+        nextSnapshotsMessage(
+          b,
+          (message) =>
+            message.reason === "restored" && message.snapshotId === target.id
+        ),
+      ]);
+      assert.equal(restoredMsgA.by, "Bob");
+      assert.equal(restoredMsgB.by, "Bob");
+
+      const list = await readJson<SnapshotListBody>(await listSnapshots(room));
+      const preRestore = list.snapshots.find(
+        (snapshot) => snapshot.id === restoreBody.preRestore.id
+      );
+      assert.ok(preRestore);
+      assert.deepEqual(preRestore, restoreBody.preRestore);
+      assert.ok(
+        list.snapshots.some((snapshot) => snapshot.id === target.id)
+      );
+      const preDetail = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, preRestore.id)
+      );
+      assert.equal(preDetail.snapshot.kind, "pre-restore");
+      const preById = new Map(
+        preDetail.scene.elements.map((element) => [element.id, element])
+      );
+      assert.equal(preDetail.scene.elements.length, 2);
+      assert.equal(preById.get("keep")?.version, 3);
+      assert.equal(preById.get("keep")?.x, 99);
+      assert.equal(preById.get("added")?.version, 1);
+      assert.equal(preById.get("added")?.x, 5);
+
+      // A stale client-style elementChange with old versions must not win.
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("keep", { version: 3, x: 999, versionNonce: 1 }),
+          makeElement("added", { version: 1, x: 5 }),
+        ],
+      });
+      await a.expectNoMessage(
+        (message) => message.type === "elementChange" || message.type === "error",
+        400
+      );
+      await b.expectNoMessage(
+        (message) => message.type === "elementChange",
+        400
+      );
+      const c = track(await connect(port, room));
+      const setupC = await requestSetup(c);
+      assert.equal(setupC.revision, 3);
+      const cById = new Map(
+        setupC.data.map((element) => [element.id, element])
+      );
+      assert.equal(cById.get("keep")?.version, 4);
+      assert.equal(cById.get("keep")?.x, 10);
+      assert.equal(cById.get("keep")?.isDeleted, false);
+      assert.equal(cById.get("added")?.isDeleted, true);
+      assert.equal(cById.get("added")?.version, 2);
+
+      // Restoring a snapshot captured before an element was deleted brings
+      // that element back as a live element with a winning version.
+      const resurrectRoom = uniqueRoom("snap-resurrect");
+      const d = track(await connect(port, resurrectRoom));
+      await requestSetup(d);
+      const dHasId =
+        (id: string, options: { revision?: number; isDeleted?: boolean } = {}) =>
+        (message: WireServerMessage): boolean =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) =>
+              element.id === id &&
+              (options.revision === undefined ||
+                message.revision === options.revision) &&
+              (options.isDeleted === undefined ||
+                element.isDeleted === options.isDeleted)
+          );
+      d.sendJson({
+        type: "elementChange",
+        data: [makeElement("reborn", { version: 1, x: 1 })],
+      });
+      await d.nextMessage(dHasId("reborn", { revision: 1 }));
+      const resurrectCreate = await createSnapshot(resurrectRoom, {
+        name: "Before delete",
+      });
+      assert.equal(resurrectCreate.status, 201);
+      const resurrectTarget = (
+        await readJson<SnapshotCreateBody>(resurrectCreate)
+      ).snapshot;
+      await nextSnapshotsMessage(
+        d,
+        (message) => message.snapshotId === resurrectTarget.id
+      );
+
+      d.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("reborn", {
+            version: 2,
+            isDeleted: true,
+            versionNonce: 1,
+          }),
+        ],
+      });
+      await d.nextMessage(
+        dHasId("reborn", { revision: 2, isDeleted: true })
+      );
+      const resurrectRestore = await restoreSnapshot(
+        resurrectRoom,
+        resurrectTarget.id,
+        {}
+      );
+      assert.equal(resurrectRestore.status, 200);
+      const resurrectBody = await readJson<SnapshotRestoreBody>(
+        resurrectRestore
+      );
+      assert.equal(resurrectBody.preRestore.elementCount, 0);
+      assert.equal(resurrectBody.revision, 3);
+      const rebornMsg = await d.nextMessage(
+        dHasId("reborn", { revision: 3, isDeleted: false })
+      );
+      assert.equal(rebornMsg.type, "elementChange");
+      if (rebornMsg.type === "elementChange") {
+        const reborn = rebornMsg.data.find(
+          (element) => element.id === "reborn"
+        );
+        assert.equal(reborn?.isDeleted, false);
+        assert.equal(reborn?.version, 3);
+        assert.equal(reborn?.x, 1);
+      }
+      const rebornRestored = await nextSnapshotsMessage(
+        d,
+        (message) =>
+          message.reason === "restored" &&
+          message.snapshotId === resurrectTarget.id
+      );
+      assert.equal(rebornRestored.by, null);
+      const preRestoreDetail = await readJson<SnapshotDetailBody>(
+        await getSnapshot(resurrectRoom, resurrectBody.preRestore.id)
+      );
+      assert.equal(preRestoreDetail.scene.elements.length, 0);
+      const e = track(await connect(port, resurrectRoom));
+      const setupE = await requestSetup(e);
+      assert.equal(
+        setupE.data.find((element) => element.id === "reborn")?.isDeleted,
+        false
+      );
+      assert.ok(server.output().includes('"event":"snapshot.restore"'));
+    },
+  },
+  {
+    name: "snapshot manual limit 409, pin conversion limit, and per-IP snapshot rate limit 429",
+    run: async () => {
+      const rateRoom = uniqueRoom("snap-rate");
+      for (let index = 0; index < 30; index += 1) {
+        const response = await createSnapshot(rateRoom, {});
+        assert.equal(response.status, 201);
+        await response.arrayBuffer();
+      }
+      const limited = await createSnapshot(rateRoom, {});
+      assert.equal(limited.status, 429);
+      const limitedBody = await readJson<{
+        code: string;
+        retryAfterSeconds: number;
+      }>(limited);
+      assert.equal(limitedBody.code, "RATE_LIMITED");
+      assert.ok(limitedBody.retryAfterSeconds >= 1);
+      assert.equal(
+        limited.headers.get("retry-after"),
+        String(limitedBody.retryAfterSeconds)
+      );
+
+      const limitRoom = uniqueRoom("snap-limit");
+      for (let index = 0; index < 50; index += 1) {
+        const response = await createSnapshot(
+          limitRoom,
+          { name: `m${index}` },
+          { clientIp: `10.20.${Math.floor(index / 25)}.${(index % 25) + 1}` }
+        );
+        assert.equal(response.status, 201);
+        await response.arrayBuffer();
+      }
+      const overflow = await createSnapshot(
+        limitRoom,
+        { name: "m50" },
+        { clientIp: "10.20.9.9" }
+      );
+      assert.equal(overflow.status, 409);
+      assert.equal(
+        (await readJson<{ code: string }>(overflow)).code,
+        "SNAPSHOT_LIMIT"
+      );
+
+      const beforeEdit = await readJson<SnapshotListBody>(
+        await listSnapshots(limitRoom, { clientIp: "10.20.9.10" })
+      );
+      assert.equal(beforeEdit.snapshots.length, 50);
+      assert.equal(
+        beforeEdit.snapshots.filter((snapshot) => snapshot.kind === "manual")
+          .length,
+        50
+      );
+
+      const socket = track(await connect(port, limitRoom));
+      await requestSetup(socket);
+      socket.sendJson({
+        type: "elementChange",
+        data: [makeElement("limit-el", { version: 1 })],
+      });
+      const change = await socket.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "limit-el")
+      );
+      assert.equal(change.type, "elementChange");
+
+      await sleep(AUTO_SNAPSHOT_SETTLE_WAIT_MS);
+      const afterEdit = await readJson<SnapshotListBody>(
+        await listSnapshots(limitRoom, { clientIp: "10.20.9.11" })
+      );
+      const autoSummary = afterEdit.snapshots.find(
+        (snapshot) => snapshot.kind === "auto"
+      );
+      assert.ok(autoSummary);
+      assert.equal(autoSummary.kind, "auto");
+      assert.equal(afterEdit.snapshots.length, 51);
+
+      const pinBlocked = await renameSnapshot(
+        limitRoom,
+        autoSummary.id,
+        "Pin",
+        { clientIp: "10.20.9.12" }
+      );
+      assert.equal(pinBlocked.status, 409);
+      assert.equal(
+        (await readJson<{ code: string }>(pinBlocked)).code,
+        "SNAPSHOT_LIMIT"
+      );
+      const stillAuto = await readJson<SnapshotDetailBody>(
+        await getSnapshot(limitRoom, autoSummary.id, {
+          clientIp: "10.20.9.13",
+        })
+      );
+      assert.equal(stillAuto.snapshot.kind, "auto");
+      assert.equal(stillAuto.snapshot.name, null);
+
+      const manualToDelete = afterEdit.snapshots.find(
+        (snapshot) => snapshot.kind === "manual"
+      );
+      assert.ok(manualToDelete);
+      const deleted = await deleteSnapshot(limitRoom, manualToDelete.id, {
+        clientIp: "10.20.9.14",
+      });
+      assert.equal(deleted.status, 204);
+
+      const pinned = await renameSnapshot(limitRoom, autoSummary.id, "Pinned", {
+        clientIp: "10.20.9.15",
+      });
+      assert.equal(pinned.status, 200);
+      const pinnedSnapshot = (await readJson<SnapshotCreateBody>(pinned))
+        .snapshot;
+      assert.equal(pinnedSnapshot.kind, "manual");
+      assert.equal(pinnedSnapshot.name, "Pinned");
+
+      const finalList = await readJson<SnapshotListBody>(
+        await listSnapshots(limitRoom, { clientIp: "10.20.9.16" })
+      );
+      assert.equal(
+        finalList.snapshots.filter((snapshot) => snapshot.kind === "manual")
+          .length,
+        50
+      );
+      assert.equal(
+        finalList.snapshots.find((snapshot) => snapshot.id === autoSummary.id)
+          ?.kind,
+        "manual"
+      );
+    },
+  },
+  {
+    name: "snapshot restore enforces the scene size cap with 413 SCENE_TOO_LARGE and no change",
+    run: async () => {
+      const room = uniqueRoom("snap-cap");
+      const a = track(await connect(port, room));
+      await requestSetup(a);
+      const bigA = {
+        ...makeElement("cap-a", { version: 1 }),
+        payload: "A".repeat(280 * 1024),
+      };
+      a.sendJson({ type: "elementChange", data: [bigA] });
+      const first = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "cap-a")
+      );
+      assert.equal(first.type, "elementChange");
+      await sleep(AUTO_SNAPSHOT_SETTLE_WAIT_MS);
+      const capList = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      const capSnapshot = capList.snapshots.find(
+        (snapshot) => snapshot.kind === "auto"
+      );
+      assert.ok(capSnapshot);
+
+      const bigB = {
+        ...makeElement("cap-b", { version: 1 }),
+        payload: "B".repeat(280 * 1024),
+      };
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("cap-a", { version: 2, isDeleted: true }),
+          bigB,
+        ],
+      });
+      const second = await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "cap-b")
+      );
+      assert.equal(second.type, "elementChange");
+      if (second.type !== "elementChange") {
+        return;
+      }
+      const currentRevision = second.revision;
+
+      const restoreRes = await restoreSnapshot(room, capSnapshot.id, {
+        by: "Cap",
+      });
+      assert.equal(restoreRes.status, 413);
+      assert.equal(
+        (await readJson<{ code: string }>(restoreRes)).code,
+        "SCENE_TOO_LARGE"
+      );
+      await a.expectNoMessage(
+        (message) =>
+          message.type === "elementChange" ||
+          message.type === "snapshots" ||
+          message.type === "error",
+        300
+      );
+
+      const list = await readJson<SnapshotListBody>(await listSnapshots(room));
+      assert.equal(
+        list.snapshots.some((snapshot) => snapshot.kind === "pre-restore"),
+        false
+      );
+      const c = track(await connect(port, room));
+      const setup = await requestSetup(c);
+      assert.equal(setup.revision, currentRevision);
+      const byId = new Map(setup.data.map((element) => [element.id, element]));
+      assert.equal(byId.get("cap-b")?.isDeleted, false);
+      assert.equal(byId.get("cap-a")?.isDeleted, true);
+    },
+  },
+  {
+    name: "snapshot auth in protected and link-only rooms and broadcasts skip unauthorized sockets",
+    run: async () => {
+      const protectedRoom = uniqueRoom("snap-auth-protected");
+      const pass = "snapshot protected pass";
+      assert.equal((await setAuth(protectedRoom, pass)).status, 200);
+      const viewToken = (
+        await readJson<{ token: string }>(
+          await createLink(protectedRoom, "view", pass)
+        )
+      ).token;
+      const editToken = (
+        await readJson<{ token: string }>(
+          await createLink(protectedRoom, "edit", pass)
+        )
+      ).token;
+
+      const viewerSocket = track(await connect(port, protectedRoom));
+      const viewerSetup = await requestSetup(viewerSocket);
+      assert.equal(viewerSetup.auth?.role, "viewer");
+
+      // View auth matches GET /meta: open on public viewing rooms.
+      assert.equal((await listSnapshots(protectedRoom)).status, 200);
+      assert.equal(
+        (await listSnapshots(protectedRoom, { bearer: viewToken })).status,
+        200
+      );
+
+      // Edit auth matches PUT /meta: editor credential required.
+      const noAuthCreate = await createSnapshot(protectedRoom, { name: "No" });
+      assert.equal(noAuthCreate.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noAuthCreate)).code,
+        "INVALID_TOKEN"
+      );
+      const viewCreate = await createSnapshot(
+        protectedRoom,
+        { name: "No" },
+        { bearer: viewToken }
+      );
+      assert.equal(viewCreate.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(viewCreate)).code,
+        "INVALID_TOKEN"
+      );
+
+      const editCreate = await createSnapshot(
+        protectedRoom,
+        { name: "By edit link", createdBy: "Ed" },
+        { bearer: editToken }
+      );
+      assert.equal(editCreate.status, 201);
+      const editSnapshot = (await readJson<SnapshotCreateBody>(editCreate))
+        .snapshot;
+      const editBroadcast = await nextSnapshotsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "created" &&
+          message.snapshotId === editSnapshot.id
+      );
+      assert.equal(editBroadcast.by, "Ed");
+
+      const passCreate = await createSnapshot(
+        protectedRoom,
+        { name: "By pass" },
+        { bearer: pass }
+      );
+      assert.equal(passCreate.status, 201);
+      const passSnapshot = (await readJson<SnapshotCreateBody>(passCreate))
+        .snapshot;
+      await nextSnapshotsMessage(
+        viewerSocket,
+        (message) => message.snapshotId === passSnapshot.id
+      );
+
+      assert.equal(
+        (await getSnapshot(protectedRoom, editSnapshot.id)).status,
+        200
+      );
+      assert.equal(
+        (
+          await getSnapshot(protectedRoom, editSnapshot.id, {
+            bearer: viewToken,
+          })
+        ).status,
+        200
+      );
+
+      const viewRename = await renameSnapshot(
+        protectedRoom,
+        editSnapshot.id,
+        "Nope",
+        { bearer: viewToken }
+      );
+      assert.equal(viewRename.status, 401);
+      const viewDelete = await deleteSnapshot(protectedRoom, editSnapshot.id, {
+        bearer: viewToken,
+      });
+      assert.equal(viewDelete.status, 401);
+      const viewRestore = await restoreSnapshot(
+        protectedRoom,
+        editSnapshot.id,
+        {},
+        { bearer: viewToken }
+      );
+      assert.equal(viewRestore.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(viewRestore)).code,
+        "INVALID_TOKEN"
+      );
+
+      const editRestore = await restoreSnapshot(
+        protectedRoom,
+        editSnapshot.id,
+        { by: "Ed" },
+        { bearer: editToken }
+      );
+      assert.equal(editRestore.status, 200);
+      const editRestoreBody = await readJson<SnapshotRestoreBody>(editRestore);
+      assert.equal(editRestoreBody.revision, 1);
+      const viewerSceneMsg = await viewerSocket.nextMessage(
+        (message) => message.type === "elementChange" && message.revision === 1
+      );
+      assert.equal(viewerSceneMsg.type, "elementChange");
+      const viewerRestoreMsg = await nextSnapshotsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "restored" &&
+          message.snapshotId === editSnapshot.id
+      );
+      assert.equal(viewerRestoreMsg.by, "Ed");
+
+      const linkRoom = uniqueRoom("snap-auth-link");
+      const linkPass = "snapshot link pass";
+      assert.equal((await setAuth(linkRoom, linkPass)).status, 200);
+      const linkViewToken = (
+        await readJson<{ token: string }>(
+          await createLink(linkRoom, "view", linkPass)
+        )
+      ).token;
+      const linkEditToken = (
+        await readJson<{ token: string }>(
+          await createLink(linkRoom, "edit", linkPass)
+        )
+      ).token;
+      const seedCreate = await createSnapshot(
+        linkRoom,
+        { name: "Seed" },
+        { bearer: linkEditToken }
+      );
+      assert.equal(seedCreate.status, 201);
+      const seedId = (await readJson<SnapshotCreateBody>(seedCreate)).snapshot
+        .id;
+      assert.equal((await setViewAccess(linkRoom, "link", linkPass)).status, 200);
+
+      const unauthorized = track(await connect(port, linkRoom));
+      const authorized = track(await connect(port, linkRoom));
+      authorized.sendJson({ type: "auth", linkToken: linkViewToken });
+      const authReply = await nextAuthState(authorized);
+      assert.equal(authReply.role, "viewer");
+      await requestSetup(authorized);
+
+      const noBearerList = await listSnapshots(linkRoom);
+      assert.equal(noBearerList.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noBearerList)).code,
+        "LINK_REQUIRED"
+      );
+      const wrongBearerList = await listSnapshots(linkRoom, {
+        bearer: "wrong-link-token",
+      });
+      assert.equal(wrongBearerList.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongBearerList)).code,
+        "INVALID_LINK"
+      );
+      const viewLinkList = await listSnapshots(linkRoom, {
+        bearer: linkViewToken,
+      });
+      assert.equal(viewLinkList.status, 200);
+      assert.equal(
+        (
+          await getSnapshot(linkRoom, seedId, { bearer: linkViewToken })
+        ).status,
+        200
+      );
+
+      const viewLinkCreate = await createSnapshot(
+        linkRoom,
+        { name: "Blocked" },
+        { bearer: linkViewToken }
+      );
+      assert.equal(viewLinkCreate.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(viewLinkCreate)).code,
+        "INVALID_TOKEN"
+      );
+      const viewLinkRename = await renameSnapshot(
+        linkRoom,
+        seedId,
+        "Blocked",
+        { bearer: linkViewToken }
+      );
+      assert.equal(viewLinkRename.status, 401);
+      const viewLinkDelete = await deleteSnapshot(linkRoom, seedId, {
+        bearer: linkViewToken,
+      });
+      assert.equal(viewLinkDelete.status, 401);
+      const viewLinkRestore = await restoreSnapshot(linkRoom, seedId, {}, {
+        bearer: linkViewToken,
+      });
+      assert.equal(viewLinkRestore.status, 401);
+
+      const linkEditCreate = await createSnapshot(
+        linkRoom,
+        { name: "By link" },
+        { bearer: linkEditToken }
+      );
+      assert.equal(linkEditCreate.status, 201);
+      const linkEditId = (await readJson<SnapshotCreateBody>(linkEditCreate))
+        .snapshot.id;
+      const authorizedCreateMsg = await nextSnapshotsMessage(
+        authorized,
+        (message) => message.snapshotId === linkEditId
+      );
+      assert.equal(authorizedCreateMsg.reason, "created");
+      await unauthorized.expectNoMessage(
+        (message) =>
+          message.type === "snapshots" ||
+          message.type === "elementChange" ||
+          message.type === "error",
+        400
+      );
+
+      const linkEditRestore = await restoreSnapshot(
+        linkRoom,
+        linkEditId,
+        { by: "Linker" },
+        { bearer: linkEditToken }
+      );
+      assert.equal(linkEditRestore.status, 200);
+      await authorized.nextMessage(
+        (message) => message.type === "elementChange"
+      );
+      const authorizedRestoreMsg = await nextSnapshotsMessage(
+        authorized,
+        (message) =>
+          message.reason === "restored" && message.snapshotId === linkEditId
+      );
+      assert.equal(authorizedRestoreMsg.by, "Linker");
+      await unauthorized.expectNoMessage(
+        (message) =>
+          message.type === "snapshots" || message.type === "elementChange",
+        400
+      );
+
+      const passLinkCreate = await createSnapshot(linkRoom, {}, { bearer: linkPass });
+      assert.equal(passLinkCreate.status, 201);
+      const passLinkId = (await readJson<SnapshotCreateBody>(passLinkCreate))
+        .snapshot.id;
+      await nextSnapshotsMessage(
+        authorized,
+        (message) => message.snapshotId === passLinkId
+      );
+      await unauthorized.expectNoMessage(
+        (message) => message.type === "snapshots",
+        300
+      );
+      unauthorized.close();
+      authorized.close();
+
+      // Unprotected link-only rooms: view-link resolves to editor (existing matrix).
+      const openLinkRoom = uniqueRoom("snap-open-link");
+      const openViewToken = (
+        await readJson<{ token: string }>(
+          await createLink(openLinkRoom, "view")
+        )
+      ).token;
+      assert.equal((await setViewAccess(openLinkRoom, "link")).status, 200);
+      assert.equal(
+        (await listSnapshots(openLinkRoom, { bearer: openViewToken })).status,
+        200
+      );
+      const openLinkCreate = await createSnapshot(
+        openLinkRoom,
+        { name: "View editor" },
+        { bearer: openViewToken }
+      );
+      assert.equal(openLinkCreate.status, 201);
+      const openLinkId = (await readJson<SnapshotCreateBody>(openLinkCreate))
+        .snapshot.id;
+      const openLinkRestore = await restoreSnapshot(
+        openLinkRoom,
+        openLinkId,
+        {},
+        { bearer: openViewToken }
+      );
+      assert.equal(openLinkRestore.status, 200);
+    },
+  },
+  {
+    name: "snapshots persist across restart and restore still converges after restart",
+    run: async () => {
+      const room = uniqueRoom("snap-persist");
+      const a = track(await connect(port, room));
+      await requestSetup(a);
+      a.sendJson({
+        type: "elementChange",
+        data: [makeElement("persist-snap", { version: 1, x: 10 })],
+      });
+      await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "persist-snap")
+      );
+
+      const createRes = await createSnapshot(room, {
+        name: "Persisted",
+        createdBy: "Alice",
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await readJson<SnapshotCreateBody>(createRes)).snapshot;
+      await nextSnapshotsMessage(
+        a,
+        (message) => message.snapshotId === created.id
+      );
+      const detailBefore = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, created.id)
+      );
+      assert.equal(detailBefore.scene.elements.length, 1);
+      assert.equal(detailBefore.scene.elements[0].version, 1);
+      assert.equal(detailBefore.scene.elements[0].x, 10);
+
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("persist-snap", {
+            version: 2,
+            x: 99,
+            versionNonce: 2,
+          }),
+        ],
+      });
+      await a.nextMessage(
+        (message) =>
+          message.type === "elementChange" && message.revision === 2
+      );
+
+      await restartServer();
+
+      const listAfter = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      const persisted = listAfter.snapshots.find(
+        (snapshot) => snapshot.id === created.id
+      );
+      assert.ok(persisted);
+      assert.deepEqual(persisted, created);
+      for (let index = 1; index < listAfter.snapshots.length; index += 1) {
+        assert.ok(
+          listAfter.snapshots[index - 1].createdAt >=
+            listAfter.snapshots[index].createdAt
+        );
+      }
+      const detailAfter = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, created.id)
+      );
+      assert.deepEqual(detailAfter, detailBefore);
+
+      const b = track(await connect(port, room));
+      const beforeSetup = await requestSetup(b);
+      assert.equal(beforeSetup.revision, 2);
+      assert.equal(
+        beforeSetup.data.find((element) => element.id === "persist-snap")?.x,
+        99
+      );
+
+      const restoreRes = await restoreSnapshot(room, created.id, {
+        by: "Restart",
+      });
+      assert.equal(restoreRes.status, 200);
+      const restoreBody = await readJson<SnapshotRestoreBody>(restoreRes);
+      assert.equal(restoreBody.revision, 3);
+      assert.equal(restoreBody.preRestore.kind, "pre-restore");
+      assert.equal(restoreBody.preRestore.createdBy, "Restart");
+      const restoredMsg = await b.nextMessage(
+        (message) => message.type === "elementChange" && message.revision === 3
+      );
+      assert.equal(restoredMsg.type, "elementChange");
+      if (restoredMsg.type === "elementChange") {
+        const element = restoredMsg.data.find(
+          (candidate) => candidate.id === "persist-snap"
+        );
+        assert.equal(element?.x, 10);
+        assert.equal(element?.version, 3);
+        assert.equal(element?.isDeleted, false);
+      }
+      const c = track(await connect(port, room));
+      const finalSetup = await requestSetup(c);
+      assert.equal(finalSetup.revision, 3);
+      assert.equal(
+        finalSetup.data.find((element) => element.id === "persist-snap")
+          ?.version,
+        3
       );
     },
   },

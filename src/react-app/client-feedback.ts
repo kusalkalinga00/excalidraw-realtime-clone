@@ -53,6 +53,7 @@ export const NOTICE_LIMITS = {
   accessNoticeAutoDismissMs: 10000,
   accessSuccessAutoDismissMs: 5000,
   shareLinkAutoDismissMs: 3000,
+  historyRestoredAutoDismissMs: 6000,
 } as const;
 
 export const noticeRole = (tone: NoticeTone): "status" | "alert" =>
@@ -170,6 +171,14 @@ export const createShareLinkCopiedNotice = (): ClientNotice => ({
   tone: "success",
   message: "Link copied",
   autoDismissMs: NOTICE_LIMITS.shareLinkAutoDismissMs,
+});
+
+/** Toast shown to everyone when someone in the room restores a version. */
+export const createVersionRestoredNotice = (message: string): ClientNotice => ({
+  id: "history:restored",
+  tone: "warning",
+  message,
+  autoDismissMs: NOTICE_LIMITS.historyRestoredAutoDismissMs,
 });
 
 export const createDownloadFailedNotice = (fileId?: string): ClientNotice => ({
