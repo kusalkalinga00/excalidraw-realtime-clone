@@ -461,3 +461,92 @@ export const mapHistoryError = (
   }
   return FALLBACK_BY_ACTION[action];
 };
+
+export type HistoryFocusTarget =
+  | { kind: "snapshot-entry"; snapshotId: string }
+  | { kind: "save-input" }
+  | { kind: "rename-input" }
+  | { kind: "restore-button" }
+  | { kind: "rename-button" }
+  | { kind: "delete-button" }
+  | { kind: "list-retry" };
+
+export type HistoryFocusSettlement =
+  | { action: "save"; outcome: "success"; createdSnapshotId: string }
+  | { action: "save"; outcome: "error" }
+  | { action: "restore"; outcome: "success" | "error" }
+  | { action: "rename"; outcome: "success" | "error" }
+  | {
+      action: "delete";
+      outcome: "success";
+      previousSnapshotIds: readonly string[];
+      deletedSnapshotId: string;
+    }
+  | { action: "delete"; outcome: "error" }
+  | {
+      action: "list-retry";
+      outcome: "success";
+      resultSnapshotIds: readonly string[];
+    }
+  | { action: "list-retry"; outcome: "error" };
+
+/** Neighbor entry to focus after deleting `removedId` from a newest-first list. */
+export const getAdjacentSnapshotId = (
+  snapshotIds: readonly string[],
+  removedId: string
+): string | null => {
+  const index = snapshotIds.indexOf(removedId);
+  if (index < 0) {
+    return snapshotIds[0] ?? null;
+  }
+  return snapshotIds[index + 1] ?? snapshotIds[index - 1] ?? null;
+};
+
+/**
+ * Focus policy for History panel actions whose trigger disables while busy,
+ * keeping keyboard focus inside the panel when the action settles:
+ * - save success focuses the newly created entry; failure returns to the name input;
+ * - restore returns to the "Restore this version" action on success and failure;
+ * - rename success returns to "Rename"; failure returns to the rename input;
+ * - delete success focuses the adjacent remaining entry (or the name input when
+ *   the list becomes empty); failure returns to "Delete";
+ * - list retry success focuses the first loaded entry (or the name input when
+ *   empty); failure returns to the retry button.
+ */
+export const getHistoryFocusTarget = (
+  settlement: HistoryFocusSettlement
+): HistoryFocusTarget => {
+  switch (settlement.action) {
+    case "save":
+      return settlement.outcome === "success"
+        ? { kind: "snapshot-entry", snapshotId: settlement.createdSnapshotId }
+        : { kind: "save-input" };
+    case "restore":
+      return { kind: "restore-button" };
+    case "rename":
+      return settlement.outcome === "success"
+        ? { kind: "rename-button" }
+        : { kind: "rename-input" };
+    case "delete": {
+      if (settlement.outcome === "error") {
+        return { kind: "delete-button" };
+      }
+      const adjacentId = getAdjacentSnapshotId(
+        settlement.previousSnapshotIds,
+        settlement.deletedSnapshotId
+      );
+      return adjacentId
+        ? { kind: "snapshot-entry", snapshotId: adjacentId }
+        : { kind: "save-input" };
+    }
+    case "list-retry": {
+      if (settlement.outcome === "error") {
+        return { kind: "list-retry" };
+      }
+      const firstId = settlement.resultSnapshotIds[0];
+      return firstId
+        ? { kind: "snapshot-entry", snapshotId: firstId }
+        : { kind: "save-input" };
+    }
+  }
+};
