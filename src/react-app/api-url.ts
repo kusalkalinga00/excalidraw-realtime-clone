@@ -100,6 +100,49 @@ export const buildWebSocketUrl = (
     id
   )}`;
 
+export const buildHealthUrl = (
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string => buildApiUrl("/api/health", apiUrl, locationLike);
+
+export const buildMagicLinkUrl = (
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string => buildApiUrl("/api/auth/magic-link", apiUrl, locationLike);
+
+export const buildLogoutUrl = (
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string => buildApiUrl("/api/auth/logout", apiUrl, locationLike);
+
+export const buildMeUrl = (
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string => buildApiUrl("/api/me", apiUrl, locationLike);
+
+export const buildMeRoomsUrl = (
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string => buildApiUrl("/api/me/rooms", apiUrl, locationLike);
+
+export const buildMeRoomUrl = (
+  roomId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(`/api/me/rooms/${encodeURIComponent(roomId)}`, apiUrl, locationLike);
+
+export const buildMeRoomVisitUrl = (
+  roomId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/me/rooms/${encodeURIComponent(roomId)}/visit`,
+    apiUrl,
+    locationLike
+  );
+
 export const buildRoomAuthUrl = (
   roomId: string,
   apiUrl?: string,

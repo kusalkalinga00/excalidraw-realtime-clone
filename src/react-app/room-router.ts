@@ -90,3 +90,13 @@ export const roomRouterRewrite = {
 /** Decode a route `$drawId` param produced under `roomRouterRewrite`. */
 export const decodeRoomIdParam = (param: string): string =>
   safeDecodeURIComponent(safeDecodeURIComponent(param));
+
+/**
+ * TanStack Router decodes `?`, `#`, and spaces inside built path params before
+ * constructing the URL, so pre-encode the id for `/excalidraw/$drawId` links;
+ * the router's room URL rewrite (and `decodeRoomIdParam`) then round-trip it
+ * to the original room id.
+ */
+export const roomRouteParams = (roomId: string): { drawId: string } => ({
+  drawId: encodeURIComponent(roomId),
+});

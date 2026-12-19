@@ -66,6 +66,8 @@ import {
   getRemoteCollaboratorProfile,
   type DisplayNameChangeDetail,
 } from "../presence";
+import { useAccount } from "../account-context";
+import { resolvePresenceDisplayName } from "../account-state";
 import {
   INITIAL_ROOM_ACCESS,
   canEditRoom,
@@ -80,6 +82,7 @@ import {
   type RoomAccessState,
 } from "../room-access";
 import {
+  buildRoomPath,
   consumeLinkFragment,
   getCreatedRoomLinks,
   getStoredLinkKind,
@@ -299,8 +302,19 @@ const ExcalidrawComponent = () => {
   const navigate = useNavigate();
 
   const [userId] = useState<string>(() => getTabUserId());
-  const [displayName, setDisplayNameState] = useState<string | null>(() =>
-    getDisplayName()
+  const account = useAccount();
+  const [localDisplayName, setLocalDisplayNameState] = useState<string | null>(
+    () => getDisplayName()
+  );
+  // Signed-in accounts use their saved display name (null → derived Guest
+  // name); signed-out and accounts-disabled users keep the local fallback.
+  const displayName = resolvePresenceDisplayName(
+    {
+      enabled: account.enabled,
+      status: account.status,
+      user: account.user,
+    },
+    localDisplayName
   );
   const displayNameRef = useRef(displayName);
   displayNameRef.current = displayName;
@@ -2130,9 +2144,9 @@ const ExcalidrawComponent = () => {
     const handleDisplayNameChange = (event: Event) => {
       const detail = (event as CustomEvent<DisplayNameChangeDetail>).detail;
       if (detail && typeof detail === "object" && "name" in detail) {
-        setDisplayNameState(detail.name ?? null);
+        setLocalDisplayNameState(detail.name ?? null);
       } else {
-        setDisplayNameState(getDisplayName());
+        setLocalDisplayNameState(getDisplayName());
       }
     };
     window.addEventListener(DISPLAY_NAME_CHANGE_EVENT, handleDisplayNameChange);
@@ -2658,7 +2672,11 @@ const ExcalidrawComponent = () => {
           onSetPassphrase={handleSetPassphrase}
           onRemovePassphrase={handleRemovePassphrase}
         />
-        <DisplayNameControl userId={userId} displayName={displayName} />
+        <DisplayNameControl
+          userId={userId}
+          displayName={displayName}
+          signInNext={buildRoomPath(drawId)}
+        />
         <ShareDialog
           roomId={drawId}
           access={access}

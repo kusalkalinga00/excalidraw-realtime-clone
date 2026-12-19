@@ -1539,6 +1539,62 @@
   background: #1d4ed8;
 }
 
+.excal-client-display-name__account {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.excal-client-display-name__account-text {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.excal-client-display-name__account-text strong {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.excal-client-display-name__account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.excal-client-display-name__account-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid rgba(147, 197, 253, 0.4);
+  border-radius: 8px;
+  background: rgba(59, 130, 246, 0.18);
+  color: #dbeafe;
+  font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  overflow-wrap: anywhere;
+}
+
+.excal-client-display-name__account-link:hover {
+  background: rgba(59, 130, 246, 0.3);
+}
+
+.excal-client-display-name__account-link:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
 .excal-client-loading {
   position: fixed;
   inset: 0;

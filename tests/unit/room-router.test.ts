@@ -7,6 +7,7 @@ import {
   rewriteRouterUrlInput,
   rewriteRouterUrlOutput,
   roomIdFromRoomPath,
+  roomRouteParams,
   roomRouterRewrite,
 } from "../../src/react-app/room-router";
 import { PROTOCOL_LIMITS } from "../../src/types/event.schema";
@@ -200,5 +201,14 @@ describe("decodeRoomIdParam", () => {
   test("does not throw on malformed escape sequences", () => {
     expect(decodeRoomIdParam("a%25ZZb")).toBe("a%ZZb");
     expect(decodeRoomIdParam("a%ZZb")).toBe("a%ZZb");
+  });
+});
+
+describe("roomRouteParams", () => {
+  test("pre-encodes room ids for the typed room route", () => {
+    expect(roomRouteParams("room-1")).toEqual({ drawId: "room-1" });
+    expect(roomRouteParams("a?b#c/d e")).toEqual({
+      drawId: "a%3Fb%23c%2Fd%20e",
+    });
   });
 });

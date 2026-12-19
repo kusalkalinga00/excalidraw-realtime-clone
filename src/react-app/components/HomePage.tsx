@@ -9,76 +9,20 @@ import {
   type RecentRoom,
 } from "../recent-rooms";
 import { parseShareLinkInput, setStoredLinkToken } from "../link-tokens";
+import { roomRouteParams } from "../room-router";
+import { useAccount } from "../account-context";
+import { createDashboardRoom } from "../account-api";
+import AccountMenu from "./AccountMenu";
+import BrandMark from "./BrandMark";
+import {
+  formatRelativeTime,
+  safeExactTime,
+  safeIsoTime,
+} from "../relative-time";
 import "./home.css";
+import "./account.css";
 
 const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
-
-const formatRelativeTime = (timestamp: number, now: number): string => {
-  const elapsed = Math.max(0, now - timestamp);
-  if (elapsed < MINUTE_MS) {
-    return "just now";
-  }
-  if (elapsed < HOUR_MS) {
-    return `${Math.floor(elapsed / MINUTE_MS)}m ago`;
-  }
-  if (elapsed < DAY_MS) {
-    return `${Math.floor(elapsed / HOUR_MS)}h ago`;
-  }
-  if (elapsed < 7 * DAY_MS) {
-    return `${Math.floor(elapsed / DAY_MS)}d ago`;
-  }
-  const date = new Date(timestamp);
-  const options: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
-  if (date.getFullYear() !== new Date(now).getFullYear()) {
-    options.year = "numeric";
-  }
-  return date.toLocaleDateString(undefined, options);
-};
-
-const safeIsoTime = (timestamp: number): string | undefined => {
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
-};
-
-const safeExactTime = (timestamp: number): string | undefined => {
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString();
-};
-
-/**
- * TanStack Router decodes `?`, `#`, and spaces inside built path params before
- * constructing the URL, so pre-encode the id; the router's room URL rewrite
- * (and `decodeRoomIdParam`) then round-trip it to the original room id.
- */
-const roomRouteParams = (roomId: string) => ({
-  drawId: encodeURIComponent(roomId),
-});
-
-const BrandMark = () => (
-  <svg
-    className="home-brand-mark"
-    viewBox="0 0 64 64"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <defs>
-      <linearGradient id="home-brand-gradient" x1="8" y1="6" x2="56" y2="58">
-        <stop offset="0" stopColor="#6366f1" />
-        <stop offset="1" stopColor="#7c3aed" />
-      </linearGradient>
-    </defs>
-    <rect width="64" height="64" rx="16" fill="url(#home-brand-gradient)" />
-    <g transform="rotate(45 32 32)">
-      <rect x="24" y="9" width="16" height="7" rx="2.5" fill="#fbbf24" />
-      <rect x="24" y="15" width="16" height="27" rx="1.5" fill="#ffffff" />
-      <rect x="27" y="16" width="3" height="25" rx="1.5" fill="#c7d2fe" />
-      <polygon points="24,42 40,42 32,54" fill="#fde68a" />
-      <polygon points="28.6,49 35.4,49 32,54" fill="#1e1b4b" />
-    </g>
-  </svg>
-);
 
 const PlusIcon = () => (
   <svg
@@ -99,6 +43,7 @@ const PlusIcon = () => (
 
 const HomePage = () => {
   const navigate = useNavigate();
+  const account = useAccount();
   const errorId = useId();
   const hintId = useId();
   const inputId = useId();
@@ -109,6 +54,7 @@ const HomePage = () => {
   const [joinValue, setJoinValue] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [creatingRoom, setCreatingRoom] = useState(false);
 
   useEffect(() => {
     document.title = "Excalidraw Realtime";
@@ -124,10 +70,26 @@ const HomePage = () => {
     setNow(Date.now());
   };
 
-  const handleNewRoom = () => {
+  const handleNewRoom = async () => {
+    if (creatingRoom) {
+      return;
+    }
+    const roomId = generateRoomId();
+    if (account.enabled && account.status === "signed-in") {
+      // Claim the room for the dashboard first (best-effort): failures never
+      // block opening the room.
+      setCreatingRoom(true);
+      try {
+        await createDashboardRoom({ roomId });
+      } catch {
+        // Ignore claim failures; the room still opens anonymously.
+      } finally {
+        setCreatingRoom(false);
+      }
+    }
     navigate({
       to: "/excalidraw/$drawId",
-      params: roomRouteParams(generateRoomId()),
+      params: roomRouteParams(roomId),
     });
   };
 
@@ -170,10 +132,30 @@ const HomePage = () => {
             <BrandMark />
             <span className="home-brand-name">Realtime whiteboard</span>
           </span>
-          <span className="home-pill">
-            <span className="home-pill-dot" aria-hidden="true" />
-            Live sync
-          </span>
+          <div className="home-topbar-right">
+            <span className="home-pill">
+              <span className="home-pill-dot" aria-hidden="true" />
+              Live sync
+            </span>
+            {account.enabled ? (
+              account.status === "signed-in" ? (
+                <div className="home-account">
+                  <Link to="/dashboard" className="account-link">
+                    Dashboard
+                  </Link>
+                  <AccountMenu />
+                </div>
+              ) : (
+                <Link
+                  to="/login"
+                  search={{ next: "/" }}
+                  className="account-link account-link--primary"
+                >
+                  Sign in
+                </Link>
+              )
+            ) : null}
+          </div>
         </header>
 
         <section className="home-hero" aria-labelledby="home-title">
@@ -197,10 +179,14 @@ const HomePage = () => {
             <button
               type="button"
               className="home-button home-button--primary"
-              onClick={handleNewRoom}
+              onClick={() => {
+                void handleNewRoom();
+              }}
+              disabled={creatingRoom}
+              aria-busy={creatingRoom || undefined}
             >
               <PlusIcon />
-              New room
+              {creatingRoom ? "Opening…" : "New room"}
             </button>
           </div>
 
