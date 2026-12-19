@@ -308,12 +308,13 @@ const DashboardPage = () => {
     setRoomFeedback(room.roomId, null);
   };
 
-  const cancelConfirm = () => {
+  const cancelConfirm = (roomId: string) => {
     if (pending?.action === "delete") {
       return;
     }
     setConfirmingRoomId(null);
     setReleaseOwnership(false);
+    setRoomFeedback(roomId, null);
   };
 
   const handleDeleteRoom = async (room: DashboardRoom) => {
@@ -440,7 +441,7 @@ const DashboardPage = () => {
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                cancelConfirm();
+                cancelConfirm(room.roomId);
               }
             }}
           >
@@ -479,7 +480,7 @@ const DashboardPage = () => {
               <button
                 type="button"
                 className="dashboard-action"
-                onClick={cancelConfirm}
+                onClick={() => cancelConfirm(room.roomId)}
                 disabled={isDeleting}
               >
                 Cancel
