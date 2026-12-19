@@ -7320,6 +7320,174 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "comments persist across restart with author keys, resolved state and element-anchor index intact",
+    run: async () => {
+      const room = uniqueRoom("comments-restart");
+      const socket = track(await connect(port, room));
+      await requestSetup(socket);
+      socket.sendJson({
+        type: "elementChange",
+        data: [makeElement("persist-el", { version: 1, x: 50, y: 60 })],
+      });
+      await socket.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "persist-el")
+      );
+
+      const anchored = await createTestCommentThread(room, {
+        anchor: { x: 5, y: 7, elementId: "persist-el" },
+        body: "Persisted root",
+        authorName: "Alice",
+      });
+      await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "created" && message.threadId === anchored.id
+      );
+      const replyRes = await replyComment(
+        room,
+        anchored.id,
+        { body: "Persisted reply", authorName: "Bob" },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(replyRes.status, 201);
+      await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "replied" && message.threadId === anchored.id
+      );
+      const resolveRes = await patchCommentThread(
+        room,
+        anchored.id,
+        { resolved: true },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(resolveRes.status, 200);
+      const resolvedThread = await readCommentThread(resolveRes);
+      assert.equal(resolvedThread.resolved, true);
+      assert.equal(resolvedThread.resolvedBy, "Alice");
+      await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "resolved" && message.threadId === anchored.id
+      );
+      const absolute = await createTestCommentThread(room, {
+        anchor: { x: 777, y: 888, elementId: null },
+        body: "Persisted absolute",
+        authorName: "Bob",
+        request: { commentKey: COMMENT_KEY_B },
+      });
+      await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "created" && message.threadId === absolute.id
+      );
+
+      const beforeText = await (
+        await listComments(room)
+      ).text();
+      assert.ok(!beforeText.includes("authorKeyHash"));
+      const beforeRestart = JSON.parse(beforeText) as {
+        threads: CommentThread[];
+      };
+      assert.equal(beforeRestart.threads.length, 2);
+
+      await restartServer();
+
+      const afterText = await (await listComments(room)).text();
+      assert.ok(!afterText.includes("authorKeyHash"));
+      const afterRestart = JSON.parse(afterText) as {
+        threads: CommentThread[];
+      };
+      assert.deepEqual(afterRestart, beforeRestart);
+
+      const fresh = track(await connect(port, room));
+      const setup = await requestSetup(fresh);
+      assert.ok(
+        setup.data.some(
+          (element) =>
+            element.id === "persist-el" &&
+            element.isDeleted === false &&
+            element.version === 1
+        )
+      );
+
+      // Author-key enforcement still works against persisted comment hashes.
+      const wrongKeyEdit = await patchComment(
+        room,
+        anchored.id,
+        anchored.comments[0].id,
+        { body: "Wrong key after restart" },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(wrongKeyEdit.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongKeyEdit)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+      const rightKeyEdit = await patchComment(
+        room,
+        anchored.id,
+        anchored.comments[0].id,
+        { body: "Edited after restart" },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(rightKeyEdit.status, 200);
+      const editedAfterRestart = await readCommentThread(rightKeyEdit);
+      assert.equal(
+        editedAfterRestart.comments[0].body,
+        "Edited after restart"
+      );
+      assert.equal(typeof editedAfterRestart.comments[0].editedAt, "number");
+      const editBroadcast = await nextCommentsMessage(
+        fresh,
+        (message) =>
+          message.reason === "edited" && message.threadId === anchored.id
+      );
+      assert.deepEqual(editBroadcast.thread, editedAfterRestart);
+
+      // Deleting the element after restart still detaches the persisted anchor
+      // (element-id index was rebuilt from storage on load).
+      fresh.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("persist-el", {
+            version: 2,
+            x: 50,
+            y: 60,
+            isDeleted: true,
+          }),
+        ],
+      });
+      await fresh.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) =>
+              element.id === "persist-el" && element.isDeleted === true
+          )
+      );
+      const moved = await nextCommentsMessage(
+        fresh,
+        (message) =>
+          message.reason === "moved" && message.threadId === anchored.id
+      );
+      assert.deepEqual(moved.thread?.anchor, {
+        x: 55,
+        y: 67,
+        elementId: null,
+      });
+      const finalList = await readJson<{ threads: CommentThread[] }>(
+        await listComments(room)
+      );
+      assert.deepEqual(
+        finalList.threads.find((thread) => thread.id === anchored.id)?.anchor,
+        { x: 55, y: 67, elementId: null }
+      );
+    },
+  },
+  {
     name: "accounts: magic-link auth, sessions, dashboard rooms, owner grants, rate limits, and forged headers",
     run: async () => {
       // Unique per run: local D1 state can persist between runs.
