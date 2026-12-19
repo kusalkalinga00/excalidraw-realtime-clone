@@ -625,96 +625,72 @@ describe("client feedback overlay layout", () => {
     );
   });
 
-  test("slides chip matches HUD chips, fits 375px, and the panel is accessible and scroll-safe", () => {
-    const wrapper = ruleBody(".excal-client-slides");
-    expect(wrapper).toContain("position: relative");
-    expect(wrapper).toContain("pointer-events: auto");
+  test("slides panel uses shadcn, useTheme, AlertDialog confirm, and fits 375px", () => {
+    expect(css).not.toContain("excal-client-slides");
 
-    const chip = ruleBody(".excal-client-slides__chip");
-    expect(chip).toContain("min-height: 24px");
-    expect(chip).toContain("padding: 4px 10px");
-    expect(chip).toContain("pointer-events: auto");
-    expect(chip).toContain("cursor: pointer");
-    expect(chip).toContain("touch-action: manipulation");
-    expect(ruleBody(".excal-client-slides__chip:focus-visible")).toContain(
-      "outline"
-    );
-    expect(ruleBody(".excal-client-slides__chip--active")).toContain(
-      "rgba(251, 191, 36"
-    );
-    expect(ruleBody(".excal-client-slides__count")).toContain(
-      "border-radius: 999px"
-    );
-    expect(ruleBody(".excal-client-slides__sr-only")).toContain(
-      "clip: rect(0, 0, 0, 0)"
-    );
+    const source = readComponent("SlidesPanel.tsx");
+    expect(source).toContain('from "@/components/ui/alert-dialog"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain('from "@/components/ui/input"');
+    expect(source).toContain('from "@/components/ui/label"');
+    expect(source).toContain('from "@/components/ui/scroll-area"');
+    expect(source).toContain('from "@/theme-context"');
+    expect(source).toContain('from "./SidePanel"');
+    expect(source).toContain("useTheme() === \"dark\"");
+    expect(source).not.toContain("prefers-color-scheme");
+    expect(source).not.toContain("excal-client-slides");
+    expect(source).not.toContain("client-feedback.css");
 
-    const narrowChip = ruleBody(".excal-client-slides__chip", narrowBlock);
-    expect(narrowChip).toContain("min-height: 20px");
-    expect(narrowChip).toContain("padding: 2px 8px");
-    expect(narrowChip).toContain("font-size: 11px");
-    expect(ruleBody(".excal-client-slides", narrowBlock)).toContain(
-      "flex: 0 0 auto"
-    );
-    expect(ruleBody(".excal-client-slides__icon", narrowBlock)).toContain(
-      "width: 11px"
-    );
-    expect(ruleBody(".excal-client-slides__count", narrowBlock)).toContain(
-      "min-width: 14px"
-    );
+    // HUD chip matches the shared shadcn pill and drops its label below 480px.
+    expect(source).toContain("min-h-6 gap-1.5 rounded-full");
+    expect(source).toContain("max-[1080px]:min-h-5");
+    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain("data-[active=true]:border-primary/50");
+    expect(source).toContain("focus-visible:ring-[3px]");
+    expect(source).toContain('className="sr-only"');
 
-    const compactChip = ruleBody(".excal-client-slides__chip", compactBlock);
-    expect(compactChip).toContain("padding: 2px 6px");
-    expect(compactChip).toContain("gap: 3px");
-    expect(compactBlock).toContain(".excal-client-slides__chip-label");
-    expect(ruleBody(".excal-client-slides__count", compactBlock)).toContain(
-      "min-width: 13px"
-    );
+    // Desktop docked / compact full-width shell with scrollable body.
+    expect(source).toContain("<SidePanel");
+    expect(source).toContain("panelRef={dialogRef}");
+    expect(source).toContain("<ScrollArea");
+    expect(source).toContain('data-slides-panel="true"');
+    expect(source).toContain("wrap-anywhere");
+    expect(source).toContain("truncate");
+    expect(source).toContain("max-[640px]:h-10");
+    expect(source).toContain("max-[640px]:w-24");
 
-    const panel = ruleBody(".excal-client-slides__panel");
-    expect(panel).toContain("position: fixed");
-    expect(panel).toContain("top: 0");
-    expect(panel).toContain("right: 0");
-    expect(panel).toContain("bottom: 0");
-    expect(panel).toContain("width: min(390px, 100vw)");
-    expect(panel).toContain("pointer-events: auto");
-    expect(panel).toContain("z-index: 35");
-    expect(ruleBody(".excal-client-slides__body")).toContain("overflow-y: auto");
-    expect(ruleBody(".excal-client-slides__body")).toContain(
-      "overscroll-behavior: contain"
-    );
-    expect(ruleBody(".excal-client-slides__input")).toContain("font: 400 16px");
-    expect(ruleBody(".excal-client-slides__input")).toContain(
-      "min-height: 40px"
-    );
-    expect(ruleBody(".excal-client-slides__button")).toContain(
-      "min-height: 36px"
-    );
-    expect(ruleBody(".excal-client-slides__button--danger")).toContain(
-      "rgba(248, 113, 113"
-    );
-    expect(ruleBody(".excal-client-slides__error")).toContain(
-      "overflow-wrap: anywhere"
-    );
-    expect(ruleBody(".excal-client-slides__confirm")).toContain(
-      "flex-direction: column"
-    );
-    expect(ruleBody(".excal-client-slides__actions")).toContain("flex-wrap: wrap");
-    expect(ruleBody(".excal-client-slides__thumb")).toContain("aspect-ratio");
+    // Thumbnails, drag reorder and focus hooks stay data-attribute driven.
+    expect(source).toContain("aspect-video");
+    expect(source).toContain("[&_svg]:size-full");
+    expect(source).toContain("data-thumbnail-state={state}");
+    expect(source).toContain("data-slide-thumbnail={slide.id}");
+    expect(source).toContain("data-slide-id={slide.id}");
+    expect(source).toContain("data-slide-index={slide.index}");
+    expect(source).toContain('data-slide-select="true"');
+    expect(source).toContain('data-slide-action="move-up"');
+    expect(source).toContain('data-slide-action="move-down"');
+    expect(source).toContain('data-slide-action="rename"');
+    expect(source).toContain('data-slide-action="delete"');
+    expect(source).toContain('data-slide-add="true"');
+    expect(source).toContain("draggable={canEdit && !isRenaming}");
+    expect(source).toContain("onDragStart");
+    expect(source).toContain("onDrop");
+    expect(source).toContain("max-[640px]:w-24");
 
-    const compactPanel = ruleBody(".excal-client-slides__panel", compactBlock);
-    expect(compactPanel).toContain("left: 0");
-    expect(compactPanel).toContain("width: auto");
-    expect(compactPanel).toContain("max-width: 100vw");
-    expect(compactPanel).toContain("border-left: 0");
-    expect(ruleBody(".excal-client-slides__select", compactBlock)).toContain(
-      "width: 96px"
-    );
+    // Destructive delete uses AlertDialog with the existing copy/busy labels.
+    expect(source).toContain("<AlertDialog");
+    expect(source).toContain("<AlertDialogContent");
+    expect(source).toContain("<AlertDialogAction");
+    expect(source).toContain("<AlertDialogCancel");
+    expect(source).toContain("Delete this slide? The frame is removed; its elements stay on the");
+    expect(source).toContain('data-confirm-slide-delete="true"');
+    expect(source).toContain("event.preventDefault();");
+    expect(source).toContain("title=\"Present (Alt+P)\"");
+    expect(source).toContain("aria-label={`Move ${slide.name} up`}");
+    expect(source).toContain("aria-label={`Delete ${slide.name}`}");
 
-    expect(reducedMotionBlock).toContain(".excal-client-slides__chip");
-    expect(reducedMotionBlock).toContain(".excal-client-slides__panel");
-    expect(reducedMotionBlock).toContain("animation: none");
-    expect(reducedMotionBlock).toContain("transition: none");
+    const sidePanelSource = readComponent("SidePanel.tsx");
+    expect(sidePanelSource).toContain("motion-reduce:animate-none");
   });
 
   test("presenter control bar and follow banner are layered and touch-friendly", () => {
