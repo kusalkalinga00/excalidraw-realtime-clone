@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AUTO_SNAPSHOT_INTERVAL_MS,
+  AUTO_SNAPSHOT_QUIET_MS,
   getUtf8ByteLength,
   MAX_AUTO_SNAPSHOTS,
   MAX_MANUAL_SNAPSHOTS,
@@ -350,6 +351,44 @@ export const shouldCaptureAutoSnapshot = ({
     lastAutoAt !== null && now - lastAutoAt >= AUTO_SNAPSHOT_INTERVAL_MS;
   return firstCapture || intervalElapsed;
 };
+
+export const isAutoSnapshotQuiet = (
+  lastAcceptedChangeAt: number | null | undefined,
+  now: number
+): boolean =>
+  lastAcceptedChangeAt === null ||
+  lastAcceptedChangeAt === undefined ||
+  now - lastAcceptedChangeAt >= AUTO_SNAPSHOT_QUIET_MS;
+
+export interface SettledAutoSnapshotDecisionInput {
+  index: readonly SnapshotSummary[];
+  revision: number;
+  liveElementCount: number;
+  lastAcceptedChangeAt: number | null | undefined;
+  now: number;
+}
+
+/**
+ * Settled-state auto-snapshot decision: the pending auto-snapshot rule must
+ * hold for the current scene (first auto with live elements or interval
+ * elapsed, and revision changed since the latest snapshot) AND edits must
+ * have been quiet for at least AUTO_SNAPSHOT_QUIET_MS.
+ */
+export const shouldCaptureSettledAutoSnapshot = ({
+  index,
+  revision,
+  liveElementCount,
+  lastAcceptedChangeAt,
+  now,
+}: SettledAutoSnapshotDecisionInput): boolean =>
+  isAutoSnapshotQuiet(lastAcceptedChangeAt, now) &&
+  shouldCaptureAutoSnapshot({
+    index,
+    revision,
+    liveElementCount,
+    now,
+    trigger: "edit",
+  });
 
 export interface CapturedSnapshotScene {
   persisted: PersistedScene;
