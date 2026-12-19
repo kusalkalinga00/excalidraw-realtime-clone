@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildApiUrl,
+  buildHealthUrl,
+  buildLogoutUrl,
+  buildMagicLinkUrl,
+  buildMeRoomUrl,
+  buildMeRoomsUrl,
+  buildMeRoomVisitUrl,
+  buildMeUrl,
   buildRoomAccessUrl,
   buildRoomAuthUrl,
   buildRoomFileUrl,
@@ -90,6 +97,36 @@ describe("buildApiUrl", () => {
     expect(buildRoomAccessUrl("room/a?b", undefined, httpLocation)).toBe(
       "http://localhost:5173/api/rooms/room%2Fa%3Fb/access"
     );
+  });
+
+  test("builds account and auth endpoint URLs on the same API origin", () => {
+    expect(buildHealthUrl(undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/health"
+    );
+    expect(buildMagicLinkUrl(undefined, httpsLocation)).toBe(
+      "https://app.example.com/api/auth/magic-link"
+    );
+    expect(buildLogoutUrl("https://api.example.com", httpLocation)).toBe(
+      "https://api.example.com/api/auth/logout"
+    );
+    expect(buildMeUrl(undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/me"
+    );
+    expect(buildMeRoomsUrl("https://api.example.com", httpsLocation)).toBe(
+      "https://api.example.com/api/me/rooms"
+    );
+    expect(buildMeRoomUrl("room/a?b", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/me/rooms/room%2Fa%3Fb"
+    );
+    expect(buildMeRoomUrl("room 1", "https://api.example.com", httpsLocation)).toBe(
+      "https://api.example.com/api/me/rooms/room%201"
+    );
+    expect(buildMeRoomVisitUrl("room/a?b", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/me/rooms/room%2Fa%3Fb/visit"
+    );
+    expect(
+      buildMeRoomVisitUrl("room 1", "https://api.example.com", httpsLocation)
+    ).toBe("https://api.example.com/api/me/rooms/room%201/visit");
   });
 
   test("builds snapshot list, detail, and restore URLs with encoded ids", () => {
