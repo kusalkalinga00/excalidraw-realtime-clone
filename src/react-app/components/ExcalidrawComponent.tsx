@@ -28,6 +28,7 @@ import {
   createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
   createShareLinkCopiedNotice,
+  createVersionRestoredNotice,
   createViewOnlyNotice,
   dismissNotice,
   upsertNotice,
@@ -92,6 +93,8 @@ import {
   type CreatedRoomLinks,
   type StoredLinkKind,
 } from "../link-tokens";
+import { fetchSnapshots, type RoomServerMessage } from "../history-api";
+import { formatRestoredVersionNotice } from "../history-ui";
 import {
   createRoomLink,
   deleteRoomLink,
@@ -122,6 +125,9 @@ import PrivateRoomCard from "./PrivateRoomCard";
 import RoomLoading from "./RoomLoading";
 import RoomName from "./RoomName";
 import ShareDialog, { type ShareActionResult } from "./ShareDialog";
+import VersionHistoryPanel, {
+  type SnapshotsFeedEvent,
+} from "./VersionHistoryPanel";
 import {
   PointerEventSchema,
   type BufferEventType,
@@ -130,7 +136,6 @@ import {
   type PointerEvent,
   type RoomLinksState,
   type RoomMeta,
-  type ServerMessage,
   type ShareLinkKind,
   type StoredFileRef,
   type SyncElement,
@@ -299,6 +304,10 @@ const ExcalidrawComponent = () => {
   const displayNameRef = useRef(displayName);
   displayNameRef.current = displayName;
   const [notices, setNotices] = useState<ClientNotice[]>([]);
+  const [snapshotsEvent, setSnapshotsEvent] =
+    useState<SnapshotsFeedEvent | null>(null);
+  const snapshotsEventSeqRef = useRef(0);
+  const restoredNoticeAbortRef = useRef<AbortController | null>(null);
   const [roomMeta, setRoomMeta] = useState<RoomMeta | null>(null);
   const [pendingRoomName, setPendingRoomName] = useState<{
     name: string | null;
@@ -524,6 +533,44 @@ const ExcalidrawComponent = () => {
   const handleDismissNotice = useCallback((noticeId: string) => {
     setNotices((current) => dismissNotice(current, noticeId));
   }, []);
+
+  /**
+   * Broadcast to everyone that a version was restored. Resolves the restored
+   * version's timestamp from the snapshot list; falls back to "restored an
+   * earlier version" when it can't be looked up.
+   */
+  const showRestoredVersionNotice = useCallback(
+    async (by: string | null, snapshotId: string) => {
+      if (restoredNoticeAbortRef.current) {
+        restoredNoticeAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      restoredNoticeAbortRef.current = controller;
+      let createdAt: number | null = null;
+      try {
+        const list = await fetchSnapshots(drawId, {
+          authToken: getCredential()?.token ?? null,
+          signal: controller.signal,
+        });
+        const match = list.find((item) => item.id === snapshotId);
+        createdAt = match?.createdAt ?? null;
+      } catch {
+        createdAt = null;
+      }
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (restoredNoticeAbortRef.current === controller) {
+        restoredNoticeAbortRef.current = null;
+      }
+      pushNotice(
+        createVersionRestoredNotice(
+          formatRestoredVersionNotice({ by, createdAt })
+        )
+      );
+    },
+    [drawId, getCredential, pushNotice]
+  );
 
   const clearRecoveredServerNotices = useCallback(() => {
     setNotices((current) => {
@@ -1580,7 +1627,7 @@ const ExcalidrawComponent = () => {
     }
   };
 
-  const handleMessage = (event: ServerMessage) => {
+  const handleMessage = (event: RoomServerMessage) => {
     if (event.type === "pointer") {
       handlePointerEvent(event);
     } else if (event.type === "follow") {
@@ -1651,6 +1698,19 @@ const ExcalidrawComponent = () => {
       applyLinksState({ viewAccess: event.viewAccess, links: event.links });
     } else if (event.type === "meta") {
       applyServerRoomMeta({ name: event.name, updatedAt: event.updatedAt });
+    } else if (event.type === "snapshots") {
+      const seq = snapshotsEventSeqRef.current + 1;
+      snapshotsEventSeqRef.current = seq;
+      setSnapshotsEvent({
+        seq,
+        type: event.type,
+        reason: event.reason,
+        snapshotId: event.snapshotId,
+        by: event.by,
+      });
+      if (event.reason === "restored") {
+        void showRestoredVersionNotice(event.by, event.snapshotId);
+      }
     } else if (event.type === "error") {
       const pendingPrivate = awaitingPrivateAuthRef.current;
       if (pendingPrivate) {
@@ -2273,6 +2333,10 @@ const ExcalidrawComponent = () => {
         clearTimeout(viewportTimerRef.current);
         viewportTimerRef.current = null;
       }
+      if (restoredNoticeAbortRef.current) {
+        restoredNoticeAbortRef.current.abort();
+        restoredNoticeAbortRef.current = null;
+      }
       abortAllTransfersRef.current();
     },
     []
@@ -2611,6 +2675,13 @@ const ExcalidrawComponent = () => {
           onRevokeLink={handleRevokeLink}
           onSetViewAccess={handleSetViewAccess}
           onCopied={() => pushNotice(createShareLinkCopiedNotice())}
+        />
+        <VersionHistoryPanel
+          roomId={drawId}
+          role={access.role}
+          displayName={displayName}
+          getCredential={getCredential}
+          snapshotsEvent={snapshotsEvent}
         />
       </div>
       <RoomLoading visible={!hydrated} />
