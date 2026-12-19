@@ -13,7 +13,7 @@ export type RandomBytes = (length: number) => Uint8Array;
 export const defaultRandomBytes: RandomBytes = (length) =>
   crypto.getRandomValues(new Uint8Array(length));
 
-const bytesToBase64Url = (bytes: Uint8Array): string => {
+export const bytesToBase64Url = (bytes: Uint8Array): string => {
   let binary = "";
   const chunkSize = 0x8000;
   for (let index = 0; index < bytes.length; index += chunkSize) {
@@ -29,6 +29,36 @@ const bytesToBase64Url = (bytes: Uint8Array): string => {
 export const generateAccountToken = (
   randomBytes: RandomBytes = defaultRandomBytes
 ): string => bytesToBase64Url(randomBytes(ACCOUNT_TOKEN_BYTES));
+
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+/** Decode an unpadded base64url string; null when malformed. */
+export const base64UrlToBytes = (value: string): Uint8Array | null => {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    !BASE64URL_PATTERN.test(value)
+  ) {
+    return null;
+  }
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const remainder = normalized.length % 4;
+  if (remainder === 1) {
+    return null;
+  }
+  const padded =
+    remainder === 0 ? normalized : normalized + "=".repeat(4 - remainder);
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+};
 
 export const isAccountTokenFormat = (value: unknown): value is string =>
   typeof value === "string" && ACCOUNT_TOKEN_PATTERN.test(value);
