@@ -1751,13 +1751,13 @@ const tests: TestDefinition[] = [
       assert.equal((await setViewAccess(linkRoom, "link", passphrase)).status, 200);
 
       const insider = track(await connect(port, linkRoom));
-      await requestSetup(insider);
       insider.sendJson({ type: "auth", linkToken: viewToken });
       await nextAuthState(insider, { protected: true, role: "viewer" });
+      await requestSetup(insider);
       const peer = track(await connect(port, linkRoom));
-      await requestSetup(peer);
       peer.sendJson({ type: "auth", token: passphrase });
       await nextAuthState(peer, { protected: true, role: "editor" });
+      await requestSetup(peer);
 
       const outsider = track(await connect(port, linkRoom));
       outsider.sendRaw("setup");
