@@ -15,6 +15,7 @@ import type {
   NormalizedZoomValue,
   OnUserFollowedPayload,
   SocketId,
+  ToolType,
 } from "@excalidraw/excalidraw/types";
 import useBufferedWebSocket from "../hooks/socket";
 import {
@@ -135,12 +136,37 @@ import CommentsPanel, {
 import VersionHistoryPanel, {
   type SnapshotsFeedEvent,
 } from "./VersionHistoryPanel";
+import SlidesPanel from "./SlidesPanel";
+import {
+  PresentationControlBar,
+  PresenterBanner,
+} from "./PresentationControls";
+import {
+  PRESENTATION_BAR_HIDE_MS,
+  PRESENTATION_HEARTBEAT_MS,
+  applyPresentationMessage,
+  clampSlideIndex,
+  getPresentationTargetIndex,
+  getPresenterDisplayName,
+  isPresentShortcut,
+  isPresenterStale,
+  resolvePresentationKeyAction,
+  viewportMatches,
+  type ActivePresenter,
+  type PresentationKeyAction,
+  type PresentationViewport,
+} from "../presentation";
+import {
+  getOrderedSlides,
+  type ExcalidrawElementLike,
+} from "../slides";
 import {
   PointerEventSchema,
   type BufferEventType,
   type ExcalidrawElementChange,
   type FollowEvent,
   type PointerEvent,
+  type PresentationEvent,
   type RoomLinksState,
   type RoomMeta,
   type ShareLinkKind,
@@ -172,6 +198,25 @@ const CURSOR_TTL_MS = 15000;
 const PRESENCE_HEARTBEAT_MS = 5000;
 const CURSOR_SWEEP_INTERVAL_MS = 5000;
 const USER_ID_STORAGE_KEY = "excalidraw-userId";
+
+interface SavedPresentationAppState {
+  scrollX: number;
+  scrollY: number;
+  zoom: ReturnType<ExcalidrawImperativeAPI["getAppState"]>["zoom"];
+  viewModeEnabled: boolean;
+  zenModeEnabled: boolean;
+  frameRendering: ReturnType<
+    ExcalidrawImperativeAPI["getAppState"]
+  >["frameRendering"];
+  activeToolType: string;
+}
+
+const toSceneSlides = (api: ExcalidrawImperativeAPI) =>
+  getOrderedSlides(
+    api
+      .getSceneElementsIncludingDeleted()
+      .slice() as unknown as readonly ExcalidrawElementLike[]
+  );
 
 let cachedTabUserId: string | null = null;
 
@@ -328,6 +373,24 @@ const ExcalidrawComponent = () => {
   const [commentsEvents, setCommentsEvents] = useState<CommentsFeedEvent[]>([]);
   const commentsEventSeqRef = useRef(0);
   const [commentsSyncKey, setCommentsSyncKey] = useState(0);
+  const [presenting, setPresenting] = useState(false);
+  const [presentationInfo, setPresentationInfo] = useState<{
+    slideId: string | null;
+    index: number;
+    count: number;
+  }>({ slideId: null, index: 0, count: 0 });
+  const [presentationBarVisible, setPresentationBarVisible] = useState(true);
+  const [presentationLaserActive, setPresentationLaserActive] = useState(false);
+  const [activePresenter, setActivePresenter] = useState<ActivePresenter | null>(
+    null
+  );
+  const [followingPresenterId, setFollowingPresenterId] = useState<
+    string | null
+  >(null);
+  const [followingSlide, setFollowingSlide] = useState<{
+    index: number;
+    count: number;
+  } | null>(null);
   const restoredNoticeAbortRef = useRef<AbortController | null>(null);
   const [roomMeta, setRoomMeta] = useState<RoomMeta | null>(null);
   const [pendingRoomName, setPendingRoomName] = useState<{
@@ -645,6 +708,32 @@ const ExcalidrawComponent = () => {
   const followedUserIdRef = useRef<string | null>(null);
   const viewportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastViewportSentAtRef = useRef(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const presentingRef = useRef(false);
+  const savedPresentationAppStateRef =
+    useRef<SavedPresentationAppState | null>(null);
+  const presentationSlideIdRef = useRef<string | null>(null);
+  const presentationIndexRef = useRef(0);
+  const presentationHeartbeatTimerRef = useRef<ReturnType<
+    typeof setInterval
+  > | null>(null);
+  const presentationBarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const fullscreenEnteredRef = useRef(false);
+  const activePresenterRef = useRef<ActivePresenter | null>(null);
+  const followingPresenterIdRef = useRef<string | null>(null);
+  const followViewportGuardRef = useRef<{
+    until: number;
+    expected: PresentationViewport | null;
+  }>({ until: 0, expected: null });
+  const followGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const startPresentingRef = useRef<(slideId?: string | null) => void>(
+    () => {}
+  );
+  const stopPresentingRef = useRef<() => void>(() => {});
 
   /**
    * Keep the local user in Excalidraw's collaborator map so the avatar list
@@ -1566,6 +1655,543 @@ const ExcalidrawComponent = () => {
     });
   };
 
+  const clearPresentationBarTimer = useCallback(() => {
+    if (presentationBarTimerRef.current !== null) {
+      clearTimeout(presentationBarTimerRef.current);
+      presentationBarTimerRef.current = null;
+    }
+  }, []);
+
+  const schedulePresentationBarHide = useCallback(() => {
+    clearPresentationBarTimer();
+    presentationBarTimerRef.current = setTimeout(() => {
+      presentationBarTimerRef.current = null;
+      if (presentingRef.current) {
+        setPresentationBarVisible(false);
+      }
+    }, PRESENTATION_BAR_HIDE_MS);
+  }, [clearPresentationBarTimer]);
+
+  const revealPresentationBar = useCallback(() => {
+    if (!presentingRef.current) {
+      return;
+    }
+    setPresentationBarVisible(true);
+    schedulePresentationBarHide();
+  }, [schedulePresentationBarHide]);
+
+  const clearFollowGuardTimer = useCallback(() => {
+    if (followGuardTimerRef.current !== null) {
+      clearTimeout(followGuardTimerRef.current);
+      followGuardTimerRef.current = null;
+    }
+  }, []);
+
+  const stopFollowingPresenter = useCallback(() => {
+    if (followingPresenterIdRef.current === null) {
+      return;
+    }
+    followingPresenterIdRef.current = null;
+    setFollowingPresenterId(null);
+    setFollowingSlide(null);
+    clearFollowGuardTimer();
+    followViewportGuardRef.current = { until: 0, expected: null };
+  }, [clearFollowGuardTimer]);
+
+  const markFollowFitGuard = useCallback(
+    (animated: boolean) => {
+      const now = Date.now();
+      const settleDelay = animated ? 650 : 120;
+      clearFollowGuardTimer();
+      followViewportGuardRef.current = {
+        until: now + (animated ? 750 : 250),
+        expected: null,
+      };
+      followGuardTimerRef.current = setTimeout(() => {
+        followGuardTimerRef.current = null;
+        const api = apiRef.current;
+        if (!api || followingPresenterIdRef.current === null) {
+          return;
+        }
+        const appState = api.getAppState();
+        followViewportGuardRef.current = {
+          until: 0,
+          expected: {
+            scrollX: appState.scrollX,
+            scrollY: appState.scrollY,
+            zoom: appState.zoom.value,
+          },
+        };
+      }, settleDelay);
+    },
+    [clearFollowGuardTimer]
+  );
+
+  const fitPresentationSlide = useCallback(
+    (
+      slideId: string | null,
+      slideIndex: number,
+      options: { animate: boolean; markFollowGuard?: boolean }
+    ): boolean => {
+      const api = apiRef.current;
+      if (!api) {
+        return false;
+      }
+      const elements = api.getSceneElementsIncludingDeleted();
+      const slides = getOrderedSlides(
+        elements.slice() as unknown as readonly ExcalidrawElementLike[]
+      );
+      if (slides.length === 0) {
+        return false;
+      }
+      const slide =
+        (slideId ? slides.find((item) => item.id === slideId) : undefined) ??
+        slides[clampSlideIndex(slideIndex, slides.length)];
+      if (!slide) {
+        return false;
+      }
+      const frame = elements.find(
+        (element) => element.id === slide.id && !element.isDeleted
+      );
+      if (!frame) {
+        return false;
+      }
+      api.scrollToContent(
+        frame as unknown as Parameters<
+          ExcalidrawImperativeAPI["scrollToContent"]
+        >[0],
+        {
+          fitToViewport: true,
+          viewportZoomFactor: 0.9,
+          animate: options.animate,
+        }
+      );
+      if (options.markFollowGuard) {
+        markFollowFitGuard(options.animate);
+      }
+      return true;
+    },
+    [markFollowFitGuard]
+  );
+
+  const sendPresentationFrame = useCallback(
+    (
+      action: PresentationEvent["data"]["action"],
+      slideId: string | null,
+      slideIndex: number,
+      slideCount: number
+    ) => {
+      const rawName = displayNameRef.current?.trim() ?? "";
+      const username = rawName.slice(0, 64);
+      sendEventRef.current?.({
+        type: "presentation",
+        data: {
+          userId,
+          action,
+          slideId,
+          slideIndex: Math.max(0, Math.trunc(slideIndex)),
+          slideCount: Math.max(0, Math.trunc(slideCount)),
+          ...(username ? { username } : {}),
+        },
+      });
+    },
+    [userId]
+  );
+
+  const stopPresenting = useCallback(() => {
+    if (!presentingRef.current) {
+      return;
+    }
+    const api = apiRef.current;
+    const saved = savedPresentationAppStateRef.current;
+    const slides = api ? toSceneSlides(api) : [];
+    const stopIndex = clampSlideIndex(
+      presentationIndexRef.current,
+      slides.length
+    );
+    presentingRef.current = false;
+    savedPresentationAppStateRef.current = null;
+    presentationSlideIdRef.current = null;
+    if (presentationHeartbeatTimerRef.current !== null) {
+      clearInterval(presentationHeartbeatTimerRef.current);
+      presentationHeartbeatTimerRef.current = null;
+    }
+    clearPresentationBarTimer();
+    setPresenting(false);
+    setPresentationBarVisible(true);
+    setPresentationLaserActive(false);
+    setPresentationInfo({ slideId: null, index: 0, count: 0 });
+    sendPresentationFrame("stop", null, stopIndex, slides.length);
+    if (fullscreenEnteredRef.current) {
+      fullscreenEnteredRef.current = false;
+      try {
+        if (
+          typeof document !== "undefined" &&
+          document.fullscreenElement &&
+          typeof document.exitFullscreen === "function"
+        ) {
+          const result = document.exitFullscreen();
+          if (result && typeof result.catch === "function") {
+            result.catch(() => {});
+          }
+        }
+      } catch {
+        // Fullscreen may be unavailable or already exited.
+      }
+    }
+    if (api) {
+      if (saved) {
+        try {
+          const toolType = saved.activeToolType;
+          if (
+            toolType !== "image" &&
+            toolType !== "custom" &&
+            toolType !== "laser"
+          ) {
+            api.setActiveTool({
+              type: toolType as Exclude<ToolType, "image">,
+            });
+          } else {
+            api.setActiveTool({ type: "selection" });
+          }
+        } catch {
+          // Ignore tool restore failures.
+        }
+        api.updateScene({
+          appState: { frameRendering: saved.frameRendering },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+      }
+      window.setTimeout(() => {
+        const currentApi = apiRef.current;
+        if (!currentApi || presentingRef.current || !saved) {
+          return;
+        }
+        currentApi.updateScene({
+          appState: {
+            scrollX: saved.scrollX,
+            scrollY: saved.scrollY,
+            zoom: saved.zoom,
+          },
+          captureUpdate: CaptureUpdateAction.NEVER,
+        });
+      }, 0);
+    }
+  }, [clearPresentationBarTimer, sendPresentationFrame]);
+
+  const goToPresentationSlide = useCallback(
+    (targetIndex: number) => {
+      if (!presentingRef.current) {
+        return;
+      }
+      const api = apiRef.current;
+      if (!api) {
+        return;
+      }
+      const slides = toSceneSlides(api);
+      if (slides.length === 0) {
+        return;
+      }
+      const index = clampSlideIndex(targetIndex, slides.length);
+      const slide = slides[index];
+      presentationSlideIdRef.current = slide.id;
+      presentationIndexRef.current = index;
+      setPresentationInfo({ slideId: slide.id, index, count: slides.length });
+      fitPresentationSlide(slide.id, index, { animate: true });
+      sendPresentationFrame("slide", slide.id, index, slides.length);
+      revealPresentationBar();
+    },
+    [fitPresentationSlide, revealPresentationBar, sendPresentationFrame]
+  );
+
+  const stepPresentation = useCallback(
+    (action: Exclude<PresentationKeyAction, "exit">) => {
+      if (!presentingRef.current) {
+        return;
+      }
+      const api = apiRef.current;
+      if (!api) {
+        return;
+      }
+      const slides = toSceneSlides(api);
+      if (slides.length === 0) {
+        return;
+      }
+      const found = slides.findIndex(
+        (slide) => slide.id === presentationSlideIdRef.current
+      );
+      const current =
+        found >= 0
+          ? found
+          : clampSlideIndex(presentationIndexRef.current, slides.length);
+      const target = getPresentationTargetIndex(action, current, slides.length);
+      if (target === null) {
+        return;
+      }
+      goToPresentationSlide(target);
+    },
+    [goToPresentationSlide]
+  );
+
+  const togglePresentationLaser = useCallback(() => {
+    if (!presentingRef.current) {
+      return;
+    }
+    const api = apiRef.current;
+    if (!api) {
+      return;
+    }
+    const isLaser = api.getAppState().activeTool?.type === "laser";
+    if (isLaser) {
+      api.setActiveTool({ type: "selection" });
+      setPresentationLaserActive(false);
+    } else {
+      api.setActiveTool({ type: "laser" });
+      setPresentationLaserActive(true);
+    }
+    revealPresentationBar();
+  }, [revealPresentationBar]);
+
+  const startPresenting = useCallback(
+    (startSlideId?: string | null) => {
+      if (presentingRef.current) {
+        return;
+      }
+      const api = apiRef.current;
+      if (!api) {
+        return;
+      }
+      const slides = toSceneSlides(api);
+      if (slides.length === 0) {
+        return;
+      }
+      let index = startSlideId
+        ? slides.findIndex((slide) => slide.id === startSlideId)
+        : 0;
+      if (index < 0) {
+        index = 0;
+      }
+      const slide = slides[index];
+      if (!slide) {
+        return;
+      }
+      stopFollowingPresenter();
+      let appState: ReturnType<ExcalidrawImperativeAPI["getAppState"]>;
+      try {
+        appState = api.getAppState();
+      } catch {
+        return;
+      }
+      savedPresentationAppStateRef.current = {
+        scrollX: appState.scrollX,
+        scrollY: appState.scrollY,
+        zoom: appState.zoom,
+        viewModeEnabled: appState.viewModeEnabled,
+        zenModeEnabled: appState.zenModeEnabled,
+        frameRendering: { ...appState.frameRendering },
+        activeToolType: String(appState.activeTool?.type ?? "selection"),
+      };
+      presentingRef.current = true;
+      presentationSlideIdRef.current = slide.id;
+      presentationIndexRef.current = index;
+      setPresenting(true);
+      setPresentationInfo({ slideId: slide.id, index, count: slides.length });
+      setPresentationLaserActive(false);
+      setPresentationBarVisible(true);
+      schedulePresentationBarHide();
+      try {
+        const container = containerRef.current;
+        if (
+          container &&
+          typeof container.requestFullscreen === "function" &&
+          !document.fullscreenElement
+        ) {
+          const result = container.requestFullscreen();
+          if (result && typeof result.then === "function") {
+            result
+              .then(() => {
+                fullscreenEnteredRef.current = true;
+              })
+              .catch(() => {
+                fullscreenEnteredRef.current = false;
+              });
+          } else {
+            fullscreenEnteredRef.current = true;
+          }
+        }
+      } catch {
+        fullscreenEnteredRef.current = false;
+      }
+      api.updateScene({
+        appState: {
+          frameRendering: {
+            ...appState.frameRendering,
+            enabled: true,
+            name: false,
+            outline: false,
+            clip: true,
+          },
+        },
+        captureUpdate: CaptureUpdateAction.NEVER,
+      });
+      window.setTimeout(() => {
+        if (!presentingRef.current) {
+          return;
+        }
+        fitPresentationSlide(slide.id, index, { animate: true });
+      }, 0);
+      // Zen/view-mode layout can settle asynchronously (notably in Excalidraw's
+      // mobile layout); re-fit the current slide once it has.
+      window.setTimeout(() => {
+        if (!presentingRef.current) {
+          return;
+        }
+        fitPresentationSlide(
+          presentationSlideIdRef.current,
+          presentationIndexRef.current,
+          { animate: false }
+        );
+      }, 350);
+      sendPresentationFrame("start", slide.id, index, slides.length);
+      if (presentationHeartbeatTimerRef.current !== null) {
+        clearInterval(presentationHeartbeatTimerRef.current);
+      }
+      presentationHeartbeatTimerRef.current = setInterval(() => {
+        if (!presentingRef.current) {
+          return;
+        }
+        const currentApi = apiRef.current;
+        if (!currentApi) {
+          return;
+        }
+        const currentSlides = toSceneSlides(currentApi);
+        if (currentSlides.length === 0) {
+          stopPresentingRef.current();
+          return;
+        }
+        let currentIndex = currentSlides.findIndex(
+          (item) => item.id === presentationSlideIdRef.current
+        );
+        if (currentIndex < 0) {
+          currentIndex = clampSlideIndex(
+            presentationIndexRef.current,
+            currentSlides.length
+          );
+          const fallback = currentSlides[currentIndex];
+          presentationSlideIdRef.current = fallback.id;
+          fitPresentationSlide(fallback.id, currentIndex, { animate: true });
+        }
+        const currentSlide = currentSlides[currentIndex];
+        presentationIndexRef.current = currentIndex;
+        setPresentationInfo({
+          slideId: currentSlide.id,
+          index: currentIndex,
+          count: currentSlides.length,
+        });
+        sendPresentationFrame(
+          "slide",
+          currentSlide.id,
+          currentIndex,
+          currentSlides.length
+        );
+      }, PRESENTATION_HEARTBEAT_MS);
+    },
+    [
+      fitPresentationSlide,
+      schedulePresentationBarHide,
+      sendPresentationFrame,
+      stopFollowingPresenter,
+    ]
+  );
+
+  stopPresentingRef.current = stopPresenting;
+  startPresentingRef.current = startPresenting;
+
+  const startFollowingPresenter = useCallback(() => {
+    const presenter = activePresenterRef.current;
+    if (!presenter) {
+      return;
+    }
+    followingPresenterIdRef.current = presenter.userId;
+    setFollowingPresenterId(presenter.userId);
+    setFollowingSlide({
+      index: presenter.slideIndex,
+      count: presenter.slideCount,
+    });
+    fitPresentationSlide(presenter.slideId, presenter.slideIndex, {
+      animate: true,
+      markFollowGuard: true,
+    });
+  }, [fitPresentationSlide]);
+
+  const handlePresentationEvent = (event: PresentationEvent) => {
+    const data = event.data;
+    if (data.userId === userId) {
+      return;
+    }
+    const now = Date.now();
+    let previous = activePresenterRef.current;
+    if (previous && isPresenterStale(previous, now)) {
+      activePresenterRef.current = null;
+      setActivePresenter(null);
+      if (followingPresenterIdRef.current === previous.userId) {
+        stopFollowingPresenter();
+      }
+      previous = null;
+    }
+    const next = applyPresentationMessage(previous, data, now);
+    if (next !== previous) {
+      activePresenterRef.current = next;
+      setActivePresenter(next);
+    }
+    if (data.action === "stop") {
+      if (followingPresenterIdRef.current === data.userId) {
+        stopFollowingPresenter();
+      }
+      return;
+    }
+    if (
+      data.action === "start" &&
+      followingPresenterIdRef.current !== null &&
+      followingPresenterIdRef.current !== data.userId
+    ) {
+      stopFollowingPresenter();
+    }
+    if (
+      followingPresenterIdRef.current === data.userId &&
+      next &&
+      next.userId === data.userId
+    ) {
+      setFollowingSlide({ index: data.slideIndex, count: data.slideCount });
+      fitPresentationSlide(data.slideId, data.slideIndex, {
+        animate: true,
+        markFollowGuard: true,
+      });
+    }
+  };
+
+  const handleFollowScrollChange = (
+    scrollX: number,
+    scrollY: number,
+    zoomValue: number
+  ) => {
+    if (followingPresenterIdRef.current === null) {
+      return;
+    }
+    const guard = followViewportGuardRef.current;
+    const now = Date.now();
+    if (now < guard.until) {
+      return;
+    }
+    if (!guard.expected) {
+      guard.expected = { scrollX, scrollY, zoom: zoomValue };
+      return;
+    }
+    if (!viewportMatches({ scrollX, scrollY, zoom: zoomValue }, guard.expected)) {
+      stopFollowingPresenter();
+    }
+  };
+
   const handlePointerEvent = (event: PointerEvent) => {
     const api = apiRef.current;
     if (!api || event.data.userId === userId) {
@@ -1620,6 +2246,13 @@ const ExcalidrawComponent = () => {
       clearTimeout(viewportTimerRef.current);
       viewportTimerRef.current = null;
     }
+    stopPresentingRef.current();
+    stopFollowingPresenter();
+    activePresenterRef.current = null;
+    setActivePresenter(null);
+    followingPresenterIdRef.current = null;
+    setFollowingPresenterId(null);
+    setFollowingSlide(null);
     updateAccessState(INITIAL_ROOM_ACCESS);
     clearAccessToken();
     awaitingPrivateAuthRef.current = null;
@@ -1646,6 +2279,32 @@ const ExcalidrawComponent = () => {
       lastViewportSentAtRef.current = 0;
       scheduleViewportBroadcast();
     }
+    if (presentingRef.current) {
+      const api = apiRef.current;
+      if (api) {
+        const slides = toSceneSlides(api);
+        if (slides.length > 0) {
+          let index = slides.findIndex(
+            (slide) => slide.id === presentationSlideIdRef.current
+          );
+          if (index < 0) {
+            index = clampSlideIndex(
+              presentationIndexRef.current,
+              slides.length
+            );
+          }
+          const slide = slides[index];
+          presentationSlideIdRef.current = slide.id;
+          presentationIndexRef.current = index;
+          setPresentationInfo({
+            slideId: slide.id,
+            index,
+            count: slides.length,
+          });
+          sendPresentationFrame("slide", slide.id, index, slides.length);
+        }
+      }
+    }
     if (hydratedRef.current) {
       scheduleSync();
     }
@@ -1658,6 +2317,8 @@ const ExcalidrawComponent = () => {
       handleFollowEvent(event);
     } else if (event.type === "viewport") {
       handleViewportEvent(event);
+    } else if (event.type === "presentation") {
+      handlePresentationEvent(event);
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
     } else if (event.type === "auth") {
@@ -2251,6 +2912,153 @@ const ExcalidrawComponent = () => {
     return () => window.removeEventListener("online", handleOnline);
   }, []);
 
+  // Presenter keyboard navigation (→/Space/PageDown, ←/PageUp, Home/End, Esc)
+  // and pointer activity that reveals the auto-hiding control bar.
+  useEffect(() => {
+    if (!presenting) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!presentingRef.current) {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const action = resolvePresentationKeyAction({
+        key: event.key,
+        code: event.code,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+      });
+      if (!action) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === "function") {
+        event.stopImmediatePropagation();
+      }
+      if (action === "exit") {
+        stopPresentingRef.current();
+        return;
+      }
+      revealPresentationBar();
+      stepPresentation(action);
+    };
+    const handleActivity = () => revealPresentationBar();
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("pointermove", handleActivity, { passive: true });
+    window.addEventListener("pointerdown", handleActivity, { passive: true });
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("pointermove", handleActivity);
+      window.removeEventListener("pointerdown", handleActivity);
+    };
+  }, [presenting, revealPresentationBar, stepPresentation]);
+
+  // Room-wide Alt+P starts a presentation from the first slide (ignored while
+  // typing in inputs and while already presenting).
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (presentingRef.current) {
+        return;
+      }
+      if (
+        !isPresentShortcut({
+          key: event.key,
+          code: event.code,
+          altKey: event.altKey,
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+        })
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === "function") {
+        event.stopImmediatePropagation();
+      }
+      startPresentingRef.current();
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, []);
+
+  // Re-fit the presented/followed slide when the window resizes.
+  useEffect(() => {
+    const handleResize = () => {
+      if (presentingRef.current) {
+        fitPresentationSlide(
+          presentationSlideIdRef.current,
+          presentationIndexRef.current,
+          { animate: false }
+        );
+        return;
+      }
+      if (followingPresenterIdRef.current !== null) {
+        const presenter = activePresenterRef.current;
+        if (presenter && presenter.userId === followingPresenterIdRef.current) {
+          fitPresentationSlide(presenter.slideId, presenter.slideIndex, {
+            animate: false,
+            markFollowGuard: true,
+          });
+        }
+      }
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [fitPresentationSlide]);
+
+  // Drop a presenter (and following state) when no heartbeat/slide frame has
+  // arrived for 15 seconds (for example the presenter disconnected).
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const presenter = activePresenterRef.current;
+      if (presenter && isPresenterStale(presenter, Date.now())) {
+        activePresenterRef.current = null;
+        setActivePresenter(null);
+        if (followingPresenterIdRef.current === presenter.userId) {
+          stopFollowingPresenter();
+        }
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [stopFollowingPresenter]);
+
+  // Manual wheel zoom/pan while following stops following immediately.
+  useEffect(() => {
+    const handleWheel = (event: WheelEvent) => {
+      if (followingPresenterIdRef.current === null) {
+        return;
+      }
+      const target = event.target;
+      if (target instanceof Element && target.closest(".excalidraw")) {
+        stopFollowingPresenter();
+      }
+    };
+    const listener = (event: Event) => handleWheel(event as WheelEvent);
+    window.addEventListener("wheel", listener, { passive: true });
+    return () => window.removeEventListener("wheel", listener);
+  }, [stopFollowingPresenter]);
+
   useEffect(() => {
     if (metaFetchKey === 0) {
       return;
@@ -2375,6 +3183,18 @@ const ExcalidrawComponent = () => {
       if (viewportTimerRef.current !== null) {
         clearTimeout(viewportTimerRef.current);
         viewportTimerRef.current = null;
+      }
+      if (presentationHeartbeatTimerRef.current !== null) {
+        clearInterval(presentationHeartbeatTimerRef.current);
+        presentationHeartbeatTimerRef.current = null;
+      }
+      if (presentationBarTimerRef.current !== null) {
+        clearTimeout(presentationBarTimerRef.current);
+        presentationBarTimerRef.current = null;
+      }
+      if (followGuardTimerRef.current !== null) {
+        clearTimeout(followGuardTimerRef.current);
+        followGuardTimerRef.current = null;
       }
       if (restoredNoticeAbortRef.current) {
         restoredNoticeAbortRef.current.abort();
@@ -2673,6 +3493,13 @@ const ExcalidrawComponent = () => {
 
   const canEdit = canEditRoom(access);
   const hasCredential = Boolean(accessTokenRef.current || linkToken);
+  const presenterName = activePresenter
+    ? getPresenterDisplayName(activePresenter)
+    : null;
+  const isFollowingPresenter =
+    followingPresenterId !== null &&
+    activePresenter !== null &&
+    activePresenter.userId === followingPresenterId;
 
   if (privateVisible) {
     return (
@@ -2686,69 +3513,108 @@ const ExcalidrawComponent = () => {
   }
 
   return (
-    <div style={{ height: "100vh", width: "100%" }}>
-      <div className="excal-client-hud">
-        <ConnectionBadge status={connectionStatus} />
-        <RoomName
-          name={roomName}
-          canEdit={canEdit}
-          onRename={handleRenameRoom}
-        />
-        <AccessControl
-          access={access}
-          onUnlock={handleUnlockAccess}
-          onSetPassphrase={handleSetPassphrase}
-          onRemovePassphrase={handleRemovePassphrase}
-        />
-        <DisplayNameControl
-          userId={userId}
-          displayName={displayName}
-          signInNext={buildRoomPath(drawId)}
-        />
-        <ShareDialog
-          roomId={drawId}
-          access={access}
-          hasCredential={hasCredential}
-          ownLinkToken={linkToken}
-          linksState={linksState}
-          createdLinks={createdLinks}
-          linksLoading={linksLoading}
-          linksLoadError={linksLoadError}
-          onRefreshLinks={() => {
-            void refreshLinks();
-          }}
-          onCreateLink={handleCreateLink}
-          onRotateLink={handleRotateLink}
-          onRevokeLink={handleRevokeLink}
-          onSetViewAccess={handleSetViewAccess}
-          onCopied={() => pushNotice(createShareLinkCopiedNotice())}
-        />
-        <VersionHistoryPanel
-          roomId={drawId}
-          role={access.role}
-          displayName={displayName ?? getGuestDisplayName(userId)}
-          getCredential={getCredential}
-          snapshotsEvent={snapshotsEvent}
-        />
-        <CommentsPanel
-          roomId={drawId}
-          access={access}
-          userId={userId}
-          displayName={displayName}
-          accountUserId={account.user?.id ?? null}
-          excalidrawAPI={excalidrawAPI}
-          getCredential={getCredential}
-          commentsEvents={commentsEvents}
-          syncKey={commentsSyncKey}
-          onNotice={pushNotice}
-        />
-      </div>
+    <div
+      ref={containerRef}
+      className={`excal-room${presenting ? " excal-room--presenting" : ""}`}
+      style={{ height: "100vh", width: "100%" }}
+    >
+      {!presenting ? (
+        <div className="excal-client-hud">
+          <ConnectionBadge status={connectionStatus} />
+          <RoomName
+            name={roomName}
+            canEdit={canEdit}
+            onRename={handleRenameRoom}
+          />
+          <AccessControl
+            access={access}
+            onUnlock={handleUnlockAccess}
+            onSetPassphrase={handleSetPassphrase}
+            onRemovePassphrase={handleRemovePassphrase}
+          />
+          <DisplayNameControl
+            userId={userId}
+            displayName={displayName}
+            signInNext={buildRoomPath(drawId)}
+          />
+          <ShareDialog
+            roomId={drawId}
+            access={access}
+            hasCredential={hasCredential}
+            ownLinkToken={linkToken}
+            linksState={linksState}
+            createdLinks={createdLinks}
+            linksLoading={linksLoading}
+            linksLoadError={linksLoadError}
+            onRefreshLinks={() => {
+              void refreshLinks();
+            }}
+            onCreateLink={handleCreateLink}
+            onRotateLink={handleRotateLink}
+            onRevokeLink={handleRevokeLink}
+            onSetViewAccess={handleSetViewAccess}
+            onCopied={() => pushNotice(createShareLinkCopiedNotice())}
+          />
+          <SlidesPanel
+            excalidrawAPI={excalidrawAPI}
+            canEdit={canEdit}
+            hydrated={hydrated}
+            roomId={drawId}
+            roomName={roomName}
+            onSceneChanged={scheduleSync}
+            onStartPresenting={startPresenting}
+          />
+          <VersionHistoryPanel
+            roomId={drawId}
+            role={access.role}
+            displayName={displayName ?? getGuestDisplayName(userId)}
+            getCredential={getCredential}
+            snapshotsEvent={snapshotsEvent}
+          />
+          <CommentsPanel
+            roomId={drawId}
+            access={access}
+            userId={userId}
+            displayName={displayName}
+            accountUserId={account.user?.id ?? null}
+            excalidrawAPI={excalidrawAPI}
+            getCredential={getCredential}
+            commentsEvents={commentsEvents}
+            syncKey={commentsSyncKey}
+            onNotice={pushNotice}
+          />
+        </div>
+      ) : null}
       <RoomLoading visible={!hydrated} />
       <NoticeToasts notices={notices} onDismiss={handleDismissNotice} />
+      {!presenting && activePresenter && presenterName ? (
+        <PresenterBanner
+          presenterName={presenterName}
+          following={isFollowingPresenter}
+          slideIndex={followingSlide?.index ?? activePresenter.slideIndex}
+          slideCount={followingSlide?.count ?? activePresenter.slideCount}
+          onFollow={startFollowingPresenter}
+          onStopFollowing={() => stopFollowingPresenter()}
+        />
+      ) : null}
+      {presenting ? (
+        <PresentationControlBar
+          visible={presentationBarVisible}
+          index={presentationInfo.index}
+          count={presentationInfo.count}
+          laserActive={presentationLaserActive}
+          onPrevious={() => stepPresentation("previous")}
+          onNext={() => stepPresentation("next")}
+          onToggleLaser={togglePresentationLaser}
+          onExit={() => stopPresentingRef.current()}
+          onInteraction={revealPresentationBar}
+        />
+      ) : null}
       <Excalidraw
         excalidrawAPI={handleApiReady}
         isCollaborating
-        viewModeEnabled={!canEdit}
+        viewModeEnabled={presenting ? true : !canEdit}
+        zenModeEnabled={presenting}
         aiEnabled={false}
         onChange={() => {
           if (hydratedRef.current) {
@@ -2762,12 +3628,21 @@ const ExcalidrawComponent = () => {
             tool: pointer.tool,
             button,
           };
+          if (presentingRef.current) {
+            const laser = pointer.tool === "laser";
+            setPresentationLaserActive((current) =>
+              current === laser ? current : laser
+            );
+          }
           sendEvent(
             buildLocalPointerEvent(userId, pointer, button, displayName)
           );
         }}
-        onScrollChange={() => {
+        onScrollChange={(scrollX, scrollY, zoom) => {
           scheduleViewportBroadcast();
+          if (zoom && typeof zoom.value === "number") {
+            handleFollowScrollChange(scrollX, scrollY, zoom.value);
+          }
         }}
       />
     </div>

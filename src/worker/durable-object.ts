@@ -277,6 +277,9 @@ export const normalizeCloseCode = (code: number): number => {
  *   follow/unfollow relay, not persisted, broadcast to peers only.
  * - `{ type: "viewport", data: { userId, bounds } }`: ephemeral viewport relay
  *   for followers, not persisted, broadcast to peers only.
+ * - `{ type: "presentation", data: { userId, action: "start" | "slide" |
+ *   "stop", slideId, slideIndex, slideCount, username? } }`: ephemeral
+ *   presenter state relay, not persisted, broadcast to peers only.
  * - `{ type: "auth", token }`: unlock editor role on a protected room.
  * - `{ type: "elementChange", data: Element[], files?: Record<id, File>,
  *   fileRefs?: Record<id, StoredFileRef> }`: merged per id into canonical
@@ -294,8 +297,9 @@ export const normalizeCloseCode = (code: number): number => {
  *   reason: "created" | "renamed" | "deleted" | "restored", snapshotId,
  *   by }` after HTTP snapshot create/rename/delete/restore.
  * - Pointer relay (all sockets except sender): `{ type: "pointer", data }`.
- * - Follow/viewport relay (all sockets except sender): `{ type: "follow", data }`
- *   / `{ type: "viewport", data }`.
+ * - Follow/viewport/presentation relay (all sockets except sender):
+ *   `{ type: "follow", data }` / `{ type: "viewport", data }` /
+ *   `{ type: "presentation", data }`.
  * - Validation/rate-limit/persistence error (sender only):
  *   `{ type: "error", code, message, retryAfterMs? }`.
  */
@@ -1204,7 +1208,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
           "A link token is required to access this room"
         );
       }
-      // Pointer/follow/viewport frames from unauthorized sockets are dropped.
+      // Pointer/follow/viewport/presentation frames from unauthorized sockets
+      // are dropped.
       return;
     }
 
@@ -1216,7 +1221,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     if (
       event.type === "pointer" ||
       event.type === "follow" ||
-      event.type === "viewport"
+      event.type === "viewport" ||
+      event.type === "presentation"
     ) {
       const payload = JSON.stringify({ type: event.type, data: event.data });
       for (const session of this.ctx.getWebSockets()) {

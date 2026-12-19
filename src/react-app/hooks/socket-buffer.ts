@@ -75,6 +75,11 @@ export const bufferOutgoingEvent = (
     return;
   }
 
+  if (event.type === "presentation") {
+    buffered[`presentation:${event.data.userId}`] = event;
+    return;
+  }
+
   const existing = buffered["elementChange"];
   const existingChange =
     existing && existing.type === "elementChange" ? existing : undefined;
@@ -91,9 +96,9 @@ export interface BufferedFlushResult {
 
 /**
  * Split buffered events into those ready to send now and those that must stay
- * buffered. Pointer frames are throttled to at most one per user per interval;
- * viewport frames are limited to <=10/s. The latest position/bounds stays
- * buffered and is sent on a later tick (trailing).
+ * buffered. Pointer and presentation frames are throttled to at most one per
+ * user per interval; viewport frames are limited to <=10/s. The latest
+ * position/bounds/slide stays buffered and is sent on a later tick (trailing).
  */
 export const collectFlushableBufferedEvents = (
   buffered: BufferedEvents,
@@ -105,7 +110,7 @@ export const collectFlushableBufferedEvents = (
   const remaining: BufferedEvents = {};
   for (const key of Object.keys(buffered)) {
     const event = buffered[key];
-    if (key.startsWith("pointer:")) {
+    if (key.startsWith("pointer:") || key.startsWith("presentation:")) {
       const last = lastPointerSentAt.get(key);
       if (last !== undefined && now - last < minPointerIntervalMs) {
         remaining[key] = event;
