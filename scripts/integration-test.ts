@@ -5656,6 +5656,12 @@ const tests: TestDefinition[] = [
   {
     name: "accounts: magic-link auth, sessions, dashboard rooms, owner grants, rate limits, and forged headers",
     run: async () => {
+      // Unique per run: local D1 state can persist between runs.
+      const runSeed = Date.now();
+      const emailDomain = `run-${runSeed.toString(36)}.example.com`;
+      // Rate-limit windows are keyed by IP, so use per-run IPs as well.
+      const runIp = (offset: number): string =>
+        `10.${Math.floor(runSeed / 250) % 250}.${runSeed % 250}.${offset}`;
       closeAllSockets();
       await server.stop();
       await sleep(500);
@@ -5673,7 +5679,7 @@ const tests: TestDefinition[] = [
         accounts: true,
       });
 
-      let ipSequence = 0;
+      let ipSequence = (runSeed % 200) * 250;
       const nextIp = (): string => {
         ipSequence += 1;
         return `198.18.${Math.floor(ipSequence / 250)}.${(ipSequence % 250) + 1}`;
@@ -5762,7 +5768,7 @@ const tests: TestDefinition[] = [
         (await readJson<{ code: string }>(invalidEmail)).code,
         "INVALID_EMAIL"
       );
-      const invalidNext = await requestMagicLink("alice@example.com", {
+      const invalidNext = await requestMagicLink(`alice@${emailDomain}`, {
         next: "//evil.example/dashboard",
       });
       assert.equal(invalidNext.status, 400);
@@ -5783,7 +5789,7 @@ const tests: TestDefinition[] = [
       const wrongContentType = await fetch(`${base}/api/auth/magic-link`, {
         method: "POST",
         headers: { "Content-Type": "text/plain" },
-        body: JSON.stringify({ email: "alice@example.com" }),
+        body: JSON.stringify({ email: `alice@${emailDomain}` }),
       });
       assert.equal(wrongContentType.status, 400);
       assert.equal(
@@ -5798,7 +5804,7 @@ const tests: TestDefinition[] = [
             "Content-Type": "application/json",
             Origin: "https://evil.example",
           },
-          body: JSON.stringify({ email: "alice@example.com" }),
+          body: JSON.stringify({ email: `alice@${emailDomain}` }),
         }
       );
       assert.equal(crossOriginMagicLink.status, 403);
@@ -5818,10 +5824,10 @@ const tests: TestDefinition[] = [
       await notAllowedMethod.body?.cancel();
 
       // --- magic-link -> verify -> cookie -> /api/me ----------------------
-      const aliceFirst = await signIn(" Alice@Example.com ", {
+      const aliceFirst = await signIn(` Alice@${emailDomain.toUpperCase()} `, {
         next: "/excalidraw/demo?x=1",
       });
-      assert.equal(aliceFirst.user.email, "alice@example.com");
+      assert.equal(aliceFirst.user.email, `alice@${emailDomain}`);
       assert.equal(aliceFirst.user.displayName, null);
       assert.match(aliceFirst.user.id, /^usr_/);
       assert.equal(typeof aliceFirst.user.createdAt, "number");
@@ -5859,7 +5865,7 @@ const tests: TestDefinition[] = [
         );
       }
       // Expired token (manually expired in local D1) -> link_expired.
-      const expiringResponse = await requestMagicLink("expired@example.com");
+      const expiringResponse = await requestMagicLink(`expired@${emailDomain}`);
       assert.equal(expiringResponse.status, 202);
       const expiringBody = await readJson<{ devLink: string }>(
         expiringResponse
@@ -5879,7 +5885,7 @@ const tests: TestDefinition[] = [
       );
 
       // Invalid verify `next` falls back to the stored next path (no open redirect).
-      const nextResponse = await requestMagicLink("next@example.com", {
+      const nextResponse = await requestMagicLink(`next@${emailDomain}`, {
         next: "/excalidraw/original",
       });
       assert.equal(nextResponse.status, 202);
@@ -6043,10 +6049,10 @@ const tests: TestDefinition[] = [
       await nextLogout.body?.cancel();
 
       // --- dashboard rooms: create, claim, conflict, visit, pin, delete, release
-      const alice = await signIn("alice@example.com");
+      const alice = await signIn(`alice@${emailDomain}`);
       assert.equal(alice.user.id, aliceFirst.user.id);
       assert.equal(alice.user.displayName, "Alice");
-      const bob = await signIn("bob@example.com");
+      const bob = await signIn(`bob@${emailDomain}`);
       assert.notEqual(bob.user.id, alice.user.id);
 
       const meRooms = (
@@ -6648,15 +6654,15 @@ const tests: TestDefinition[] = [
       await bobOwnerMeta.body?.cancel();
 
       // --- magic-link rate limits (email and IP windows in D1) -----------
-      const emailLimitIp = "198.51.100.77";
+      const emailLimitIp = runIp(77);
       for (let index = 0; index < 5; index += 1) {
-        const allowed = await requestMagicLink("limited@example.com", {
+        const allowed = await requestMagicLink(`limited@${emailDomain}`, {
           ip: emailLimitIp,
         });
         assert.equal(allowed.status, 202, `email limit request ${index + 1}`);
         await allowed.body?.cancel();
       }
-      const emailBlocked = await requestMagicLink("limited@example.com", {
+      const emailBlocked = await requestMagicLink(`limited@${emailDomain}`, {
         ip: emailLimitIp,
       });
       assert.equal(emailBlocked.status, 429);
@@ -6671,16 +6677,16 @@ const tests: TestDefinition[] = [
       );
       assert.ok((emailBlockedBody.retryAfterSeconds ?? 0) >= 1);
 
-      const ipLimitIp = "198.51.100.88";
+      const ipLimitIp = runIp(88);
       for (let index = 0; index < 20; index += 1) {
         const allowed = await requestMagicLink(
-          `ip-burst-${index}@example.com`,
+          `ip-burst-${index}@${emailDomain}`,
           { ip: ipLimitIp }
         );
         assert.equal(allowed.status, 202, `ip limit request ${index + 1}`);
         await allowed.body?.cancel();
       }
-      const ipBlocked = await requestMagicLink("ip-burst-20@example.com", {
+      const ipBlocked = await requestMagicLink(`ip-burst-20@${emailDomain}`, {
         ip: ipLimitIp,
       });
       assert.equal(ipBlocked.status, 429);
@@ -6692,8 +6698,8 @@ const tests: TestDefinition[] = [
       assert.equal(ipBlockedBody.code, "RATE_LIMITED");
       assert.ok((ipBlockedBody.retryAfterSeconds ?? 0) >= 1);
       const otherIpAllowed = await requestMagicLink(
-        "ip-burst-20@example.com",
-        { ip: "198.51.100.89" }
+        `ip-burst-20@${emailDomain}`,
+        { ip: runIp(89) }
       );
       assert.equal(otherIpAllowed.status, 202);
       await otherIpAllowed.body?.cancel();
