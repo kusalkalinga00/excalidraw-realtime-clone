@@ -10,6 +10,9 @@ import {
 } from "../recent-rooms";
 import { parseShareLinkInput, setStoredLinkToken } from "../link-tokens";
 import { roomRouteParams } from "../room-router";
+import { useAccount } from "../account-context";
+import { createDashboardRoom } from "../account-api";
+import AccountMenu from "./AccountMenu";
 import BrandMark from "./BrandMark";
 import {
   formatRelativeTime,
@@ -17,6 +20,7 @@ import {
   safeIsoTime,
 } from "../relative-time";
 import "./home.css";
+import "./account.css";
 
 const MINUTE_MS = 60_000;
 
@@ -39,6 +43,7 @@ const PlusIcon = () => (
 
 const HomePage = () => {
   const navigate = useNavigate();
+  const account = useAccount();
   const errorId = useId();
   const hintId = useId();
   const inputId = useId();
@@ -49,6 +54,7 @@ const HomePage = () => {
   const [joinValue, setJoinValue] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [creatingRoom, setCreatingRoom] = useState(false);
 
   useEffect(() => {
     document.title = "Excalidraw Realtime";
@@ -64,10 +70,26 @@ const HomePage = () => {
     setNow(Date.now());
   };
 
-  const handleNewRoom = () => {
+  const handleNewRoom = async () => {
+    if (creatingRoom) {
+      return;
+    }
+    const roomId = generateRoomId();
+    if (account.enabled && account.status === "signed-in") {
+      // Claim the room for the dashboard first (best-effort): failures never
+      // block opening the room.
+      setCreatingRoom(true);
+      try {
+        await createDashboardRoom({ roomId });
+      } catch {
+        // Ignore claim failures; the room still opens anonymously.
+      } finally {
+        setCreatingRoom(false);
+      }
+    }
     navigate({
       to: "/excalidraw/$drawId",
-      params: roomRouteParams(generateRoomId()),
+      params: roomRouteParams(roomId),
     });
   };
 
@@ -110,10 +132,30 @@ const HomePage = () => {
             <BrandMark />
             <span className="home-brand-name">Realtime whiteboard</span>
           </span>
-          <span className="home-pill">
-            <span className="home-pill-dot" aria-hidden="true" />
-            Live sync
-          </span>
+          <div className="home-topbar-right">
+            <span className="home-pill">
+              <span className="home-pill-dot" aria-hidden="true" />
+              Live sync
+            </span>
+            {account.enabled ? (
+              account.status === "signed-in" ? (
+                <div className="home-account">
+                  <Link to="/dashboard" className="account-link">
+                    Dashboard
+                  </Link>
+                  <AccountMenu />
+                </div>
+              ) : (
+                <Link
+                  to="/login"
+                  search={{ next: "/" }}
+                  className="account-link account-link--primary"
+                >
+                  Sign in
+                </Link>
+              )
+            ) : null}
+          </div>
         </header>
 
         <section className="home-hero" aria-labelledby="home-title">
@@ -137,10 +179,14 @@ const HomePage = () => {
             <button
               type="button"
               className="home-button home-button--primary"
-              onClick={handleNewRoom}
+              onClick={() => {
+                void handleNewRoom();
+              }}
+              disabled={creatingRoom}
+              aria-busy={creatingRoom || undefined}
             >
               <PlusIcon />
-              New room
+              {creatingRoom ? "Opening…" : "New room"}
             </button>
           </div>
 

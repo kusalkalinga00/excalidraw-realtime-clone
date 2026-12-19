@@ -75,6 +75,22 @@
   background: var(--home-accent-soft-hover);
 }
 
+.home-topbar-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.home-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 /* Account menu (home topbar + dashboard header) */
 .account-menu {
   position: relative;
@@ -800,6 +816,20 @@ a.home-button {
 }
 
 @media (max-width: 560px) {
+  .home-topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .home-topbar-right {
+    margin-left: auto;
+  }
+
+  .home-account {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
   .account-topbar-actions {
     gap: 6px;
   }
