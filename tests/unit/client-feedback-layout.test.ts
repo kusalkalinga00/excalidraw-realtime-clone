@@ -256,7 +256,7 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain("text-muted-foreground");
     expect(source).toContain("pointer-events-auto inline-flex h-6");
     expect(source).toContain("h-5 w-[160px] max-w-[42vw]");
-    expect(source).toContain("text-base font-medium");
+    expect(source).toContain("text-base leading-[1.2] font-medium");
     expect(source).toContain("md:text-base");
     expect(source).toContain("Saving…");
     expect(source).toContain('role="status"');
