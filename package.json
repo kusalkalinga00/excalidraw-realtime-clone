@@ -41,7 +41,7 @@
 	"scripts": {
 		"build": "tsc -b && vite build",
 		"cf-typegen": "wrangler types",
-		"check": "tsc && vite build && wrangler deploy --dry-run && node -e \"const config = require('./dist/excalidraw_demo/wrangler.json'); console.log('Cron triggers:', (config.triggers?.crons ?? []).join(', '))\"",
+		"check": "tsc && vite build && wrangler deploy --dry-run",
 		"deploy": "bun run build && wrangler deploy",
 		"deploy:r2": "ENABLE_R2=1 bun run build && wrangler deploy",
 		"deploy:accounts": "ENABLE_ACCOUNTS=1 bun run build && wrangler deploy",
