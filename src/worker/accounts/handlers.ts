@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import { DEFAULT_LOGIN_NEXT_PATH } from "../../types/account.schema";
 import {
   isOriginAllowed,
   parseAllowedOrigins,
@@ -9,7 +10,7 @@ import {
   getErrorMessage,
   jsonResponse,
 } from "../http";
-import { logError } from "../log";
+import { logError, logEvent } from "../log";
 import { validateRoomId } from "../room-id";
 import { buildClearSessionCookie, buildSessionCookie, parseSessionCookie } from "./cookies";
 import {
@@ -18,6 +19,25 @@ import {
   pushRoomOwner,
   setRoomMetaAsOwner,
 } from "./room-sync";
+import {
+  GOOGLE_OAUTH_STATE_TTL_MS,
+  GOOGLE_START_IP_RATE_LIMIT,
+  buildClearOAuthStateCookie,
+  buildGoogleAuthorizationUrl,
+  buildGoogleRedirectUri,
+  buildOAuthStateCookie,
+  exchangeGoogleAuthorizationCode,
+  generateOAuthState,
+  generatePkcePair,
+  getGoogleConfig,
+  matchesOAuthState,
+  parseOAuthStateCookie,
+  resolveGoogleEndpoints,
+  signOAuthState,
+  verifyGoogleIdToken,
+  verifyOAuthState,
+  type OAuthStatePayload,
+} from "./google";
 import {
   authenticateSession,
   claimOrCreateDashboardRoom,
@@ -28,13 +48,16 @@ import {
   removeDashboardRoom,
   requestMagicLink,
   setUserDisplayName,
+  signInWithGoogle,
   syncDashboardRoomName,
   updateDashboardRoomPinned,
   verifyMagicLinkToken,
   type AuthenticatedSession,
 } from "./service";
-import type { AccountDb } from "./store";
+import { consumeAuthRateLimit, type AccountDb } from "./store";
+import { hashAccountToken } from "./tokens";
 import {
+  sanitizeNextPath,
   validateCreateRoomRequestBody,
   validateMagicLinkRequestBody,
   validatePinRoomBody,
@@ -43,6 +66,8 @@ import {
 
 export const ACCOUNT_BODY_MAX_BYTES = 4 * 1024;
 export const LINK_EXPIRED_REDIRECT = "/login?error=link_expired";
+export const GOOGLE_FAILED_REDIRECT = "/login?error=google_failed";
+export const GOOGLE_CANCELLED_REDIRECT = "/login?error=google_cancelled";
 
 type AppContext = Context<{ Bindings: Env }>;
 
@@ -55,6 +80,26 @@ export const accountsDisabledResponse = (): Response =>
     "Accounts are not enabled on this deployment",
     501
   );
+
+export const googleNotConfiguredResponse = (): Response =>
+  errorResponse(
+    "GOOGLE_NOT_CONFIGURED",
+    "Google sign-in is not configured on this deployment",
+    501
+  );
+
+const redirectResponse = (
+  location: string,
+  cookies: string[] = []
+): Response => {
+  const headers = new Headers();
+  headers.set("Location", location);
+  headers.set("Cache-Control", "no-store");
+  for (const cookie of cookies) {
+    headers.append("Set-Cookie", cookie);
+  }
+  return new Response(null, { status: 302, headers });
+};
 
 const getClientIp = (c: AppContext): string => {
   const headerIp = c.req.header("CF-Connecting-IP")?.trim();
@@ -297,6 +342,178 @@ export const handleVerifyMagicLink = async (
       error: getErrorMessage(error),
     });
     return errorResponse("PERSISTENCE_FAILED", "Failed to verify login", 500);
+  }
+};
+
+/** `GET /api/auth/google/start?next=/path` — begin Google OAuth (PKCE). */
+export const handleGoogleStart = async (
+  c: AppContext
+): Promise<Response> => {
+  const db = getAccountDb(c.env);
+  if (!db) {
+    await discardRequestBody(c.req.raw);
+    return accountsDisabledResponse();
+  }
+  const config = getGoogleConfig(c.env);
+  if (!config) {
+    await discardRequestBody(c.req.raw);
+    return googleNotConfiguredResponse();
+  }
+  const now = Date.now();
+  try {
+    const ipHash = await hashAccountToken(getClientIp(c));
+    const limit = await consumeAuthRateLimit(
+      db,
+      `google-start:ip:${ipHash}`,
+      GOOGLE_START_IP_RATE_LIMIT.maxRequests,
+      GOOGLE_START_IP_RATE_LIMIT.windowMs,
+      now
+    );
+    if (!limit.allowed) {
+      logEvent("auth.rate_limited", {
+        scope: "google",
+        retryAfterSeconds: limit.retryAfterSeconds,
+      });
+      return errorResponse(
+        "RATE_LIMITED",
+        "Too many sign-in attempts",
+        429,
+        { retryAfterSeconds: limit.retryAfterSeconds }
+      );
+    }
+    const next = sanitizeNextPath(
+      c.req.query("next"),
+      DEFAULT_LOGIN_NEXT_PATH
+    );
+    const state = generateOAuthState();
+    const { codeVerifier, codeChallenge } = await generatePkcePair();
+    const cookieValue = await signOAuthState(
+      {
+        state,
+        codeVerifier,
+        next,
+        exp: now + GOOGLE_OAUTH_STATE_TTL_MS,
+      },
+      config.clientSecret
+    );
+    const redirectUri = buildGoogleRedirectUri(c.env, c.req.url);
+    const authorizationUrl = buildGoogleAuthorizationUrl({
+      endpoints: resolveGoogleEndpoints(c.env),
+      clientId: config.clientId,
+      redirectUri,
+      state,
+      codeChallenge,
+    });
+    return redirectResponse(authorizationUrl, [
+      buildOAuthStateCookie(cookieValue, c.req.url),
+    ]);
+  } catch (error) {
+    logError("persistence.failed", {
+      operation: "accounts.google_start",
+      error: getErrorMessage(error),
+    });
+    return errorResponse("PERSISTENCE_FAILED", "Failed to start Google sign-in", 500);
+  }
+};
+
+/** `GET /api/auth/google/callback?code&state` — finish Google OAuth. */
+export const handleGoogleCallback = async (
+  c: AppContext
+): Promise<Response> => {
+  const db = getAccountDb(c.env);
+  if (!db) {
+    await discardRequestBody(c.req.raw);
+    return accountsDisabledResponse();
+  }
+  const config = getGoogleConfig(c.env);
+  if (!config) {
+    await discardRequestBody(c.req.raw);
+    return googleNotConfiguredResponse();
+  }
+  const clearCookie = buildClearOAuthStateCookie(c.req.url);
+  const failureRedirect = (error: "google_failed" | "google_cancelled") =>
+    redirectResponse(
+      error === "google_cancelled"
+        ? GOOGLE_CANCELLED_REDIRECT
+        : GOOGLE_FAILED_REDIRECT,
+      [clearCookie]
+    );
+
+  const providerError = c.req.query("error");
+  if (providerError !== undefined) {
+    const cancelled = providerError === "access_denied";
+    logEvent("auth.google_failed", {
+      reason: cancelled ? "cancelled" : "provider_error",
+    });
+    return failureRedirect(cancelled ? "google_cancelled" : "google_failed");
+  }
+
+  const now = Date.now();
+  const rawCookie = parseOAuthStateCookie(c.req.header("Cookie"));
+  let statePayload: OAuthStatePayload | null = null;
+  if (rawCookie) {
+    try {
+      statePayload = await verifyOAuthState(
+        rawCookie,
+        config.clientSecret,
+        now
+      );
+    } catch {
+      statePayload = null;
+    }
+  }
+  const queryState = c.req.query("state");
+  if (!statePayload || !matchesOAuthState(statePayload.state, queryState)) {
+    logEvent("auth.google_failed", { reason: "invalid_state" });
+    return failureRedirect("google_failed");
+  }
+  const code = c.req.query("code");
+  if (!code) {
+    logEvent("auth.google_failed", { reason: "missing_code" });
+    return failureRedirect("google_failed");
+  }
+  try {
+    const exchange = await exchangeGoogleAuthorizationCode({
+      endpoints: resolveGoogleEndpoints(c.env),
+      code,
+      clientId: config.clientId,
+      clientSecret: config.clientSecret,
+      redirectUri: buildGoogleRedirectUri(c.env, c.req.url),
+      codeVerifier: statePayload.codeVerifier,
+    });
+    if (!exchange.ok) {
+      logEvent("auth.google_failed", {
+        reason: `token_${exchange.reason}`,
+        status: exchange.status,
+      });
+      return failureRedirect("google_failed");
+    }
+    const verification = verifyGoogleIdToken(exchange.idToken, {
+      clientId: config.clientId,
+      nowMs: now,
+    });
+    if (!verification.ok) {
+      logEvent("auth.google_failed", {
+        reason: `id_token_${verification.reason}`,
+      });
+      return failureRedirect("google_failed");
+    }
+    const result = await signInWithGoogle(db, verification.claims, {
+      next: statePayload.next,
+      now,
+    });
+    return redirectResponse(result.nextPath, [
+      buildSessionCookie(result.sessionToken, c.req.url),
+      clearCookie,
+    ]);
+  } catch (error) {
+    logError("persistence.failed", {
+      operation: "accounts.google_callback",
+      error: getErrorMessage(error),
+    });
+    return errorResponse("PERSISTENCE_FAILED", "Failed to complete Google sign-in", 500, {
+      headers: { "Set-Cookie": clearCookie },
+    });
   }
 };
 

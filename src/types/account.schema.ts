@@ -12,6 +12,7 @@ export const ACCOUNT_ERROR_CODES = [
   "NOT_ROOM_OWNER",
   "INVALID_ROOM_ID",
   "EMAIL_SEND_FAILED",
+  "GOOGLE_NOT_CONFIGURED",
   "ORIGIN_NOT_ALLOWED",
   "METHOD_NOT_ALLOWED",
   "PERSISTENCE_FAILED",
@@ -33,6 +34,7 @@ export const ACCOUNT_ERROR_STATUS: Readonly<
   NOT_ROOM_OWNER: 403,
   INVALID_ROOM_ID: 400,
   EMAIL_SEND_FAILED: 502,
+  GOOGLE_NOT_CONFIGURED: 501,
   ORIGIN_NOT_ALLOWED: 403,
   METHOD_NOT_ALLOWED: 405,
   PERSISTENCE_FAILED: 500,
@@ -72,6 +74,9 @@ export const HealthResponseSchema = z.object({
   fileStorage: z.boolean().optional(),
   // Older servers omit the flag; treat missing as "accounts disabled".
   accounts: z.boolean().default(false),
+  // Sign-in method availability (false when accounts are disabled).
+  google: z.boolean().default(false),
+  magicLink: z.boolean().default(false),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 

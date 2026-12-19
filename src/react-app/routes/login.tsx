@@ -20,7 +20,7 @@ function LoginRoute() {
   return (
     <LoginPage
       next={sanitizeNextPath(search.next)}
-      linkExpired={search.error === "link_expired"}
+      error={search.error ?? null}
     />
   );
 }

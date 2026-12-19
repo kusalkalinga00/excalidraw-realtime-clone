@@ -45,6 +45,14 @@ export interface SessionRecord {
   lastSeenAt: number | null;
 }
 
+export interface UserIdentityRecord {
+  provider: string;
+  subject: string;
+  userId: string;
+  email: string | null;
+  createdAt: number;
+}
+
 export interface RoomRecord {
   roomId: string;
   ownerId: string | null;
@@ -84,6 +92,14 @@ interface SessionRow {
   created_at: number;
   expires_at: number;
   last_seen_at: number | null;
+}
+
+interface UserIdentityRow {
+  provider: string;
+  subject: string;
+  user_id: string;
+  email: string | null;
+  created_at: number;
 }
 
 interface RoomRow {
@@ -126,6 +142,14 @@ const mapLoginToken = (row: LoginTokenRow): LoginTokenRecord => ({
   createdAt: row.created_at,
   expiresAt: row.expires_at,
   usedAt: row.used_at ?? null,
+});
+
+const mapUserIdentity = (row: UserIdentityRow): UserIdentityRecord => ({
+  provider: row.provider,
+  subject: row.subject,
+  userId: row.user_id,
+  email: row.email ?? null,
+  createdAt: row.created_at,
 });
 
 const mapSession = (row: SessionRow): SessionRecord => ({
@@ -280,6 +304,41 @@ export const deleteLoginToken = async (
     .prepare("DELETE FROM login_tokens WHERE token_hash = ?")
     .bind(tokenHash)
     .run();
+};
+
+// --- external identities (Google sign-in) ----------------------------------
+
+export const getUserIdentity = async (
+  db: AccountDb,
+  provider: string,
+  subject: string
+): Promise<UserIdentityRecord | null> => {
+  const row = await db
+    .prepare(
+      "SELECT provider, subject, user_id, email, created_at FROM user_identities WHERE provider = ? AND subject = ?"
+    )
+    .bind(provider, subject)
+    .first<UserIdentityRow>();
+  return row ? mapUserIdentity(row) : null;
+};
+
+export const insertUserIdentityIfAbsent = async (
+  db: AccountDb,
+  record: UserIdentityRecord
+): Promise<boolean> => {
+  const result = await db
+    .prepare(
+      "INSERT OR IGNORE INTO user_identities (provider, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)"
+    )
+    .bind(
+      record.provider,
+      record.subject,
+      record.userId,
+      record.email,
+      record.createdAt
+    )
+    .run();
+  return readChanges(result) > 0;
 };
 
 // --- sessions --------------------------------------------------------------

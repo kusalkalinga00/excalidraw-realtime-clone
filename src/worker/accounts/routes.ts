@@ -7,6 +7,8 @@ import {
   handleDeleteMyRoom,
   handleGetMe,
   handleGetMyRooms,
+  handleGoogleCallback,
+  handleGoogleStart,
   handleLogout,
   handlePatchMe,
   handlePatchMyRoom,
@@ -54,6 +56,24 @@ export const mountAccountRoutes = (app: Hono<{ Bindings: Env }>): void => {
       return methodNotAllowed(c, "GET");
     }
     return handleVerifyMagicLink(c);
+  });
+
+  app.all("/api/auth/google/start", async (c) => {
+    const disabled = await disabledIfUnconfigured(c);
+    if (disabled) return disabled;
+    if (c.req.method.toUpperCase() !== "GET") {
+      return methodNotAllowed(c, "GET");
+    }
+    return handleGoogleStart(c);
+  });
+
+  app.all("/api/auth/google/callback", async (c) => {
+    const disabled = await disabledIfUnconfigured(c);
+    if (disabled) return disabled;
+    if (c.req.method.toUpperCase() !== "GET") {
+      return methodNotAllowed(c, "GET");
+    }
+    return handleGoogleCallback(c);
   });
 
   app.all("/api/auth/logout", async (c) => {

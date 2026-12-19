@@ -93,6 +93,30 @@ export const remainingRetrySeconds = (
   nowMs: number
 ): number => Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
 
+export const LOGIN_ERROR_MESSAGES = {
+  link_expired:
+    "That sign-in link has expired or was already used. Request a new one below.",
+  google_failed: "Google sign-in didn't complete. Please try again.",
+  google_cancelled: "Google sign-in was cancelled. Please try again.",
+} as const;
+
+/** Friendly inline alert copy for `/login?error=...` values. */
+export const loginErrorMessage = (error: unknown): string | null => {
+  if (typeof error !== "string") {
+    return null;
+  }
+  switch (error) {
+    case "link_expired":
+      return LOGIN_ERROR_MESSAGES.link_expired;
+    case "google_failed":
+      return LOGIN_ERROR_MESSAGES.google_failed;
+    case "google_cancelled":
+      return LOGIN_ERROR_MESSAGES.google_cancelled;
+    default:
+      return null;
+  }
+};
+
 export interface MagicLinkErrorInfo {
   message: string;
   retryAfterSeconds: number | null;

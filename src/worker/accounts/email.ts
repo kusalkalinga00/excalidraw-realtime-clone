@@ -6,6 +6,9 @@ export interface EmailEnv {
   EMAIL_FROM?: string;
   APP_ORIGIN?: string;
   AUTH_DEV_LINKS?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_OAUTH_TEST_BASE_URL?: string;
 }
 
 export interface MagicLinkEmailContent {
