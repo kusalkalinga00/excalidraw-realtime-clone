@@ -18,6 +18,8 @@ import type {
   DashboardRoom,
 } from "../src/types/account.schema";
 import {
+  MAX_COMMENTS_PER_THREAD,
+  MAX_COMMENT_THREADS,
   type CommentThread,
   type CommentsMessage,
 } from "../src/types/comment.schema";
@@ -7146,6 +7148,175 @@ const tests: TestDefinition[] = [
         y: 888,
         elementId: null,
       });
+    },
+  },
+  {
+    name: "comments limits and rate limit: 100 comments/thread, 500 threads, 30 writes/min per IP",
+    run: async () => {
+      // Reply limit: first comment + 99 replies = 100, next is 409.
+      const replyRoom = uniqueRoom("comments-reply-limit");
+      const rootThread = await createTestCommentThread(replyRoom, {
+        body: "Root comment",
+        authorName: "Alice",
+      });
+      for (let index = 0; index < MAX_COMMENTS_PER_THREAD - 1; index += 1) {
+        const reply = await replyComment(
+          replyRoom,
+          rootThread.id,
+          { body: `Reply ${index + 1}`, authorName: "Bob" },
+          { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+        );
+        assert.equal(reply.status, 201, `reply ${index + 1}`);
+        await reply.text();
+      }
+      const fullThreads = await readJson<{ threads: CommentThread[] }>(
+        await listComments(replyRoom)
+      );
+      assert.equal(
+        fullThreads.threads[0].comments.length,
+        MAX_COMMENTS_PER_THREAD
+      );
+      assert.deepEqual(
+        fullThreads.threads[0].comments.map((comment) => comment.body).slice(0, 2),
+        ["Root comment", "Reply 1"]
+      );
+      assert.equal(
+        fullThreads.threads[0].comments[MAX_COMMENTS_PER_THREAD - 1].body,
+        `Reply ${MAX_COMMENTS_PER_THREAD - 1}`
+      );
+      const overflowReply = await replyComment(
+        replyRoom,
+        rootThread.id,
+        { body: "One reply too many", authorName: "Bob" },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(overflowReply.status, 409);
+      assert.equal(
+        (await readJson<{ code: string }>(overflowReply)).code,
+        "COMMENT_LIMIT"
+      );
+      const stillFull = await readJson<{ threads: CommentThread[] }>(
+        await listComments(replyRoom)
+      );
+      assert.equal(
+        stillFull.threads[0].comments.length,
+        MAX_COMMENTS_PER_THREAD
+      );
+
+      // Thread limit: 500 threads per room (open + resolved), next is 409.
+      const threadRoom = uniqueRoom("comments-thread-limit");
+      for (let index = 0; index < MAX_COMMENT_THREADS; index += 1) {
+        const created = await createComment(
+          threadRoom,
+          {
+            anchor: commentAnchor(),
+            body: `Thread ${index + 1}`,
+            authorName: "Alice",
+          },
+          { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+        );
+        assert.equal(created.status, 201, `thread ${index + 1}`);
+        await created.text();
+      }
+      const overflowThread = await createComment(
+        threadRoom,
+        {
+          anchor: commentAnchor(),
+          body: "One thread too many",
+          authorName: "Alice",
+        },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(overflowThread.status, 409);
+      assert.equal(
+        (await readJson<{ code: string }>(overflowThread)).code,
+        "COMMENT_LIMIT"
+      );
+      const threadList = await readJson<{ threads: CommentThread[] }>(
+        await listComments(threadRoom)
+      );
+      assert.equal(threadList.threads.length, MAX_COMMENT_THREADS);
+
+      // Per-IP+room write rate limit: 30 mutations / 60 s across endpoints.
+      const rateRoom = uniqueRoom("comments-rate-limit");
+      const rateIp = "10.199.1.1";
+      let firstThreadId = "";
+      for (let index = 0; index < 29; index += 1) {
+        const created = await createComment(
+          rateRoom,
+          {
+            anchor: commentAnchor(),
+            body: `Rate thread ${index + 1}`,
+            authorName: "Alice",
+          },
+          { commentKey: COMMENT_KEY_A, clientIp: rateIp }
+        );
+        assert.equal(created.status, 201, `rate create ${index + 1}`);
+        const thread = await readCommentThread(created);
+        if (index === 0) {
+          firstThreadId = thread.id;
+        }
+      }
+      const thirtieth = await replyComment(
+        rateRoom,
+        firstThreadId,
+        { body: "30th mutation", authorName: "Bob" },
+        { commentKey: COMMENT_KEY_B, clientIp: rateIp }
+      );
+      assert.equal(thirtieth.status, 201);
+      await thirtieth.text();
+
+      const blockedCreate = await createComment(
+        rateRoom,
+        {
+          anchor: commentAnchor(),
+          body: "Blocked create",
+          authorName: "Alice",
+        },
+        { commentKey: COMMENT_KEY_A, clientIp: rateIp }
+      );
+      assert.equal(blockedCreate.status, 429);
+      const blockedBody = await readJson<{
+        code: string;
+        retryAfterSeconds?: number;
+      }>(blockedCreate);
+      assert.equal(blockedBody.code, "RATE_LIMITED");
+      assert.ok((blockedBody.retryAfterSeconds ?? 0) >= 1);
+      assert.equal(
+        blockedCreate.headers.get("retry-after"),
+        String(blockedBody.retryAfterSeconds)
+      );
+      const blockedPatch = await patchCommentThread(
+        rateRoom,
+        firstThreadId,
+        { resolved: true },
+        { commentKey: COMMENT_KEY_A, clientIp: rateIp }
+      );
+      assert.equal(blockedPatch.status, 429);
+      assert.equal(
+        (await readJson<{ code: string }>(blockedPatch)).code,
+        "RATE_LIMITED"
+      );
+      const otherIpCreate = await createComment(
+        rateRoom,
+        {
+          anchor: commentAnchor(),
+          body: "Other IP allowed",
+          authorName: "Alice",
+        },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(otherIpCreate.status, 201);
+      await otherIpCreate.text();
+      const rateList = await readJson<{ threads: CommentThread[] }>(
+        await listComments(rateRoom)
+      );
+      assert.equal(rateList.threads.length, 30);
+      assert.equal(
+        rateList.threads.find((thread) => thread.id === firstThreadId)
+          ?.comments.length,
+        2
+      );
     },
   },
   {
