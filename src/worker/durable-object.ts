@@ -1667,7 +1667,6 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       if (removed.length > 0) {
         logEvent("snapshot.prune", { roomHash });
       }
-      this.broadcastSnapshotsMessage("created", summary.id, null);
     } catch (error) {
       logError("persistence.failed", {
         roomHash,
