@@ -647,13 +647,13 @@ export const mapCommentsError = (
   if (code === "INVALID_BODY" || status === 400) {
     return "Check your comment and try again.";
   }
+  if (code === "LINK_REQUIRED" || code === "INVALID_LINK") {
+    return "You need a valid room link to view or add comments.";
+  }
   if (code === "INVALID_TOKEN" || status === 401) {
     return action === "load"
       ? "Couldn't load comments. Your access to this room may have expired."
       : "Your room access is no longer valid. Reload the room and try again.";
-  }
-  if (code === "LINK_REQUIRED" || code === "INVALID_LINK") {
-    return "You need a valid room link to view or add comments.";
   }
   if (code === "PERSISTENCE_FAILED" || (status !== undefined && status >= 500)) {
     return action === "load"

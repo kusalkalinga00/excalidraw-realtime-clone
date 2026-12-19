@@ -697,9 +697,15 @@ describe("comment error mapping", () => {
     expect(mapCommentsError({ code: "LINK_REQUIRED" })).toContain(
       "valid room link"
     );
+    expect(
+      mapCommentsError({ code: "LINK_REQUIRED", status: 401 }, "load")
+    ).toContain("valid room link");
     expect(mapCommentsError({ code: "INVALID_LINK" })).toContain(
       "valid room link"
     );
+    expect(
+      mapCommentsError({ code: "INVALID_LINK", status: 401 }, "create")
+    ).toContain("valid room link");
     expect(mapCommentsError({ code: "PERSISTENCE_FAILED" }, "create")).toContain(
       "couldn't save that comment"
     );
