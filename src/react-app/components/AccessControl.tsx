@@ -280,8 +280,8 @@ const AccessControl = ({
               data-access-state={mode}
               aria-label={chipLabel}
               className={cn(
-                "pointer-events-auto h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none",
-                "max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px] max-[480px]:px-1.5",
+                "pointer-events-auto h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none has-[>svg]:px-2.5",
+                "max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5",
                 modeChipClass
               )}
             >

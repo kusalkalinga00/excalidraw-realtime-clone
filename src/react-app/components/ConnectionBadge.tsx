@@ -27,7 +27,7 @@ const ConnectionBadge = ({ status }: ConnectionBadgeProps) => {
       variant="outline"
       className={cn(
         "pointer-events-none h-6 gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm select-none backdrop-blur-md motion-reduce:transition-none",
-        "max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px]",
+        "max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px]",
         "max-[480px]:relative max-[480px]:p-1.5"
       )}
       role="status"
