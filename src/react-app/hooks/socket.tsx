@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BufferEventType } from "../../types/event.schema";
+import type {
+  BufferEventType,
+  SocketGrantName,
+} from "../../types/event.schema";
 import { buildWebSocketUrl, type ApiLocationLike } from "../api-url";
 import {
   parseServerFrame,
@@ -47,6 +50,7 @@ export interface AuthAttemptSuccess {
   protected: boolean;
   role: "editor" | "viewer";
   viewAccess?: "public" | "link";
+  grant?: SocketGrantName;
 }
 
 export interface AuthAttemptFailure {
@@ -370,6 +374,7 @@ const useBufferedWebSocket = (
               ...(message.viewAccess
                 ? { viewAccess: message.viewAccess }
                 : {}),
+              ...(message.grant ? { grant: message.grant } : {}),
             });
           }
           handleMessageRef.current(message);

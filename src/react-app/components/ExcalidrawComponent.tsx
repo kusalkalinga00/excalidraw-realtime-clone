@@ -66,6 +66,8 @@ import {
   getRemoteCollaboratorProfile,
   type DisplayNameChangeDetail,
 } from "../presence";
+import { useAccount } from "../account-context";
+import { resolvePresenceDisplayName } from "../account-state";
 import {
   INITIAL_ROOM_ACCESS,
   canEditRoom,
@@ -80,6 +82,7 @@ import {
   type RoomAccessState,
 } from "../room-access";
 import {
+  buildRoomPath,
   consumeLinkFragment,
   getCreatedRoomLinks,
   getStoredLinkKind,
@@ -299,8 +302,19 @@ const ExcalidrawComponent = () => {
   const navigate = useNavigate();
 
   const [userId] = useState<string>(() => getTabUserId());
-  const [displayName, setDisplayNameState] = useState<string | null>(() =>
-    getDisplayName()
+  const account = useAccount();
+  const [localDisplayName, setLocalDisplayNameState] = useState<string | null>(
+    () => getDisplayName()
+  );
+  // Signed-in accounts use their saved display name (null → derived Guest
+  // name); signed-out and accounts-disabled users keep the local fallback.
+  const displayName = resolvePresenceDisplayName(
+    {
+      enabled: account.enabled,
+      status: account.status,
+      user: account.user,
+    },
+    localDisplayName
   );
   const displayNameRef = useRef(displayName);
   displayNameRef.current = displayName;
@@ -1945,12 +1959,14 @@ const ExcalidrawComponent = () => {
       if (result.viewAccess) {
         applyAuthViewAccess(result.viewAccess);
       }
+      const ownerField = result.grant === "owner" ? { owner: true } : {};
       if (result.protected) {
         storeAccessToken(passphrase);
         updateAccessState({
           ready: true,
           protected: true,
           role: result.role,
+          ...ownerField,
         });
       } else {
         clearAccessToken();
@@ -1958,6 +1974,7 @@ const ExcalidrawComponent = () => {
           ready: true,
           protected: false,
           role: result.role,
+          ...ownerField,
         });
       }
       scheduleSync();
@@ -1985,8 +2002,9 @@ const ExcalidrawComponent = () => {
       return { ok: false, message: validation.message };
     }
     const wasProtected = accessRef.current.protected;
+    const wasOwner = accessRef.current.owner === true;
     const currentToken = getCredential()?.token ?? null;
-    if (wasProtected && !currentToken) {
+    if (wasProtected && !currentToken && !wasOwner) {
       return {
         ok: false,
         message: "Unlock editing again before changing the passphrase.",
@@ -2041,12 +2059,15 @@ const ExcalidrawComponent = () => {
       if (authResult.viewAccess) {
         applyAuthViewAccess(authResult.viewAccess);
       }
+      const ownerField =
+        authResult.grant === "owner" || wasOwner ? { owner: true } : {};
       if (authResult.protected) {
         storeAccessToken(validation.value);
         updateAccessState({
           ready: true,
           protected: true,
           role: authResult.role,
+          ...ownerField,
         });
         pushNotice(
           createAccessSuccessNotice(
@@ -2061,6 +2082,7 @@ const ExcalidrawComponent = () => {
           ready: true,
           protected: false,
           role: authResult.role,
+          ...ownerField,
         });
         pushNotice(createAccessSuccessNotice("Room is open to edit."));
       }
@@ -2074,8 +2096,9 @@ const ExcalidrawComponent = () => {
   };
 
   const handleRemovePassphrase = async (): Promise<AccessDialogResult> => {
+    const wasOwner = accessRef.current.owner === true;
     const currentToken = getCredential()?.token ?? null;
-    if (accessRef.current.protected && !currentToken) {
+    if (accessRef.current.protected && !currentToken && !wasOwner) {
       return {
         ok: false,
         message: "Unlock editing again before removing the passphrase.",
@@ -2107,7 +2130,12 @@ const ExcalidrawComponent = () => {
       }
       clearAccessToken();
       autoAuthPendingRef.current = false;
-      updateAccessState({ ready: true, protected: false, role: "editor" });
+      updateAccessState({
+        ready: true,
+        protected: false,
+        role: "editor",
+        ...(wasOwner ? { owner: true } : {}),
+      });
       pushNotice(
         createAccessSuccessNotice(
           "Passphrase removed. Anyone with the link can edit."
@@ -2130,9 +2158,9 @@ const ExcalidrawComponent = () => {
     const handleDisplayNameChange = (event: Event) => {
       const detail = (event as CustomEvent<DisplayNameChangeDetail>).detail;
       if (detail && typeof detail === "object" && "name" in detail) {
-        setDisplayNameState(detail.name ?? null);
+        setLocalDisplayNameState(detail.name ?? null);
       } else {
-        setDisplayNameState(getDisplayName());
+        setLocalDisplayNameState(getDisplayName());
       }
     };
     window.addEventListener(DISPLAY_NAME_CHANGE_EVENT, handleDisplayNameChange);
@@ -2658,7 +2686,11 @@ const ExcalidrawComponent = () => {
           onSetPassphrase={handleSetPassphrase}
           onRemovePassphrase={handleRemovePassphrase}
         />
-        <DisplayNameControl userId={userId} displayName={displayName} />
+        <DisplayNameControl
+          userId={userId}
+          displayName={displayName}
+          signInNext={buildRoomPath(drawId)}
+        />
         <ShareDialog
           roomId={drawId}
           access={access}

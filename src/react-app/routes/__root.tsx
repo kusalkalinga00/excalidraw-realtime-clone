@@ -6,6 +6,7 @@ import {
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
+import AccountProvider from "../components/AccountProvider";
 import "../components/client-feedback.css";
 
 const RootNotFoundPage = () => (
@@ -59,10 +60,10 @@ const RootErrorPage = ({ error }: ErrorComponentProps) => {
 };
 
 const RootLayout = () => (
-  <>
+  <AccountProvider>
     <Outlet />
     {import.meta.env.DEV ? <TanStackRouterDevtools /> : null}
-  </>
+  </AccountProvider>
 );
 
 export const Route = createRootRoute({

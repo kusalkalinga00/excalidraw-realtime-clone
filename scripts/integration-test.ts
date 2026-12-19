@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
-import {
-  spawn,
-  spawnSync,
-  type ChildProcess,
-} from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   readdirSync,
@@ -16,6 +13,10 @@ import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import type {
+  AccountUser,
+  DashboardRoom,
+} from "../src/types/account.schema";
 import {
   AUTO_SNAPSHOT_QUIET_MS,
   MAX_CONNECTIONS_PER_ROOM,
@@ -51,11 +52,16 @@ const originalDevVars = existsSync(devVarsPath)
 const installTestSceneCapEnv = (): void => {
   const lines = (originalDevVars ?? "")
     .split(/\r?\n/)
-    .filter((line) => !/^\s*MAX_SCENE_BYTES\s*=/.test(line));
+    .filter(
+      (line) =>
+        !/^\s*MAX_SCENE_BYTES\s*=/.test(line) &&
+        !/^\s*AUTH_DEV_LINKS\s*=/.test(line)
+    );
   while (lines.length > 0 && lines[lines.length - 1] === "") {
     lines.pop();
   }
   lines.push(`MAX_SCENE_BYTES=${TEST_SCENE_CAP_BYTES}`);
+  lines.push("AUTH_DEV_LINKS=1");
   writeFileSync(devVarsPath, `${lines.join("\n")}\n`);
 };
 const restoreDevVars = (): void => {
@@ -112,9 +118,10 @@ const waitForExit = (child: ChildProcess, timeoutMs: number): Promise<void> =>
 
 const startDevServer = async (
   port: number,
-  options: { r2?: boolean } = {}
+  options: { r2?: boolean; accounts?: boolean } = {}
 ): Promise<DevServer> => {
   const r2 = options.r2 ?? true;
+  const accounts = options.accounts ?? false;
   const child = spawn(
     "bun",
     [
@@ -135,6 +142,7 @@ const startDevServer = async (
         BROWSER: "none",
         CI: "1",
         ENABLE_R2: r2 ? "1" : "",
+        ENABLE_ACCOUNTS: accounts ? "1" : "",
       },
       stdio: ["ignore", "pipe", "pipe"],
     }
@@ -205,6 +213,53 @@ const startDevServer = async (
 
   return { port, stop, output: () => output };
 };
+
+const wranglerBin = resolve(repoRoot, "node_modules/.bin/wrangler");
+
+const runWranglerD1 = (args: string[], label: string): void => {
+  const result = spawnSync(wranglerBin, args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: { ...process.env, CI: "1" },
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `${label} failed (${result.status}):\n${result.stdout}\n${result.stderr}`
+    );
+  }
+};
+
+const applyAccountsMigrations = (): void =>
+  runWranglerD1(
+    [
+      "d1",
+      "migrations",
+      "apply",
+      "DB",
+      "--local",
+      "--config",
+      "wrangler.accounts.json",
+    ],
+    "D1 local migrations"
+  );
+
+const sha256Hex = (value: string): string =>
+  createHash("sha256").update(value).digest("hex");
+
+const expireLoginToken = (token: string): void =>
+  runWranglerD1(
+    [
+      "d1",
+      "execute",
+      "DB",
+      "--local",
+      "--config",
+      "wrangler.accounts.json",
+      "--command",
+      `UPDATE login_tokens SET expires_at = 0 WHERE token_hash = '${sha256Hex(token)}'`,
+    ],
+    "D1 expire login token"
+  );
 
 type WireServerMessage = ServerMessage | AuthStateMessage;
 
@@ -1585,7 +1640,11 @@ const tests: TestDefinition[] = [
         health.headers.get("content-type") ?? "",
         /application\/json/
       );
-      assert.deepEqual(await readJson(health), { status: "ok", fileStorage: true });
+      assert.deepEqual(await readJson(health), {
+        status: "ok",
+        fileStorage: true,
+        accounts: false,
+      });
       // Requests without Origin get no CORS headers by default (not "*").
       assert.equal(health.headers.get("access-control-allow-origin"), null);
       assert.equal(health.headers.get("access-control-allow-methods"), null);
@@ -1672,6 +1731,7 @@ const tests: TestDefinition[] = [
       assert.deepEqual(await readJson(disallowedActual), {
         status: "ok",
         fileStorage: true,
+        accounts: false,
       });
       const nullOriginActual = await fetch(`${base}/api/health`, {
         headers: { Origin: "null" },
@@ -5594,7 +5654,1059 @@ const tests: TestDefinition[] = [
     },
   },
   {
-    // Must stay last: it swaps the shared server for one without R2.
+    name: "accounts: magic-link auth, sessions, dashboard rooms, owner grants, rate limits, and forged headers",
+    run: async () => {
+      // Unique per run: local D1 state can persist between runs.
+      const runSeed = Date.now();
+      const emailDomain = `run-${runSeed.toString(36)}.example.com`;
+      // Rate-limit windows are keyed by IP, so use per-run IPs as well.
+      const runIp = (offset: number): string =>
+        `10.${Math.floor(runSeed / 250) % 250}.${runSeed % 250}.${offset}`;
+      closeAllSockets();
+      await server.stop();
+      await sleep(500);
+      applyAccountsMigrations();
+      const nextPort = await getFreePort();
+      server = await startDevServer(nextPort, { r2: false, accounts: true });
+      port = nextPort;
+
+      const base = baseUrl();
+      const health = await fetch(`${base}/api/health`);
+      assert.equal(health.status, 200);
+      assert.deepEqual(await readJson(health), {
+        status: "ok",
+        fileStorage: false,
+        accounts: true,
+      });
+
+      let ipSequence = (runSeed % 200) * 250;
+      const nextIp = (): string => {
+        ipSequence += 1;
+        return `198.18.${Math.floor(ipSequence / 250)}.${(ipSequence % 250) + 1}`;
+      };
+
+      const requestMagicLink = (
+        email: string,
+        options: {
+          next?: string;
+          ip?: string;
+          headers?: Record<string, string>;
+        } = {}
+      ): Promise<Response> =>
+        fetch(`${base}/api/auth/magic-link`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "CF-Connecting-IP": options.ip ?? nextIp(),
+            ...(options.headers ?? {}),
+          },
+          body: JSON.stringify({
+            email,
+            ...(options.next !== undefined ? { next: options.next } : {}),
+          }),
+        });
+
+      interface AccountSession {
+        cookie: string;
+        user: AccountUser;
+        devLink: string;
+        token: string;
+        redirectLocation: string | null;
+      }
+
+      const signIn = async (
+        email: string,
+        options: { next?: string; ip?: string } = {}
+      ): Promise<AccountSession> => {
+        const response = await requestMagicLink(email, options);
+        assert.equal(response.status, 202, `magic link for ${email}`);
+        const body = await readJson<{ ok: boolean; devLink?: string }>(
+          response
+        );
+        assert.equal(body.ok, true);
+        assert.ok(body.devLink, "devLink must be present when AUTH_DEV_LINKS=1");
+        const devUrl = new URL(body.devLink);
+        assert.equal(devUrl.origin, base);
+        assert.equal(devUrl.pathname, "/api/auth/verify");
+        const token = devUrl.searchParams.get("token");
+        assert.ok(token);
+        assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+        const verify = await fetch(body.devLink, { redirect: "manual" });
+        assert.equal(verify.status, 302);
+        const redirectLocation = verify.headers.get("location");
+        assert.ok(redirectLocation && redirectLocation.startsWith("/"));
+        assert.equal(verify.headers.get("cache-control"), "no-store");
+        const setCookie = verify.headers.get("set-cookie");
+        assert.ok(setCookie);
+        assert.match(setCookie, /^exr_session=[A-Za-z0-9_-]{43};/);
+        for (const attribute of [
+          "Path=/",
+          "HttpOnly",
+          "SameSite=Lax",
+          "Max-Age=2592000",
+        ]) {
+          assert.ok(setCookie.includes(attribute), `cookie has ${attribute}`);
+        }
+        assert.ok(!/;\s*Secure/i.test(setCookie), "no Secure on http 127.0.0.1");
+        const cookie = setCookie.split(";")[0];
+        const me = await fetch(`${base}/api/me`, { headers: { Cookie: cookie } });
+        assert.equal(me.status, 200);
+        const meBody = await readJson<{ user: AccountUser }>(me);
+        return {
+          cookie,
+          user: meBody.user,
+          devLink: body.devLink,
+          token,
+          redirectLocation,
+        };
+      };
+
+      // --- validation and CSRF guards -------------------------------------
+      const invalidEmail = await requestMagicLink("not-an-email");
+      assert.equal(invalidEmail.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(invalidEmail)).code,
+        "INVALID_EMAIL"
+      );
+      const invalidNext = await requestMagicLink(`alice@${emailDomain}`, {
+        next: "//evil.example/dashboard",
+      });
+      assert.equal(invalidNext.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(invalidNext)).code,
+        "INVALID_BODY"
+      );
+      const malformedBody = await fetch(`${base}/api/auth/magic-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{not json",
+      });
+      assert.equal(malformedBody.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(malformedBody)).code,
+        "INVALID_BODY"
+      );
+      const wrongContentType = await fetch(`${base}/api/auth/magic-link`, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ email: `alice@${emailDomain}` }),
+      });
+      assert.equal(wrongContentType.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongContentType)).code,
+        "INVALID_BODY"
+      );
+      const crossOriginMagicLink = await fetch(
+        `${base}/api/auth/magic-link`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://evil.example",
+          },
+          body: JSON.stringify({ email: `alice@${emailDomain}` }),
+        }
+      );
+      assert.equal(crossOriginMagicLink.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(crossOriginMagicLink)).code,
+        "ORIGIN_NOT_ALLOWED"
+      );
+      const wrongMethod = await fetch(`${base}/api/me`);
+      assert.equal(wrongMethod.status, 401);
+      const notAllowedMethod = await fetch(`${base}/api/me`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(notAllowedMethod.status, 405);
+      assert.equal(notAllowedMethod.headers.get("allow"), "GET, PATCH");
+      await notAllowedMethod.body?.cancel();
+
+      // --- magic-link -> verify -> cookie -> /api/me ----------------------
+      const aliceFirst = await signIn(` Alice@${emailDomain.toUpperCase()} `, {
+        next: "/excalidraw/demo?x=1",
+      });
+      assert.equal(aliceFirst.user.email, `alice@${emailDomain}`);
+      assert.equal(aliceFirst.user.displayName, null);
+      assert.match(aliceFirst.user.id, /^usr_/);
+      assert.equal(typeof aliceFirst.user.createdAt, "number");
+      assert.equal(aliceFirst.redirectLocation, "/excalidraw/demo?x=1");
+
+      const unauthenticated = await fetch(`${base}/api/me`);
+      assert.equal(unauthenticated.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(unauthenticated)).code,
+        "UNAUTHENTICATED"
+      );
+      const badCookie = await fetch(`${base}/api/me`, {
+        headers: { Cookie: "exr_session=not-a-token" },
+      });
+      assert.equal(badCookie.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(badCookie)).code,
+        "UNAUTHENTICATED"
+      );
+
+      // Reused token -> link_expired.
+      const reused = await fetch(aliceFirst.devLink, { redirect: "manual" });
+      assert.equal(reused.status, 302);
+      assert.equal(reused.headers.get("location"), "/login?error=link_expired");
+      // Unknown / malformed tokens -> link_expired.
+      for (const badToken of ["bad", "A".repeat(43)]) {
+        const badVerify = await fetch(
+          `${base}/api/auth/verify?token=${encodeURIComponent(badToken)}`,
+          { redirect: "manual" }
+        );
+        assert.equal(badVerify.status, 302);
+        assert.equal(
+          badVerify.headers.get("location"),
+          "/login?error=link_expired"
+        );
+      }
+      // Expired token (manually expired in local D1) -> link_expired.
+      const expiringResponse = await requestMagicLink(`expired@${emailDomain}`);
+      assert.equal(expiringResponse.status, 202);
+      const expiringBody = await readJson<{ devLink: string }>(
+        expiringResponse
+      );
+      const expiringToken = new URL(expiringBody.devLink).searchParams.get(
+        "token"
+      );
+      assert.ok(expiringToken);
+      expireLoginToken(expiringToken);
+      const expiredVerify = await fetch(expiringBody.devLink, {
+        redirect: "manual",
+      });
+      assert.equal(expiredVerify.status, 302);
+      assert.equal(
+        expiredVerify.headers.get("location"),
+        "/login?error=link_expired"
+      );
+
+      // Invalid verify `next` falls back to the stored next path (no open redirect).
+      const nextResponse = await requestMagicLink(`next@${emailDomain}`, {
+        next: "/excalidraw/original",
+      });
+      assert.equal(nextResponse.status, 202);
+      const nextBody = await readJson<{ devLink: string }>(nextResponse);
+      const nextToken = new URL(nextBody.devLink).searchParams.get("token");
+      assert.ok(nextToken);
+      const nextVerify = await fetch(
+        `${base}/api/auth/verify?token=${encodeURIComponent(nextToken)}&next=${encodeURIComponent("//evil.example")}`,
+        { redirect: "manual" }
+      );
+      assert.equal(nextVerify.status, 302);
+      assert.equal(nextVerify.headers.get("location"), "/excalidraw/original");
+      const nextCookie = nextVerify.headers.get("set-cookie")?.split(";")[0];
+      assert.ok(nextCookie);
+
+      // --- PATCH /api/me, CSRF guard, logout ------------------------------
+      const patchMe = (
+        cookie: string | undefined,
+        body: unknown,
+        extraHeaders: Record<string, string> = {}
+      ): Promise<Response> =>
+        fetch(`${base}/api/me`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            ...(cookie ? { Cookie: cookie } : {}),
+            ...extraHeaders,
+          },
+          body: JSON.stringify(body),
+        });
+
+      const renamed = await patchMe(aliceFirst.cookie, {
+        displayName: "  Alice  ",
+      });
+      assert.equal(renamed.status, 200);
+      assert.equal(
+        (await readJson<{ user: AccountUser }>(renamed)).user.displayName,
+        "Alice"
+      );
+      const clearName = await patchMe(aliceFirst.cookie, { displayName: null });
+      assert.equal(clearName.status, 200);
+      assert.equal(
+        (await readJson<{ user: AccountUser }>(clearName)).user.displayName,
+        null
+      );
+      for (const invalidBody of [
+        { displayName: "a\u0001b" },
+        { displayName: "x".repeat(65) },
+        {},
+        { displayName: 5 },
+      ]) {
+        const invalidPatch = await patchMe(aliceFirst.cookie, invalidBody);
+        assert.equal(invalidPatch.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(invalidPatch)).code,
+          "INVALID_BODY"
+        );
+      }
+      const patchNoAuth = await patchMe(undefined, { displayName: "X" });
+      assert.equal(patchNoAuth.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(patchNoAuth)).code,
+        "UNAUTHENTICATED"
+      );
+      const patchWrongContentType = await fetch(`${base}/api/me`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "text/plain",
+          Cookie: aliceFirst.cookie,
+        },
+        body: JSON.stringify({ displayName: "Alice" }),
+      });
+      assert.equal(patchWrongContentType.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(patchWrongContentType)).code,
+        "INVALID_BODY"
+      );
+      const patchCrossOrigin = await patchMe(
+        aliceFirst.cookie,
+        { displayName: "Alice" },
+        { Origin: "https://evil.example" }
+      );
+      assert.equal(patchCrossOrigin.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(patchCrossOrigin)).code,
+        "ORIGIN_NOT_ALLOWED"
+      );
+      const patchSameOrigin = await patchMe(
+        aliceFirst.cookie,
+        { displayName: "Alice" },
+        { Origin: base }
+      );
+      assert.equal(patchSameOrigin.status, 200);
+      assert.equal(
+        (await readJson<{ user: AccountUser }>(patchSameOrigin)).user
+          .displayName,
+        "Alice"
+      );
+
+      // Logout clears the cookie and deletes the session.
+      const logout = await fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: aliceFirst.cookie },
+      });
+      assert.equal(logout.status, 204);
+      const clearCookie = logout.headers.get("set-cookie");
+      assert.ok(clearCookie);
+      assert.ok(clearCookie.startsWith("exr_session=;"));
+      assert.ok(clearCookie.includes("Max-Age=0"));
+      assert.ok(clearCookie.includes("Path=/"));
+      assert.ok(clearCookie.includes("HttpOnly"));
+      assert.ok(clearCookie.includes("SameSite=Lax"));
+      const afterLogout = await fetch(`${base}/api/me`, {
+        headers: { Cookie: aliceFirst.cookie },
+      });
+      assert.equal(afterLogout.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(afterLogout)).code,
+        "UNAUTHENTICATED"
+      );
+      const logoutAgain = await fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: aliceFirst.cookie },
+      });
+      assert.equal(logoutAgain.status, 204);
+      const logoutAgainCookie = logoutAgain.headers.get("set-cookie");
+      assert.ok(logoutAgainCookie?.startsWith("exr_session=;"));
+      assert.ok(logoutAgainCookie.includes("Max-Age=0"));
+      await logoutAgain.body?.cancel();
+      const logoutNoCookie = await fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+      });
+      assert.equal(logoutNoCookie.status, 204);
+      assert.ok(logoutNoCookie.headers.get("set-cookie")?.startsWith("exr_session=;"));
+      await logoutNoCookie.body?.cancel();
+      const logoutBadCookie = await fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: "exr_session=not-a-token" },
+      });
+      assert.equal(logoutBadCookie.status, 204);
+      assert.ok(logoutBadCookie.headers.get("set-cookie")?.startsWith("exr_session=;"));
+      await logoutBadCookie.body?.cancel();
+      const logoutCrossOrigin = await fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: nextCookie, Origin: "https://evil.example" },
+      });
+      assert.equal(logoutCrossOrigin.status, 403);
+      assert.equal(logoutCrossOrigin.headers.get("set-cookie"), null);
+      await logoutCrossOrigin.body?.cancel();
+      // Valid session still works after the rejected cross-origin logout.
+      const nextMe = await fetch(`${base}/api/me`, {
+        headers: { Cookie: nextCookie },
+      });
+      assert.equal(nextMe.status, 200);
+      await nextMe.body?.cancel();
+      const nextLogout = await fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: nextCookie },
+      });
+      assert.equal(nextLogout.status, 204);
+      await nextLogout.body?.cancel();
+
+      // --- dashboard rooms: create, claim, conflict, visit, pin, delete, release
+      const alice = await signIn(`alice@${emailDomain}`);
+      assert.equal(alice.user.id, aliceFirst.user.id);
+      assert.equal(alice.user.displayName, "Alice");
+      const bob = await signIn(`bob@${emailDomain}`);
+      assert.notEqual(bob.user.id, alice.user.id);
+
+      const meRooms = (
+        cookie: string,
+        extraHeaders: Record<string, string> = {}
+      ): Promise<Response> =>
+        fetch(`${base}/api/me/rooms`, {
+          headers: { Cookie: cookie, ...extraHeaders },
+        });
+      const postRoom = (
+        cookie: string | undefined,
+        body: Record<string, unknown> | undefined,
+        extraHeaders: Record<string, string> = {}
+      ): Promise<Response> =>
+        fetch(`${base}/api/me/rooms`, {
+          method: "POST",
+          headers: {
+            ...(body !== undefined
+              ? { "Content-Type": "application/json" }
+              : {}),
+            ...(cookie ? { Cookie: cookie } : {}),
+            ...extraHeaders,
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+
+      const initialRooms = await meRooms(alice.cookie);
+      assert.equal(initialRooms.status, 200);
+      assert.deepEqual(
+        (await readJson<{ rooms: DashboardRoom[] }>(initialRooms)).rooms,
+        []
+      );
+      const roomsNoAuth = await fetch(`${base}/api/me/rooms`);
+      assert.equal(roomsNoAuth.status, 401);
+      await roomsNoAuth.body?.cancel();
+      const forgedCreate = await postRoom(
+        undefined,
+        { name: "Forged" },
+        { "x-room-user-id": alice.user.id }
+      );
+      assert.equal(forgedCreate.status, 401);
+      await forgedCreate.body?.cancel();
+
+      const createResponse = await postRoom(alice.cookie, {
+        name: "  First Sketch  ",
+      });
+      assert.equal(createResponse.status, 201);
+      const createdRoom = (await readJson<{ room: DashboardRoom }>(
+        createResponse
+      )).room;
+      assert.match(createdRoom.roomId, /^[A-Za-z0-9]{12}$/);
+      assert.equal(createdRoom.name, "First Sketch");
+      assert.equal(createdRoom.role, "owner");
+      assert.equal(createdRoom.pinned, false);
+      assert.equal(createdRoom.lastOpenedAt, null);
+      assert.equal(typeof createdRoom.createdAt, "number");
+
+      // Already owned by caller -> 200 (idempotent).
+      const reclaim = await postRoom(alice.cookie, {
+        roomId: createdRoom.roomId,
+      });
+      assert.equal(reclaim.status, 200);
+      const reclaimed = (await readJson<{ room: DashboardRoom }>(reclaim))
+        .room;
+      assert.equal(reclaimed.createdAt, createdRoom.createdAt);
+      assert.equal(reclaimed.role, "owner");
+      assert.equal(reclaimed.name, "First Sketch");
+
+      // Owned by someone else -> 409, even with a forged user id header.
+      const conflict = await postRoom(
+        bob.cookie,
+        { roomId: createdRoom.roomId },
+        { "x-room-user-id": alice.user.id }
+      );
+      assert.equal(conflict.status, 409);
+      assert.equal(
+        (await readJson<{ code: string }>(conflict)).code,
+        "ROOM_ALREADY_OWNED"
+      );
+      const invalidRoomId = await postRoom(alice.cookie, { roomId: "" });
+      assert.equal(invalidRoomId.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(invalidRoomId)).code,
+        "INVALID_ROOM_ID"
+      );
+
+      // Empty body creates a generated room with no name.
+      const secondResponse = await postRoom(alice.cookie, undefined);
+      assert.equal(secondResponse.status, 201);
+      const secondRoom = (await readJson<{ room: DashboardRoom }>(
+        secondResponse
+      )).room;
+      assert.match(secondRoom.roomId, /^[A-Za-z0-9]{12}$/);
+      assert.equal(secondRoom.name, null);
+      assert.notEqual(secondRoom.roomId, createdRoom.roomId);
+
+      const visitUrl = (roomId: string): string =>
+        `${base}/api/me/rooms/${encodeURIComponent(roomId)}/visit`;
+      const patchRoomUrl = (roomId: string): string =>
+        `${base}/api/me/rooms/${encodeURIComponent(roomId)}`;
+
+      // Bob visits Alice's room -> member membership, lastOpenedAt, name refreshed.
+      const bobVisit = await fetch(visitUrl(createdRoom.roomId), {
+        method: "PUT",
+        headers: { Cookie: bob.cookie },
+      });
+      assert.equal(bobVisit.status, 204);
+      const bobRoomsRes = await meRooms(bob.cookie);
+      const bobRooms = (await readJson<{ rooms: DashboardRoom[] }>(bobRoomsRes))
+        .rooms;
+      assert.equal(bobRooms.length, 1);
+      assert.equal(bobRooms[0].roomId, createdRoom.roomId);
+      assert.equal(bobRooms[0].role, "member");
+      assert.equal(bobRooms[0].name, "First Sketch");
+      assert.equal(bobRooms[0].pinned, false);
+      assert.equal(typeof bobRooms[0].lastOpenedAt, "number");
+
+      // Alice visits both rooms; second room becomes most recent until pin.
+      for (const roomId of [createdRoom.roomId, secondRoom.roomId]) {
+        const visit = await fetch(visitUrl(roomId), {
+          method: "PUT",
+          headers: { Cookie: alice.cookie },
+        });
+        assert.equal(visit.status, 204);
+        await sleep(5);
+      }
+      const aliceRoomsBeforePin = (
+        await readJson<{ rooms: DashboardRoom[] }>(await meRooms(alice.cookie))
+      ).rooms;
+      assert.deepEqual(
+        aliceRoomsBeforePin.map((room) => room.roomId),
+        [secondRoom.roomId, createdRoom.roomId]
+      );
+      for (const room of aliceRoomsBeforePin) {
+        assert.equal(room.role, "owner");
+        assert.equal(typeof room.lastOpenedAt, "number");
+      }
+
+      const pin = await fetch(patchRoomUrl(createdRoom.roomId), {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ pinned: true }),
+      });
+      assert.equal(pin.status, 200);
+      const pinnedRoom = (await readJson<{ room: DashboardRoom }>(pin)).room;
+      assert.equal(pinnedRoom.pinned, true);
+      assert.equal(pinnedRoom.role, "owner");
+      const aliceRoomsAfterPin = (
+        await readJson<{ rooms: DashboardRoom[] }>(await meRooms(alice.cookie))
+      ).rooms;
+      assert.deepEqual(
+        aliceRoomsAfterPin.map((room) => room.roomId),
+        [createdRoom.roomId, secondRoom.roomId]
+      );
+      assert.equal(aliceRoomsAfterPin[0].pinned, true);
+
+      const invalidPin = await fetch(patchRoomUrl(createdRoom.roomId), {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ pinned: "yes" }),
+      });
+      assert.equal(invalidPin.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(invalidPin)).code,
+        "INVALID_BODY"
+      );
+      const missingPin = await fetch(patchRoomUrl(uniqueRoom("not-mine")), {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ pinned: true }),
+      });
+      assert.equal(missingPin.status, 404);
+      await missingPin.body?.cancel();
+
+      const tooLongRoomId = "x".repeat(257);
+      for (const [method, url, body] of [
+        ["PUT", visitUrl(tooLongRoomId), null],
+        [
+          "PATCH",
+          patchRoomUrl(tooLongRoomId),
+          JSON.stringify({ pinned: true }),
+        ],
+        ["DELETE", patchRoomUrl(tooLongRoomId), null],
+      ] as const) {
+        const res = await fetch(url, {
+          method,
+          headers: {
+            Cookie: alice.cookie,
+            ...(body ? { "Content-Type": "application/json" } : {}),
+          },
+          ...(body ? { body } : {}),
+        });
+        assert.equal(res.status, 400, `${method} invalid room id`);
+        assert.equal(
+          (await readJson<{ code: string }>(res)).code,
+          "INVALID_ROOM_ID"
+        );
+      }
+      const visitNoAuth = await fetch(visitUrl(createdRoom.roomId), {
+        method: "PUT",
+      });
+      assert.equal(visitNoAuth.status, 401);
+      await visitNoAuth.body?.cancel();
+
+      // Owner meta rename updates dashboard names.
+      const renameAsOwner = await fetch(roomMetaUrl(createdRoom.roomId), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ name: "Renamed Sketch" }),
+      });
+      assert.equal(renameAsOwner.status, 200);
+      const aliceRenamedRooms = (
+        await readJson<{ rooms: DashboardRoom[] }>(await meRooms(alice.cookie))
+      ).rooms;
+      assert.equal(
+        aliceRenamedRooms.find((room) => room.roomId === createdRoom.roomId)
+          ?.name,
+        "Renamed Sketch"
+      );
+      const bobRenamedRooms = (
+        await readJson<{ rooms: DashboardRoom[] }>(await meRooms(bob.cookie))
+      ).rooms;
+      assert.equal(
+        bobRenamedRooms.find((room) => room.roomId === createdRoom.roomId)
+          ?.name,
+        "Renamed Sketch"
+      );
+
+      // Removing from dashboard keeps ownership unless the owner releases it.
+      const bobRemove = await fetch(patchRoomUrl(createdRoom.roomId), {
+        method: "DELETE",
+        headers: { Cookie: bob.cookie },
+      });
+      assert.equal(bobRemove.status, 204);
+      assert.equal(
+        (await readJson<{ rooms: DashboardRoom[] }>(await meRooms(bob.cookie)))
+          .rooms.length,
+        0
+      );
+      const bobRelease = await fetch(
+        `${patchRoomUrl(createdRoom.roomId)}?release=1`,
+        { method: "DELETE", headers: { Cookie: bob.cookie } }
+      );
+      assert.equal(bobRelease.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(bobRelease)).code,
+        "NOT_ROOM_OWNER"
+      );
+
+      // Owner removes row without release, then re-claim restores it.
+      const aliceRemoveSecond = await fetch(
+        patchRoomUrl(secondRoom.roomId),
+        { method: "DELETE", headers: { Cookie: alice.cookie } }
+      );
+      assert.equal(aliceRemoveSecond.status, 204);
+      const aliceRoomsAfterRemove = (
+        await readJson<{ rooms: DashboardRoom[] }>(await meRooms(alice.cookie))
+      ).rooms;
+      assert.ok(
+        !aliceRoomsAfterRemove.some(
+          (room) => room.roomId === secondRoom.roomId
+        )
+      );
+      const reclaimSecond = await postRoom(alice.cookie, {
+        roomId: secondRoom.roomId,
+      });
+      assert.equal(reclaimSecond.status, 200);
+      assert.equal(
+        (await readJson<{ room: DashboardRoom }>(reclaimSecond)).room.role,
+        "owner"
+      );
+
+      // Owner release clears ownership; another user can claim the room.
+      const aliceRelease = await fetch(
+        `${patchRoomUrl(createdRoom.roomId)}?release=1`,
+        { method: "DELETE", headers: { Cookie: alice.cookie } }
+      );
+      assert.equal(aliceRelease.status, 204);
+      const aliceRoomsAfterRelease = (
+        await readJson<{ rooms: DashboardRoom[] }>(await meRooms(alice.cookie))
+      ).rooms;
+      assert.ok(
+        !aliceRoomsAfterRelease.some(
+          (room) => room.roomId === createdRoom.roomId
+        )
+      );
+      const bobClaimAfterRelease = await postRoom(bob.cookie, {
+        roomId: createdRoom.roomId,
+      });
+      assert.equal(bobClaimAfterRelease.status, 201);
+      const bobClaimedRoom = (await readJson<{ room: DashboardRoom }>(
+        bobClaimAfterRelease
+      )).room;
+      assert.equal(bobClaimedRoom.role, "owner");
+      assert.equal(bobClaimedRoom.name, "Renamed Sketch");
+
+      // --- owner privileges on passphrase-protected link-only room --------
+      const ownedResponse = await postRoom(alice.cookie, {
+        name: "Owned Live",
+      });
+      assert.equal(ownedResponse.status, 201);
+      const ownedRoom = (await readJson<{ room: DashboardRoom }>(ownedResponse))
+        .room;
+
+      const openSocketWithHeaders = async (
+        roomId: string,
+        headers: Record<string, string>
+      ): Promise<TestSocket> => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${port}/api/ws/${encodeURIComponent(roomId)}`,
+          { headers } as unknown as string[]
+        );
+        await new Promise<void>((resolveOpen, rejectOpen) => {
+          const timer = setTimeout(
+            () => rejectOpen(new Error("Timed out opening WebSocket")),
+            5000
+          );
+          ws.addEventListener(
+            "open",
+            () => {
+              clearTimeout(timer);
+              resolveOpen();
+            },
+            { once: true }
+          );
+          ws.addEventListener(
+            "error",
+            () => {
+              clearTimeout(timer);
+              rejectOpen(new Error("WebSocket connection error"));
+            },
+            { once: true }
+          );
+        });
+        return track(new TestSocket(ws));
+      };
+
+      // Forged x-room-user-id on the upgrade is stripped; cookie identity wins.
+      const ownerSocket = await openSocketWithHeaders(ownedRoom.roomId, {
+        Cookie: alice.cookie,
+        "x-room-user-id": bob.user.id,
+      });
+      const ownerSetup = await requestSetup(ownerSocket);
+      assert.equal(ownerSetup.auth?.role, "editor");
+      assert.equal(ownerSetup.auth?.grant, "owner");
+      ownerSocket.sendJson({ type: "auth", token: "not-a-passphrase" });
+      const ownerAuth = await nextAuthState(ownerSocket, {
+        protected: false,
+        role: "editor",
+      });
+      assert.equal(ownerAuth.grant, "owner");
+
+      // Owner sets passphrase with cookie only (no Authorization header).
+      const setPassphrase = await fetch(roomAuthUrl(ownedRoom.roomId), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ token: "supersecret" }),
+      });
+      assert.equal(setPassphrase.status, 200);
+      await setPassphrase.body?.cancel();
+      const ownerAfterPassphrase = await nextAuthState(ownerSocket, {
+        protected: true,
+        role: "editor",
+      });
+      assert.equal(ownerAfterPassphrase.grant, "owner");
+
+      // Non-owner signed-in Bob gets the normal viewer role on protected room,
+      // even with a forged owner id header.
+      const bobSocket = await openSocketWithHeaders(ownedRoom.roomId, {
+        Cookie: bob.cookie,
+        "x-room-user-id": alice.user.id,
+      });
+      const bobSetup = await requestSetup(bobSocket);
+      assert.equal(bobSetup.auth?.role, "viewer");
+      bobSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("bob-forbidden")],
+      });
+      await expectErrorCode(bobSocket, "READ_ONLY");
+      const bobMeta = await fetch(roomMetaUrl(ownedRoom.roomId), {
+        headers: { Cookie: bob.cookie },
+      });
+      assert.equal(bobMeta.status, 200);
+      await bobMeta.body?.cancel();
+      for (const [url, method, body] of [
+        [roomMetaUrl(ownedRoom.roomId), "PUT", { name: "Bob Rename" }],
+        [roomAuthUrl(ownedRoom.roomId), "PUT", { token: "bobsecret" }],
+        [roomLinkKindUrl(ownedRoom.roomId, "view"), "POST", null],
+      ] as const) {
+        const denied = await fetch(url, {
+          method,
+          headers: {
+            Cookie: bob.cookie,
+            ...(body ? { "Content-Type": "application/json" } : {}),
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        });
+        assert.equal(denied.status, 401, `${method} ${url}`);
+        assert.equal(
+          (await readJson<{ code: string }>(denied)).code,
+          "INVALID_TOKEN"
+        );
+      }
+
+      // Switch to link-only: non-owner socket is closed, owner stays editor.
+      const accessChange = await fetch(
+        roomAccessUrl(ownedRoom.roomId),
+        {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: alice.cookie,
+          },
+          body: JSON.stringify({ viewAccess: "link" }),
+        }
+      );
+      assert.equal(accessChange.status, 200);
+      await accessChange.body?.cancel();
+      const linksBroadcast = await nextLinks(ownerSocket);
+      assert.equal(linksBroadcast.viewAccess, "link");
+      await expectErrorCode(bobSocket, "LINK_REQUIRED");
+      const bobClose = await bobSocket.waitForClose();
+      assert.equal(bobClose.code, 4403);
+      assert.equal(bobClose.reason, "LINK_REQUIRED");
+
+      const ownerMetaGet = await fetch(roomMetaUrl(ownedRoom.roomId), {
+        headers: { Cookie: alice.cookie },
+      });
+      assert.equal(ownerMetaGet.status, 200);
+      await ownerMetaGet.body?.cancel();
+      const ownerMetaRename = await fetch(roomMetaUrl(ownedRoom.roomId), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ name: "Owned Renamed" }),
+      });
+      assert.equal(ownerMetaRename.status, 200);
+      await ownerMetaRename.body?.cancel();
+      const ownerViewLink = await fetch(
+        roomLinkKindUrl(ownedRoom.roomId, "view"),
+        { method: "POST", headers: { Cookie: alice.cookie } }
+      );
+      assert.equal(ownerViewLink.status, 200);
+      await ownerViewLink.body?.cancel();
+      const ownerAccess = await fetch(roomAccessUrl(ownedRoom.roomId), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ viewAccess: "link" }),
+      });
+      assert.equal(ownerAccess.status, 200);
+      await ownerAccess.body?.cancel();
+      const ownerSnapshotList = await fetch(
+        roomSnapshotsUrl(ownedRoom.roomId),
+        { headers: { Cookie: alice.cookie } }
+      );
+      assert.equal(ownerSnapshotList.status, 200);
+      await ownerSnapshotList.body?.cancel();
+      const ownerSnapshotCreate = await fetch(
+        roomSnapshotsUrl(ownedRoom.roomId),
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: alice.cookie,
+          },
+          body: JSON.stringify({ name: "Owner Snapshot" }),
+        }
+      );
+      assert.equal(ownerSnapshotCreate.status, 201);
+      const ownerSnapshot = (await readJson<{
+        snapshot: { id: string; name: string };
+      }>(ownerSnapshotCreate)).snapshot;
+      assert.equal(ownerSnapshot.name, "Owner Snapshot");
+      const ownerChangePassphrase = await fetch(
+        roomAuthUrl(ownedRoom.roomId),
+        {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Cookie: alice.cookie,
+          },
+          body: JSON.stringify({ token: "newsecret" }),
+        }
+      );
+      assert.equal(ownerChangePassphrase.status, 200);
+      await ownerChangePassphrase.body?.cancel();
+      const ownerRemovePassphrase = await fetch(
+        roomAuthUrl(ownedRoom.roomId),
+        { method: "DELETE", headers: { Cookie: alice.cookie } }
+      );
+      assert.equal(ownerRemovePassphrase.status, 200);
+      await ownerRemovePassphrase.body?.cancel();
+      const ownerReprotect = await fetch(roomAuthUrl(ownedRoom.roomId), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ token: "supersecret" }),
+      });
+      assert.equal(ownerReprotect.status, 200);
+      await ownerReprotect.body?.cancel();
+
+      // Forged header without a session is stripped: no owner access.
+      const forgedMeta = await fetch(roomMetaUrl(ownedRoom.roomId), {
+        headers: { "x-room-user-id": alice.user.id },
+      });
+      assert.equal(forgedMeta.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(forgedMeta)).code,
+        "LINK_REQUIRED"
+      );
+      const bobLinkOnlyMeta = await fetch(roomMetaUrl(ownedRoom.roomId), {
+        headers: { Cookie: bob.cookie },
+      });
+      assert.equal(bobLinkOnlyMeta.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(bobLinkOnlyMeta)).code,
+        "LINK_REQUIRED"
+      );
+
+      // Owner can still edit over WS on the protected link-only room.
+      ownerSocket.sendJson({
+        type: "elementChange",
+        data: [makeElement("owner-edit")],
+      });
+      const ownerEdit = await ownerSocket.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "owner-edit")
+      );
+      assert.equal(ownerEdit.type, "elementChange");
+      if (ownerEdit.type === "elementChange") {
+        assert.equal(ownerEdit.auth?.role, "editor");
+      }
+
+      // Releasing ownership updates live sockets; a pending non-owner socket
+      // gains owner access when it claims the room.
+      const pendingBobSocket = await openSocketWithHeaders(ownedRoom.roomId, {
+        Cookie: bob.cookie,
+      });
+      pendingBobSocket.sendRaw("setup");
+      await expectErrorCode(pendingBobSocket, "LINK_REQUIRED");
+
+      const releaseOwned = await fetch(
+        `${patchRoomUrl(ownedRoom.roomId)}?release=1`,
+        { method: "DELETE", headers: { Cookie: alice.cookie } }
+      );
+      assert.equal(releaseOwned.status, 204);
+      await expectErrorCode(ownerSocket, "LINK_REQUIRED");
+      const ownerClose = await ownerSocket.waitForClose();
+      assert.equal(ownerClose.code, 4403);
+      assert.equal(ownerClose.reason, "LINK_REQUIRED");
+
+      const bobClaimLive = await postRoom(bob.cookie, {
+        roomId: ownedRoom.roomId,
+      });
+      assert.equal(bobClaimLive.status, 201);
+      const bobOwned = (await readJson<{ room: DashboardRoom }>(
+        bobClaimLive
+      )).room;
+      assert.equal(bobOwned.role, "owner");
+      assert.equal(bobOwned.name, "Owned Renamed");
+      const bobOwnerAuth = await nextAuthState(pendingBobSocket, {
+        protected: true,
+        role: "editor",
+      });
+      assert.equal(bobOwnerAuth.grant, "owner");
+      const bobOwnerSetup = await requestSetup(pendingBobSocket);
+      assert.ok(
+        bobOwnerSetup.data.some((element) => element.id === "owner-edit")
+      );
+      assert.equal(bobOwnerSetup.auth?.role, "editor");
+      assert.equal(bobOwnerSetup.auth?.grant, "owner");
+      const bobOwnerMeta = await fetch(roomMetaUrl(ownedRoom.roomId), {
+        headers: { Cookie: bob.cookie },
+      });
+      assert.equal(bobOwnerMeta.status, 200);
+      await bobOwnerMeta.body?.cancel();
+
+      // --- magic-link rate limits (email and IP windows in D1) -----------
+      const emailLimitIp = runIp(77);
+      for (let index = 0; index < 5; index += 1) {
+        const allowed = await requestMagicLink(`limited@${emailDomain}`, {
+          ip: emailLimitIp,
+        });
+        assert.equal(allowed.status, 202, `email limit request ${index + 1}`);
+        await allowed.body?.cancel();
+      }
+      const emailBlocked = await requestMagicLink(`limited@${emailDomain}`, {
+        ip: emailLimitIp,
+      });
+      assert.equal(emailBlocked.status, 429);
+      const emailBlockedBody = await readJson<{
+        code: string;
+        retryAfterSeconds?: number;
+      }>(emailBlocked);
+      assert.equal(emailBlockedBody.code, "RATE_LIMITED");
+      assert.ok(
+        Number(emailBlocked.headers.get("retry-after")) >= 1,
+        "Retry-After header on 429"
+      );
+      assert.ok((emailBlockedBody.retryAfterSeconds ?? 0) >= 1);
+
+      const ipLimitIp = runIp(88);
+      for (let index = 0; index < 20; index += 1) {
+        const allowed = await requestMagicLink(
+          `ip-burst-${index}@${emailDomain}`,
+          { ip: ipLimitIp }
+        );
+        assert.equal(allowed.status, 202, `ip limit request ${index + 1}`);
+        await allowed.body?.cancel();
+      }
+      const ipBlocked = await requestMagicLink(`ip-burst-20@${emailDomain}`, {
+        ip: ipLimitIp,
+      });
+      assert.equal(ipBlocked.status, 429);
+      assert.ok(Number(ipBlocked.headers.get("retry-after")) >= 1);
+      const ipBlockedBody = await readJson<{
+        code: string;
+        retryAfterSeconds?: number;
+      }>(ipBlocked);
+      assert.equal(ipBlockedBody.code, "RATE_LIMITED");
+      assert.ok((ipBlockedBody.retryAfterSeconds ?? 0) >= 1);
+      const otherIpAllowed = await requestMagicLink(
+        `ip-burst-20@${emailDomain}`,
+        { ip: runIp(89) }
+      );
+      assert.equal(otherIpAllowed.status, 202);
+      await otherIpAllowed.body?.cancel();
+    },
+  },
+  {
+    // Swaps the shared server for one without accounts (accounts disabled path).
     name: "without R2 binding: health reports no file storage, uploads 501, fileRefs rejected, inline sync works",
     run: async () => {
       closeAllSockets();
@@ -5609,7 +6721,32 @@ const tests: TestDefinition[] = [
       assert.deepEqual(await readJson(health), {
         status: "ok",
         fileStorage: false,
+        accounts: false,
       });
+      for (const [method, path, body] of [
+        ["POST", "/api/auth/magic-link", { email: "disabled@example.com" }],
+        ["GET", "/api/auth/verify?token=x", null],
+        ["POST", "/api/auth/logout", null],
+        ["GET", "/api/me", null],
+        ["GET", "/api/me/rooms", null],
+        ["POST", "/api/me/rooms", {}],
+        ["PUT", "/api/me/rooms/some-room/visit", null],
+        ["PATCH", "/api/me/rooms/some-room", { pinned: true }],
+        ["DELETE", "/api/me/rooms/some-room", null],
+      ] as const) {
+        const disabled = await fetch(`${baseUrl()}${path}`, {
+          method,
+          ...(body !== null
+            ? {
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+              }
+            : {}),
+        });
+        assert.equal(disabled.status, 501, `${method} ${path}`);
+        const disabledBody = await readJson<{ code: string }>(disabled);
+        assert.equal(disabledBody.code, "ACCOUNTS_DISABLED", `${method} ${path}`);
+      }
 
       const room = uniqueRoom("no-r2");
       const upload = await uploadFile(room, "no-r2-file", sampleBytes(3));

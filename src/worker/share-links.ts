@@ -262,11 +262,17 @@ export const validateViewAccessUpdate = (
   return { ok: true, viewAccess: result.data };
 };
 
-export type SocketGrant = "passphrase" | "edit-link" | "view-link" | "public";
+export type SocketGrant =
+  | "owner"
+  | "passphrase"
+  | "edit-link"
+  | "view-link"
+  | "public";
 export type RoomRole = "editor" | "viewer";
 export type AccessDenialCode = "LINK_REQUIRED" | "INVALID_LINK";
 
 export type CredentialMatch =
+  | { kind: "owner" }
   | { kind: "none" }
   | { kind: "passphrase" }
   | { kind: "edit-link"; version: number }
@@ -336,6 +342,7 @@ export const roleForGrant = (
   protectedRoom: boolean
 ): RoomRole => {
   switch (grant) {
+    case "owner":
     case "passphrase":
     case "edit-link":
       return "editor";
@@ -400,6 +407,10 @@ export const resolveAccess = (
       : allow(room.protected ? "viewer" : "editor", "public");
 
   switch (match.kind) {
+    case "owner":
+      // Owners are never locked out: editor in every room state, including
+      // protected and link-only rooms.
+      return allow("editor", "owner");
     case "none":
       if (room.links.viewAccess === "link") {
         return deny("LINK_REQUIRED");
@@ -458,6 +469,9 @@ export const isManagementAuthorized = (
   room: RoomAccessState,
   match: CredentialMatch
 ): boolean => {
+  if (match.kind === "owner") {
+    return true;
+  }
   if (!requiresEditorCredentialForManagement(room)) {
     return true;
   }

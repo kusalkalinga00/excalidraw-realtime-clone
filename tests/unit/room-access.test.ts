@@ -95,6 +95,29 @@ describe("room access state helpers", () => {
     });
   });
 
+  test("owner grants are carried in room access state and cleared by non-owner grants", () => {
+    const owner = resolveServerAccess(INITIAL_ROOM_ACCESS, {
+      protected: true,
+      role: "editor",
+      grant: "owner",
+    });
+    expect(owner).toEqual({
+      next: { ready: true, protected: true, role: "editor", owner: true },
+      transition: "editor",
+      clearStoredToken: false,
+    });
+    const downgraded = resolveServerAccess(owner.next, {
+      protected: true,
+      role: "viewer",
+      grant: "public",
+    });
+    expect(downgraded.next).toEqual({
+      ready: true,
+      protected: true,
+      role: "viewer",
+    });
+  });
+
   test("editor to protected viewer is an external downgrade that clears the token", () => {
     const current: RoomAccessState = {
       ready: true,

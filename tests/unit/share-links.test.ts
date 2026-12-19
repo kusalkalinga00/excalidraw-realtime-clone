@@ -581,6 +581,33 @@ describe("role and management helpers", () => {
     expect(isEditorGrant("edit-link", true)).toBe(true);
   });
 
+  test("owner grant resolves to editor in every room state and can manage everything", () => {
+    for (const protectedRoom of [false, true]) {
+      for (const viewAccess of ["public", "link"] as const) {
+        for (const activeEditLink of [false, true]) {
+          let links = createDefaultRoomLinksState();
+          if (viewAccess === "link") {
+            links = withViewAccess(links, "link");
+          }
+          if (activeEditLink) {
+            links = withShareLink(links, "edit", fakeHash("a"), 1);
+          }
+          const room = { protected: protectedRoom, links };
+          expect(resolveAccess(room, { kind: "owner" })).toEqual({
+            canView: true,
+            role: "editor",
+            grant: "owner",
+            grantVersion: null,
+            denial: null,
+          });
+          expect(isManagementAuthorized(room, { kind: "owner" })).toBe(true);
+          expect(roleForGrant("owner", protectedRoom)).toBe("editor");
+          expect(isEditorGrant("owner", protectedRoom)).toBe(true);
+        }
+      }
+    }
+  });
+
   test("requires editor credentials for management unless the room is fully open", () => {
     const open: StoredRoomLinks = createDefaultRoomLinksState();
     expect(

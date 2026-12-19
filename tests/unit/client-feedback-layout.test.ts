@@ -376,6 +376,54 @@ describe("client feedback overlay layout", () => {
     expect(reducedMotionBlock).toContain("animation: none");
   });
 
+  test("account controls live inside the display-name popover (no 7th HUD chip)", () => {
+    const account = ruleBody(".excal-client-display-name__account");
+    expect(account).toContain("display: flex");
+    expect(account).toContain("border-top");
+
+    const text = ruleBody(".excal-client-display-name__account-text");
+    expect(text).toContain("overflow-wrap: anywhere");
+    expect(text).toContain("font-size: 12px");
+
+    const actions = ruleBody(".excal-client-display-name__account-actions");
+    expect(actions).toContain("flex-wrap: wrap");
+
+    const link = ruleBody(".excal-client-display-name__account-link");
+    expect(link).toContain("min-height: 36px");
+    expect(link).toContain("touch-action: manipulation");
+    expect(ruleBody(".excal-client-display-name__account-link:focus-visible")).toContain(
+      "outline"
+    );
+
+    const displayNameSource = readFileSync(
+      new URL(
+        "../../src/react-app/components/DisplayNameControl.tsx",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    expect(displayNameSource).toContain("useAccount()");
+    expect(displayNameSource).toContain("excal-client-display-name__account-link");
+    expect(displayNameSource).toContain("Sign out");
+    expect(displayNameSource).toContain("Dashboard");
+
+    // The HUD strip keeps the six existing chips; account UI is not a new
+    // top-level chip rendered by ExcalidrawComponent next to the others.
+    const canvasSource = readFileSync(
+      new URL(
+        "../../src/react-app/components/ExcalidrawComponent.tsx",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    const hudStart = canvasSource.indexOf('<div className="excal-client-hud">');
+    const hudEnd = canvasSource.indexOf("<RoomLoading", hudStart);
+    const hudMarkup = canvasSource.slice(hudStart, hudEnd);
+    expect(hudMarkup).not.toContain("AccountMenu");
+    expect(hudMarkup).not.toContain("account-menu");
+    expect(hudMarkup).toContain("signInNext={buildRoomPath(drawId)}");
+  });
+
   test("compact phone HUD fits within 375px by hiding the status label visually", () => {
     const narrowHud = ruleBody(".excal-client-hud", narrowBlock);
     expect(narrowHud).toContain("max-width: calc(100vw - 16px)");

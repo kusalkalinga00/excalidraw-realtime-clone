@@ -468,6 +468,13 @@ describe("parseClientMessage auth and fileRefs", () => {
         auth: { protected: false, role: "editor" },
       }).success
     ).toBe(true);
+    expect(
+      ExcalidrawElementChangeSchema.safeParse({
+        type: "elementChange",
+        data: [validElement],
+        auth: { protected: true, role: "editor", grant: "owner" },
+      }).success
+    ).toBe(true);
   });
 
   test("rejects overlapping inline file and fileRef ids and too many refs", () => {
@@ -668,9 +675,18 @@ describe("share link schemas", () => {
         type: "auth",
         protected: true,
         role: "viewer",
-        grant: "owner",
+        grant: "admin",
       }).success
     ).toBe(false);
+    expect(
+      AuthStateMessageSchema.parse({
+        type: "auth",
+        protected: false,
+        role: "editor",
+        viewAccess: "link",
+        grant: "owner",
+      }).grant
+    ).toBe("owner");
   });
 });
 
