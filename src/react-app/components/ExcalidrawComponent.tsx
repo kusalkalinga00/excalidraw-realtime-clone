@@ -62,6 +62,7 @@ import {
 import {
   DISPLAY_NAME_CHANGE_EVENT,
   getDisplayName,
+  getGuestDisplayName,
   getRemoteCollaboratorProfile,
   type DisplayNameChangeDetail,
 } from "../presence";
@@ -2679,7 +2680,7 @@ const ExcalidrawComponent = () => {
         <VersionHistoryPanel
           roomId={drawId}
           role={access.role}
-          displayName={displayName}
+          displayName={displayName ?? getGuestDisplayName(userId)}
           getCredential={getCredential}
           snapshotsEvent={snapshotsEvent}
         />
