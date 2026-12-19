@@ -24,12 +24,15 @@ import {
   type ExcalidrawElementLike,
   type SlideFrame,
 } from "../slides";
+import PdfExportControl from "./PdfExportControl";
 import "./client-feedback.css";
 
 export interface SlidesPanelProps {
   excalidrawAPI: ExcalidrawImperativeAPI | null;
   canEdit: boolean;
   hydrated?: boolean;
+  roomId: string;
+  roomName: string | null;
   /** Called after slide mutations write to the scene so sync flushes promptly. */
   onSceneChanged?: () => void;
   /** Start presenter mode from the given slide (or the first slide). */
@@ -416,6 +419,8 @@ const SlidesPanel = ({
   excalidrawAPI,
   canEdit,
   hydrated = false,
+  roomId,
+  roomName,
   onSceneChanged,
   onStartPresenting,
 }: SlidesPanelProps) => {
@@ -438,6 +443,7 @@ const SlidesPanel = ({
   const [status, setStatus] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [, setSceneTick] = useState(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -588,6 +594,11 @@ const SlidesPanel = ({
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
+      // The PDF export dialog is a modal above the panel; let its own
+      // Escape/Tab handling run without closing the panel underneath.
+      if (exportDialogOpen) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -609,6 +620,9 @@ const SlidesPanel = ({
       trapTabKey(event, dialogRef.current);
     };
     const handlePointerDown = (event: PointerEvent) => {
+      if (exportDialogOpen) {
+        return;
+      }
       const container = containerRef.current;
       if (
         container &&
@@ -624,7 +638,7 @@ const SlidesPanel = ({
       document.removeEventListener("keydown", handleKeyDown, true);
       document.removeEventListener("pointerdown", handlePointerDown, true);
     };
-  }, [open, closePanel, cancelRename, cancelDelete]);
+  }, [open, exportDialogOpen, closePanel, cancelRename, cancelDelete]);
 
   useEffect(() => {
     if (!open) {
@@ -999,6 +1013,13 @@ const SlidesPanel = ({
                   Add slide
                 </button>
               ) : null}
+              <PdfExportControl
+                excalidrawAPI={excalidrawAPI}
+                roomId={roomId}
+                roomName={roomName}
+                slideCount={slides.length}
+                onDialogOpenChange={setExportDialogOpen}
+              />
             </div>
 
             {!canEdit ? (
