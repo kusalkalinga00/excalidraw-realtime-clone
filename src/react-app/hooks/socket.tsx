@@ -194,7 +194,11 @@ const useBufferedWebSocket = (
     const dropEphemeralBufferedEvents = () => {
       const buffered = bufferedEventsRef.current;
       for (const key of Object.keys(buffered)) {
-        if (key.startsWith("pointer:") || key.startsWith("viewport:")) {
+        if (
+          key.startsWith("pointer:") ||
+          key.startsWith("viewport:") ||
+          key.startsWith("presentation:")
+        ) {
           delete buffered[key];
         }
       }
@@ -501,7 +505,9 @@ const useBufferedWebSocket = (
         const sent = sendTextSafely(ws, JSON.stringify(event));
         if (
           sent &&
-          (key.startsWith("pointer:") || key.startsWith("viewport:"))
+          (key.startsWith("pointer:") ||
+            key.startsWith("viewport:") ||
+            key.startsWith("presentation:"))
         ) {
           lastPointerSentAt.set(key, now);
         }
@@ -543,10 +549,15 @@ const useBufferedWebSocket = (
   }, [id, connectionEpoch]);
 
   const sendEvent = useCallback((event: BufferEventType) => {
-    if (event.type === "pointer" || event.type === "viewport") {
+    if (
+      event.type === "pointer" ||
+      event.type === "viewport" ||
+      event.type === "presentation"
+    ) {
       const ws = socketRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) {
-        // Ephemeral cursor/viewport frames are dropped while disconnected.
+        // Ephemeral cursor/viewport/presentation frames are dropped while
+        // disconnected.
         return;
       }
     }

@@ -20,6 +20,7 @@ import {
   PASSPHRASE_MAX_LENGTH,
   PASSPHRASE_MIN_LENGTH,
   PointerEventSchema,
+  PresentationEventSchema,
   PROTOCOL_LIMITS,
   RoomLinksMessageSchema,
   RoomLinksStateSchema,
@@ -905,6 +906,102 @@ describe("viewport message schema", () => {
       expect(direct.success).toBe(false);
       // JSON cannot represent non-finite numbers; they serialize as null and
       // are still rejected as invalid payloads by the client parser.
+      const result = parseClientMessage(JSON.stringify(payload));
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe("INVALID_PAYLOAD");
+      }
+    }
+  });
+});
+
+describe("presentation message schema", () => {
+  const validFrames = [
+    {
+      type: "presentation",
+      data: {
+        userId: "u-a",
+        action: "start",
+        slideId: "frame-1",
+        slideIndex: 0,
+        slideCount: 3,
+        username: "Alice",
+      },
+    },
+    {
+      type: "presentation",
+      data: {
+        userId: "u-a",
+        action: "slide",
+        slideId: "frame-2",
+        slideIndex: 1,
+        slideCount: 3,
+      },
+    },
+    {
+      type: "presentation",
+      data: {
+        userId: "u-a",
+        action: "stop",
+        slideId: null,
+        slideIndex: 0,
+        slideCount: 0,
+      },
+    },
+  ];
+
+  test("accepts start/slide/stop frames through parse and server schemas", () => {
+    for (const message of validFrames) {
+      expect(parseClientMessage(JSON.stringify(message))).toEqual({
+        ok: true,
+        message,
+      });
+      expect(ServerMessageSchema.safeParse(message)).toEqual({
+        success: true,
+        data: message,
+      });
+      expect(PresentationEventSchema.safeParse(message).success).toBe(true);
+    }
+  });
+
+  test("rejects invalid actions, slide fields, indexes, and usernames", () => {
+    const base = validFrames[0]!;
+    const bad = [
+      { ...base, data: { ...base.data, action: "pause" } },
+      { ...base, data: { ...base.data, action: "SLIDE" } },
+      { ...base, data: { ...base.data, userId: "" } },
+      { ...base, data: { ...base.data, userId: 42 } },
+      {
+        ...base,
+        data: {
+          ...base.data,
+          userId: "x".repeat(PROTOCOL_LIMITS.maxIdLength + 1),
+        },
+      },
+      { ...base, data: { ...base.data, slideId: 123 } },
+      { ...base, data: { ...base.data, slideId: "" } },
+      {
+        ...base,
+        data: {
+          ...base.data,
+          slideId: "x".repeat(PROTOCOL_LIMITS.maxIdLength + 1),
+        },
+      },
+      { ...base, data: { ...base.data, slideIndex: -1 } },
+      { ...base, data: { ...base.data, slideIndex: 1.5 } },
+      { ...base, data: { ...base.data, slideIndex: "0" } },
+      { ...base, data: { ...base.data, slideCount: -1 } },
+      { ...base, data: { ...base.data, slideCount: 2.2 } },
+      { ...base, data: { ...base.data, slideCount: null } },
+      { ...base, data: { ...base.data, username: "Bad\u0007Name" } },
+      { ...base, data: { ...base.data, username: "" } },
+      { ...base, data: { ...base.data, username: "x".repeat(65) } },
+      { ...base, data: { ...base.data, slideId: undefined } },
+      { ...base, data: null },
+      { ...base, data: undefined },
+    ];
+    for (const payload of bad) {
+      expect(PresentationEventSchema.safeParse(payload).success).toBe(false);
       const result = parseClientMessage(JSON.stringify(payload));
       expect(result.ok).toBe(false);
       if (!result.ok) {
