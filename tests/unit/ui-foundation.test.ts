@@ -43,6 +43,10 @@ describe("shadcn foundation", () => {
     expect(css).toContain("--z-index-tooltip: 1120;");
     expect(css).toContain("all: revert-layer;");
     expect(css).toContain("line-height: normal;");
+    expect(css).toContain(
+      '[data-sonner-toaster][data-y-position="bottom"]'
+    );
+    expect(css).toContain("--offset-bottom: 64px !important;");
   });
 
   test("Radix portal primitives use the app z-index tokens", () => {

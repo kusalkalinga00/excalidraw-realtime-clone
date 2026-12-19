@@ -158,4 +158,12 @@
   .excalidraw {
     line-height: normal;
   }
+
+  /* Sonner switches to its mobile offset at 600px; keep bottom-center toasts
+     above Excalidraw's bottom controls across the old <=1080px breakpoint. */
+  @media (max-width: 1080px) {
+    [data-sonner-toaster][data-y-position="bottom"] {
+      --offset-bottom: 64px !important;
+    }
+  }
 }
