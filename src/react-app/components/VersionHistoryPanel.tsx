@@ -480,6 +480,18 @@ const VersionHistoryPanel = ({
     resetActionState();
   }, [resetActionState]);
 
+  // Losing edit access (for example an external downgrade) closes any inline
+  // confirm/rename flow so it can't reappear stale if editing is unlocked again.
+  useEffect(() => {
+    if (canManage) {
+      return;
+    }
+    resetActionState();
+    setSaveNameError(null);
+    setSaveError(null);
+    setSaveStatus(null);
+  }, [canManage, resetActionState]);
+
   const loadList = useCallback(async () => {
     const requestId = listRequestSeqRef.current + 1;
     listRequestSeqRef.current = requestId;
@@ -682,6 +694,7 @@ const VersionHistoryPanel = ({
         return;
       }
       setSelectedId(snapshotId);
+      setSaveStatus(null);
       resetActionState();
     },
     [resetActionState]
