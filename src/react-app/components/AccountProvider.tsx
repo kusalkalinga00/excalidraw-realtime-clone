@@ -11,6 +11,7 @@ import {
 import {
   INITIAL_ACCOUNT_STATE,
   accountReducer,
+  isSignOutNetworkFailure,
   resolveAccountBootstrap,
 } from "../account-state";
 
@@ -47,9 +48,13 @@ const AccountProvider = ({ children }: AccountProviderProps) => {
   const signOut = useCallback(async () => {
     try {
       await logout();
-    } catch {
-      // Clearing local state still signs the UI out immediately; the session
-      // cookie is HttpOnly and expires server-side if the request failed.
+    } catch (error) {
+      if (isSignOutNetworkFailure(error)) {
+        // Stay signed in and let the menu surface the network error.
+        throw error;
+      }
+      // Non-network failures (e.g. an already-gone session) still clear the
+      // local account state; logout is idempotent server-side.
     }
     dispatch({ type: "signed-out" });
   }, []);

@@ -87,6 +87,14 @@ export const resolveAccountBootstrap = async (
 };
 
 /**
+ * Sign-out failures only keep the user signed in when the request could not
+ * reach the server; otherwise the local session is cleared (the server is
+ * idempotent and any non-network error means the session is unusable).
+ */
+export const isSignOutNetworkFailure = (error: unknown): boolean =>
+  error instanceof AccountApiError && error.network === true;
+
+/**
  * Presence name resolution: signed-in accounts use the saved account display
  * name (falling back to the derived Guest name when unset); signed-out and
  * accounts-disabled users keep using the local device display name.

@@ -198,9 +198,17 @@ const DisplayNameControl = ({
       return;
     }
     setSigningOut(true);
+    setError(null);
     try {
       await account.signOut();
       closeDialog();
+    } catch (err) {
+      setError(
+        mapAccountErrorMessage(
+          err,
+          "Couldn't sign out. Check your connection and try again."
+        )
+      );
     } finally {
       setSigningOut(false);
     }

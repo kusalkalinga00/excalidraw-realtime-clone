@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useAccount } from "../account-context";
+import { mapAccountErrorMessage } from "../account-ui";
 import "./home.css";
 import "./account.css";
 
@@ -16,6 +17,7 @@ const AccountMenu = ({ hideDashboardLink = false }: AccountMenuProps) => {
   const { enabled, status, user, signOut } = useAccount();
   const [open, setOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   const baseId = useId();
   const popoverId = `${baseId}-popover`;
@@ -30,6 +32,7 @@ const AccountMenu = ({ hideDashboardLink = false }: AccountMenuProps) => {
   const close = useCallback((returnFocus = true) => {
     const wasOpen = openRef.current;
     setOpen(false);
+    setSignOutError(null);
     if (returnFocus && wasOpen) {
       buttonRef.current?.focus();
     }
@@ -78,6 +81,7 @@ const AccountMenu = ({ hideDashboardLink = false }: AccountMenuProps) => {
   useEffect(() => {
     if (!enabled || status !== "signed-in") {
       setOpen(false);
+      setSignOutError(null);
     }
   }, [enabled, status]);
 
@@ -92,10 +96,18 @@ const AccountMenu = ({ hideDashboardLink = false }: AccountMenuProps) => {
     if (signingOut) {
       return;
     }
+    setSignOutError(null);
     setSigningOut(true);
     try {
       await signOut();
       setOpen(false);
+    } catch (error) {
+      setSignOutError(
+        mapAccountErrorMessage(
+          error,
+          "Couldn't sign out. Check your connection and try again."
+        )
+      );
     } finally {
       setSigningOut(false);
     }
@@ -112,7 +124,14 @@ const AccountMenu = ({ hideDashboardLink = false }: AccountMenuProps) => {
         aria-controls={open ? popoverId : undefined}
         aria-label={`Account menu for ${user.email}`}
         title={user.email}
-        onClick={() => (open ? close(false) : setOpen(true))}
+        onClick={() => {
+          setSignOutError(null);
+          if (open) {
+            close(false);
+          } else {
+            setOpen(true);
+          }
+        }}
       >
         <span className="account-menu__avatar" aria-hidden="true">
           {initial}
@@ -153,6 +172,11 @@ const AccountMenu = ({ hideDashboardLink = false }: AccountMenuProps) => {
             </p>
             <p className="account-menu__email">{user.email}</p>
           </div>
+          {signOutError ? (
+            <p className="account-menu__error" role="alert">
+              {signOutError}
+            </p>
+          ) : null}
           <div className="account-menu__actions">
             {hideDashboardLink ? null : (
               <Link

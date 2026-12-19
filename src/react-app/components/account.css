@@ -208,6 +208,18 @@
   overflow-wrap: anywhere;
 }
 
+.account-menu__error {
+  margin: 6px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--home-danger-border);
+  border-radius: 9px;
+  background: var(--home-danger-soft);
+  color: var(--home-danger);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
 .account-menu__actions {
   display: flex;
   flex-direction: column;

@@ -3,6 +3,7 @@ import { AccountApiError, type AccountUser } from "../../src/react-app/account-a
 import {
   INITIAL_ACCOUNT_STATE,
   accountReducer,
+  isSignOutNetworkFailure,
   resolveAccountBootstrap,
   resolvePresenceDisplayName,
   type AccountState,
@@ -146,6 +147,34 @@ describe("resolveAccountBootstrap", () => {
         },
       })
     ).toEqual({ enabled: false, user: null });
+  });
+});
+
+describe("sign-out failure policy", () => {
+  test("only network failures keep the user signed in and surface an error", () => {
+    expect(
+      isSignOutNetworkFailure(
+        new AccountApiError("offline", { code: "NETWORK_ERROR", network: true })
+      )
+    ).toBe(true);
+    expect(
+      isSignOutNetworkFailure(
+        new AccountApiError("cancelled", {
+          code: "ABORTED",
+          network: true,
+          aborted: true,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isSignOutNetworkFailure(
+        new AccountApiError("server error", {
+          code: "PERSISTENCE_FAILED",
+          status: 500,
+        })
+      )
+    ).toBe(false);
+    expect(isSignOutNetworkFailure(new Error("boom"))).toBe(false);
   });
 });
 
