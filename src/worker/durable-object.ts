@@ -3,6 +3,7 @@ import {
   AUTH_IP_RATE_LIMIT,
   AUTH_SOCKET_RATE_LIMIT,
   MAX_CONNECTIONS_PER_ROOM,
+  MAX_MANUAL_SNAPSHOTS,
   MAX_SCENE_BYTES,
   MAX_UPLOAD_FILE_BYTES,
   getUtf8ByteLength,
@@ -14,6 +15,9 @@ import {
   WS_RATE_LIMIT,
   type ErrorMessage,
   type ExcalidrawElementChange,
+  type SnapshotKind,
+  type SnapshotSummary,
+  type SnapshotsMessage,
   type SocketErrorCode,
   type SyncFile,
 } from "../types/event.schema";
@@ -24,6 +28,7 @@ import {
   SCENE_STORAGE_KEY,
   shouldRejectSceneGrowth,
   toPersistedScene,
+  type PersistedScene,
   type SceneSnapshot,
 } from "../types/scene";
 import {
@@ -114,6 +119,28 @@ import {
   type StoredRoomLinks,
   type SocketGrant,
 } from "./share-links";
+import {
+  addSnapshotToIndex,
+  buildRestoredScene,
+  captureSnapshotScene,
+  countManualSnapshots,
+  createSnapshotSummary,
+  generateRandomNonce,
+  generateSnapshotId,
+  isValidSnapshotId,
+  loadSnapshotIndexFromStorage,
+  loadSnapshotSceneFromStorage,
+  shouldCaptureAutoSnapshot,
+  SNAPSHOT_BODY_MAX_BYTES,
+  SNAPSHOT_INDEX_STORAGE_KEY,
+  SNAPSHOT_IP_RATE_LIMIT,
+  snapshotSceneStorageKey,
+  validateSnapshotCreateBody,
+  validateSnapshotRenameBody,
+  validateSnapshotRestoreBody,
+  type AutoSnapshotTrigger,
+  type CapturedSnapshotScene,
+} from "./snapshots";
 
 const WS_READY_STATE_OPEN = 1;
 const WS_CLOSE_MAX_REASON_LENGTH = 123;
@@ -124,6 +151,11 @@ const META_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/meta$/;
 const LINKS_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/links$/;
 const LINK_KIND_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/links\/([^/]+)$/;
 const ACCESS_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/access$/;
+const SNAPSHOTS_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/snapshots$/;
+const SNAPSHOT_RESTORE_ROUTE_PATTERN =
+  /^\/api\/rooms\/([^/]+)\/snapshots\/([^/]+)\/restore$/;
+const SNAPSHOT_ROUTE_PATTERN =
+  /^\/api\/rooms\/([^/]+)\/snapshots\/([^/]+)$/;
 const FILE_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/files\/([^/]+)$/;
 
 const decodePathSegment = (value: string): string | null => {
@@ -199,6 +231,9 @@ export const normalizeCloseCode = (code: number): number => {
  * - Auth state reply/broadcast: `{ type: "auth", protected, role }`.
  * - Room metadata update (all sockets): `{ type: "meta", name: string | null,
  *   updatedAt: number | null }`.
+ * - Snapshot history update (authorized sockets): `{ type: "snapshots",
+ *   reason: "created" | "renamed" | "deleted" | "restored", snapshotId,
+ *   by }` after HTTP snapshot create/rename/delete/restore.
  * - Pointer relay (all sockets except sender): `{ type: "pointer", data }`.
  * - Follow/viewport relay (all sockets except sender): `{ type: "follow", data }`
  *   / `{ type: "viewport", data }`.
@@ -212,10 +247,12 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   private auth: StoredAuth = createDefaultAuthState();
   private meta: StoredRoomMeta = createEmptyRoomMetaState();
   private links: StoredRoomLinks = createDefaultRoomLinksState();
+  private snapshots: SnapshotSummary[] = [];
   private roomHash: string | undefined;
   private ipAuthFailures = new Map<string, FixedWindowState>();
   private ipUploads = new Map<string, FixedWindowState>();
   private ipMetaUpdates = new Map<string, FixedWindowState>();
+  private ipSnapshotOps = new Map<string, FixedWindowState>();
 
   /** Serializes stateful handling so reads/merges/writes are race-free. */
   private queue: Promise<void> = Promise.resolve();
@@ -226,16 +263,18 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       (env as Env & { MAX_SCENE_BYTES?: unknown }).MAX_SCENE_BYTES
     );
     ctx.blockConcurrencyWhile(async () => {
-      const [scene, auth, meta, links] = await Promise.all([
+      const [scene, auth, meta, links, snapshots] = await Promise.all([
         loadSceneFromStorage(ctx.storage),
         loadAuthFromStorage(ctx.storage),
         loadRoomMetaFromStorage(ctx.storage),
         loadRoomLinksFromStorage(ctx.storage),
+        loadSnapshotIndexFromStorage(ctx.storage),
       ]);
       this.scene = scene;
       this.auth = auth;
       this.meta = meta;
       this.links = links;
+      this.snapshots = snapshots;
       const storedRoomHash = await ctx.storage.get<string>(
         ROOM_HASH_STORAGE_KEY
       );
@@ -416,6 +455,104 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       await discardRequestBody(request);
       return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
         headers: { Allow: "PUT" },
+      });
+    }
+
+    const snapshotsMatch = SNAPSHOTS_ROUTE_PATTERN.exec(url.pathname);
+    if (snapshotsMatch) {
+      const roomId = decodePathSegment(snapshotsMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method === "GET") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handleGetSnapshots(request, roomHash);
+        });
+      }
+      if (method === "POST") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handlePostSnapshot(request, roomHash);
+        });
+      }
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "GET, POST" },
+      });
+    }
+
+    const snapshotRestoreMatch = SNAPSHOT_RESTORE_ROUTE_PATTERN.exec(
+      url.pathname
+    );
+    if (snapshotRestoreMatch) {
+      const roomId = decodePathSegment(snapshotRestoreMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const snapshotId = decodePathSegment(snapshotRestoreMatch[2]);
+      if (!snapshotId || !isValidSnapshotId(snapshotId)) {
+        await discardRequestBody(request);
+        return errorResponse(
+          "INVALID_SNAPSHOT_ID",
+          "Invalid snapshot id",
+          400
+        );
+      }
+      const method = request.method.toUpperCase();
+      if (method === "POST") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handleRestoreSnapshot(request, roomHash, snapshotId);
+        });
+      }
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "POST" },
+      });
+    }
+
+    const snapshotMatch = SNAPSHOT_ROUTE_PATTERN.exec(url.pathname);
+    if (snapshotMatch) {
+      const roomId = decodePathSegment(snapshotMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const snapshotId = decodePathSegment(snapshotMatch[2]);
+      if (!snapshotId || !isValidSnapshotId(snapshotId)) {
+        await discardRequestBody(request);
+        return errorResponse(
+          "INVALID_SNAPSHOT_ID",
+          "Invalid snapshot id",
+          400
+        );
+      }
+      const method = request.method.toUpperCase();
+      if (method === "GET") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handleGetSnapshot(request, roomHash, snapshotId);
+        });
+      }
+      if (method === "PATCH") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handlePatchSnapshot(request, roomHash, snapshotId);
+        });
+      }
+      if (method === "DELETE") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handleDeleteSnapshot(request, roomHash, snapshotId);
+        });
+      }
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "GET, PATCH, DELETE" },
       });
     }
 
@@ -1116,16 +1253,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
 
     this.scene = next;
     this.sceneBytes = nextBytes;
-    for (const session of this.ctx.getWebSockets()) {
-      const sessionState = this.readSocketState(session);
-      if (sessionState.grant === null) {
-        continue;
-      }
-      this.sendSafely(
-        session,
-        this.serializeSceneChange(sessionState.role)
-      );
-    }
+    this.broadcastSceneChange();
+    await this.maybeCaptureAutoSnapshot(roomHash, "edit");
   }
 
   private async authorizeHttpCredential(
@@ -1304,6 +1433,640 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       );
     }
     return null;
+  }
+
+  /** "View" auth for snapshot reads: same rule as GET /meta. */
+  private authorizeSnapshotView(
+    request: Request,
+    roomHash: string,
+    operation: string
+  ): Promise<Response | null> {
+    if (this.links.viewAccess !== "link") {
+      return Promise.resolve(null);
+    }
+    return this.authorizeLinkAccess(request, roomHash, operation);
+  }
+
+  /** "Edit" auth for snapshot mutations: same rule as PUT /meta. */
+  private authorizeSnapshotEdit(
+    request: Request,
+    roomHash: string,
+    operation: string
+  ): Promise<Response | null> {
+    if (this.auth.protected) {
+      return this.authorizeEditorAction(request, roomHash, operation);
+    }
+    if (this.links.viewAccess === "link") {
+      return this.authorizeLinkAccess(request, roomHash, operation);
+    }
+    return Promise.resolve(null);
+  }
+
+  private async consumeSnapshotRateLimit(
+    request: Request,
+    roomHash: string
+  ): Promise<Response | null> {
+    const clientIp =
+      request.headers.get("x-room-client-ip")?.trim() || "local";
+    const ipHash = await sha256Hex(clientIp);
+    const now = Date.now();
+    const result = tryConsumeFixedWindowMap(
+      this.ipSnapshotOps,
+      ipHash,
+      SNAPSHOT_IP_RATE_LIMIT.maxOperations,
+      SNAPSHOT_IP_RATE_LIMIT.windowMs,
+      now
+    );
+    if (result.allowed) {
+      return null;
+    }
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(result.retryAfterMs / 1000)
+    );
+    logEvent("snapshot.rate_limited", { roomHash, retryAfterSeconds });
+    return errorResponse("RATE_LIMITED", "Too many snapshot operations", 429, {
+      retryAfterSeconds,
+    });
+  }
+
+  private async readJsonBody(
+    request: Request,
+    maxBytes: number
+  ): Promise<
+    { ok: true; body: unknown } | { ok: false; response: Response }
+  > {
+    const invalidBody = (message: string): Response =>
+      errorResponse("INVALID_BODY", message, 400);
+    const declaredLength = request.headers.get("Content-Length");
+    if (declaredLength !== null) {
+      const numericLength = Number(declaredLength);
+      if (Number.isFinite(numericLength) && numericLength > maxBytes) {
+        await discardRequestBody(request);
+        return {
+          ok: false,
+          response: invalidBody(
+            `Request body must be at most ${maxBytes} bytes`
+          ),
+        };
+      }
+    }
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await request.arrayBuffer();
+    } catch {
+      return {
+        ok: false,
+        response: invalidBody("Failed to read request body"),
+      };
+    }
+    if (buffer.byteLength > maxBytes) {
+      return {
+        ok: false,
+        response: invalidBody(
+          `Request body must be at most ${maxBytes} bytes`
+        ),
+      };
+    }
+    if (buffer.byteLength === 0) {
+      return { ok: true, body: {} };
+    }
+    try {
+      const text = new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: false,
+      }).decode(buffer);
+      return { ok: true, body: JSON.parse(text) as unknown };
+    } catch {
+      return {
+        ok: false,
+        response: invalidBody("Request body must be valid JSON"),
+      };
+    }
+  }
+
+  private async writeSnapshotStorageBatch(operations: {
+    scene?: SceneSnapshot;
+    index?: SnapshotSummary[];
+    putScenes?: Array<{ id: string; scene: PersistedScene }>;
+    deleteSceneIds?: string[];
+  }): Promise<void> {
+    await this.ctx.storage.transaction(async (txn) => {
+      if (operations.scene) {
+        await txn.put(SCENE_STORAGE_KEY, toPersistedScene(operations.scene));
+      }
+      if (operations.index) {
+        await txn.put(SNAPSHOT_INDEX_STORAGE_KEY, operations.index);
+      }
+      for (const entry of operations.putScenes ?? []) {
+        await txn.put(snapshotSceneStorageKey(entry.id), entry.scene);
+      }
+      for (const id of operations.deleteSceneIds ?? []) {
+        await txn.delete(snapshotSceneStorageKey(id));
+      }
+    });
+  }
+
+  private findSnapshot(snapshotId: string): SnapshotSummary | null {
+    return (
+      this.snapshots.find((snapshot) => snapshot.id === snapshotId) ?? null
+    );
+  }
+
+  private createSnapshotRecord(
+    index: readonly SnapshotSummary[],
+    kind: SnapshotKind,
+    name: string | null,
+    createdBy: string | null,
+    now: number
+  ): { summary: SnapshotSummary; captured: CapturedSnapshotScene } {
+    let id = generateSnapshotId(now);
+    for (
+      let attempt = 0;
+      attempt < 10 && index.some((snapshot) => snapshot.id === id);
+      attempt += 1
+    ) {
+      id = generateSnapshotId(now);
+    }
+    const captured = captureSnapshotScene(this.scene);
+    const summary = createSnapshotSummary({
+      id,
+      createdAt: now,
+      kind,
+      name,
+      createdBy,
+      revision: this.scene.revision,
+      elementCount: captured.elementCount,
+      bytes: captured.bytes,
+    });
+    return { summary, captured };
+  }
+
+  private broadcastSnapshotsMessage(
+    reason: SnapshotsMessage["reason"],
+    snapshotId: string,
+    by: string | null
+  ): void {
+    const payload = JSON.stringify({
+      type: "snapshots",
+      reason,
+      snapshotId,
+      by,
+    });
+    for (const session of this.ctx.getWebSockets()) {
+      const state = this.readSocketState(session);
+      if (state.grant === null) {
+        continue;
+      }
+      this.sendSafely(session, payload);
+    }
+  }
+
+  /**
+   * Capture an auto snapshot when due. Never throws: failures are logged and
+   * must not affect the caller (elementChange persistence/broadcast, close).
+   */
+  private async maybeCaptureAutoSnapshot(
+    roomHash: string | undefined,
+    trigger: AutoSnapshotTrigger
+  ): Promise<void> {
+    try {
+      const now = Date.now();
+      let liveElementCount = 0;
+      for (const element of this.scene.elements) {
+        if (!element.isDeleted) {
+          liveElementCount += 1;
+        }
+      }
+      const shouldCapture = shouldCaptureAutoSnapshot({
+        index: this.snapshots,
+        revision: this.scene.revision,
+        liveElementCount,
+        now,
+        trigger,
+      });
+      if (!shouldCapture) {
+        return;
+      }
+      const { summary, captured } = this.createSnapshotRecord(
+        this.snapshots,
+        "auto",
+        null,
+        null,
+        now
+      );
+      const { index, removed } = addSnapshotToIndex(this.snapshots, summary);
+      await this.writeSnapshotStorageBatch({
+        index,
+        putScenes: [{ id: summary.id, scene: captured.persisted }],
+        deleteSceneIds: removed.map((snapshot) => snapshot.id),
+      });
+      this.snapshots = index;
+      logEvent("snapshot.create", {
+        roomHash,
+        kind: "auto",
+        bytes: summary.bytes,
+      });
+      if (removed.length > 0) {
+        logEvent("snapshot.prune", { roomHash });
+      }
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "snapshot.auto",
+        error: getErrorMessage(error),
+      });
+    }
+  }
+
+  private async handleGetSnapshots(
+    request: Request,
+    roomHash: string
+  ): Promise<Response> {
+    const denied = await this.authorizeSnapshotView(
+      request,
+      roomHash,
+      "snapshots.list"
+    );
+    if (denied) {
+      await discardRequestBody(request);
+      return denied;
+    }
+    return jsonResponse({ snapshots: this.snapshots });
+  }
+
+  private async handlePostSnapshot(
+    request: Request,
+    roomHash: string
+  ): Promise<Response> {
+    const denied = await this.authorizeSnapshotEdit(
+      request,
+      roomHash,
+      "snapshots.create"
+    );
+    if (denied) {
+      await discardRequestBody(request);
+      return denied;
+    }
+    const parsed = await this.readJsonBody(request, SNAPSHOT_BODY_MAX_BYTES);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    const validation = validateSnapshotCreateBody(parsed.body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+    const limited = await this.consumeSnapshotRateLimit(request, roomHash);
+    if (limited) {
+      return limited;
+    }
+    if (countManualSnapshots(this.snapshots) >= MAX_MANUAL_SNAPSHOTS) {
+      return errorResponse(
+        "SNAPSHOT_LIMIT",
+        `At most ${MAX_MANUAL_SNAPSHOTS} manual snapshots are allowed`,
+        409
+      );
+    }
+    const now = Date.now();
+    const { summary, captured } = this.createSnapshotRecord(
+      this.snapshots,
+      "manual",
+      validation.value.name,
+      validation.value.createdBy,
+      now
+    );
+    const { index, removed } = addSnapshotToIndex(this.snapshots, summary);
+    try {
+      await this.writeSnapshotStorageBatch({
+        index,
+        putScenes: [{ id: summary.id, scene: captured.persisted }],
+        deleteSceneIds: removed.map((snapshot) => snapshot.id),
+      });
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "snapshot.create",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to persist snapshot",
+        500
+      );
+    }
+    this.snapshots = index;
+    logEvent("snapshot.create", {
+      roomHash,
+      kind: "manual",
+      bytes: summary.bytes,
+    });
+    if (removed.length > 0) {
+      logEvent("snapshot.prune", { roomHash });
+    }
+    await this.ensureMetaRetentionAlarm(roomHash);
+    this.broadcastSnapshotsMessage("created", summary.id, summary.createdBy);
+    return jsonResponse({ snapshot: summary }, 201);
+  }
+
+  private async handleGetSnapshot(
+    request: Request,
+    roomHash: string,
+    snapshotId: string
+  ): Promise<Response> {
+    const denied = await this.authorizeSnapshotView(
+      request,
+      roomHash,
+      "snapshots.get"
+    );
+    if (denied) {
+      await discardRequestBody(request);
+      return denied;
+    }
+    const snapshot = this.findSnapshot(snapshotId);
+    if (!snapshot) {
+      return errorResponse("SNAPSHOT_NOT_FOUND", "Snapshot not found", 404);
+    }
+    let scene: SceneSnapshot | null;
+    try {
+      scene = await loadSnapshotSceneFromStorage(this.ctx.storage, snapshotId);
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "snapshot.get",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to load snapshot",
+        500
+      );
+    }
+    if (!scene) {
+      return errorResponse("SNAPSHOT_NOT_FOUND", "Snapshot not found", 404);
+    }
+    return jsonResponse({
+      snapshot,
+      scene: {
+        elements: scene.elements.filter((element) => !element.isDeleted),
+        files: scene.files,
+        fileRefs: scene.fileRefs,
+      },
+    });
+  }
+
+  private async handlePatchSnapshot(
+    request: Request,
+    roomHash: string,
+    snapshotId: string
+  ): Promise<Response> {
+    const denied = await this.authorizeSnapshotEdit(
+      request,
+      roomHash,
+      "snapshots.rename"
+    );
+    if (denied) {
+      await discardRequestBody(request);
+      return denied;
+    }
+    const parsed = await this.readJsonBody(request, SNAPSHOT_BODY_MAX_BYTES);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    const validation = validateSnapshotRenameBody(parsed.body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+    const limited = await this.consumeSnapshotRateLimit(request, roomHash);
+    if (limited) {
+      return limited;
+    }
+    const existing = this.findSnapshot(snapshotId);
+    if (!existing) {
+      return errorResponse("SNAPSHOT_NOT_FOUND", "Snapshot not found", 404);
+    }
+    const converting = existing.kind !== "manual";
+    if (
+      converting &&
+      countManualSnapshots(this.snapshots) >= MAX_MANUAL_SNAPSHOTS
+    ) {
+      return errorResponse(
+        "SNAPSHOT_LIMIT",
+        `At most ${MAX_MANUAL_SNAPSHOTS} manual snapshots are allowed`,
+        409
+      );
+    }
+    const nextSummary: SnapshotSummary = {
+      ...existing,
+      name: validation.value.name,
+      kind: converting ? "manual" : existing.kind,
+    };
+    if (
+      nextSummary.name === existing.name &&
+      nextSummary.kind === existing.kind
+    ) {
+      await this.ensureMetaRetentionAlarm(roomHash);
+      return jsonResponse({ snapshot: existing }, 200);
+    }
+    const nextIndex = this.snapshots.map((snapshot) =>
+      snapshot.id === snapshotId ? nextSummary : snapshot
+    );
+    try {
+      await this.ctx.storage.put(SNAPSHOT_INDEX_STORAGE_KEY, nextIndex);
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "snapshot.rename",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to persist snapshot",
+        500
+      );
+    }
+    this.snapshots = nextIndex;
+    await this.ensureMetaRetentionAlarm(roomHash);
+    this.broadcastSnapshotsMessage("renamed", snapshotId, null);
+    return jsonResponse({ snapshot: nextSummary }, 200);
+  }
+
+  private async handleDeleteSnapshot(
+    request: Request,
+    roomHash: string,
+    snapshotId: string
+  ): Promise<Response> {
+    const denied = await this.authorizeSnapshotEdit(
+      request,
+      roomHash,
+      "snapshots.delete"
+    );
+    if (denied) {
+      await discardRequestBody(request);
+      return denied;
+    }
+    await discardRequestBody(request);
+    const limited = await this.consumeSnapshotRateLimit(request, roomHash);
+    if (limited) {
+      return limited;
+    }
+    const existing = this.findSnapshot(snapshotId);
+    if (!existing) {
+      return errorResponse("SNAPSHOT_NOT_FOUND", "Snapshot not found", 404);
+    }
+    const nextIndex = this.snapshots.filter(
+      (snapshot) => snapshot.id !== snapshotId
+    );
+    try {
+      await this.writeSnapshotStorageBatch({
+        index: nextIndex,
+        deleteSceneIds: [snapshotId],
+      });
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "snapshot.delete",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to delete snapshot",
+        500
+      );
+    }
+    this.snapshots = nextIndex;
+    await this.ensureMetaRetentionAlarm(roomHash);
+    this.broadcastSnapshotsMessage("deleted", snapshotId, null);
+    logEvent("snapshot.delete", { roomHash });
+    return new Response(null, { status: 204 });
+  }
+
+  private async handleRestoreSnapshot(
+    request: Request,
+    roomHash: string,
+    snapshotId: string
+  ): Promise<Response> {
+    const denied = await this.authorizeSnapshotEdit(
+      request,
+      roomHash,
+      "snapshots.restore"
+    );
+    if (denied) {
+      await discardRequestBody(request);
+      return denied;
+    }
+    const parsed = await this.readJsonBody(request, SNAPSHOT_BODY_MAX_BYTES);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    const validation = validateSnapshotRestoreBody(parsed.body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+    const limited = await this.consumeSnapshotRateLimit(request, roomHash);
+    if (limited) {
+      return limited;
+    }
+    const target = this.findSnapshot(snapshotId);
+    if (!target) {
+      return errorResponse("SNAPSHOT_NOT_FOUND", "Snapshot not found", 404);
+    }
+    let snapshotScene: SceneSnapshot | null;
+    try {
+      snapshotScene = await loadSnapshotSceneFromStorage(
+        this.ctx.storage,
+        snapshotId
+      );
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "snapshot.restore",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to load snapshot",
+        500
+      );
+    }
+    if (!snapshotScene) {
+      return errorResponse("SNAPSHOT_NOT_FOUND", "Snapshot not found", 404);
+    }
+
+    const now = Date.now();
+    const by = validation.value.by;
+    const restored = buildRestoredScene(
+      this.scene,
+      snapshotScene,
+      now,
+      generateRandomNonce
+    );
+    const currentBytes = this.getCurrentSceneBytes();
+    const nextBytes = measurePersistedSceneBytes(restored);
+    if (shouldRejectSceneGrowth(currentBytes, nextBytes, this.maxSceneBytes)) {
+      logEvent("scene.too_large", {
+        roomHash,
+        currentBytes,
+        nextBytes,
+        maxBytes: this.maxSceneBytes,
+      });
+      return errorResponse(
+        "SCENE_TOO_LARGE",
+        `Scene exceeds maximum size of ${this.maxSceneBytes} bytes`,
+        413
+      );
+    }
+
+    const preRestore = this.createSnapshotRecord(
+      this.snapshots,
+      "pre-restore",
+      null,
+      by,
+      now
+    );
+    const preSummary = preRestore.summary;
+    const { index: nextIndex, removed } = addSnapshotToIndex(
+      this.snapshots,
+      preSummary
+    );
+    try {
+      await this.writeSnapshotStorageBatch({
+        scene: restored,
+        index: nextIndex,
+        putScenes: [{ id: preSummary.id, scene: preRestore.captured.persisted }],
+        deleteSceneIds: removed.map((snapshot) => snapshot.id),
+      });
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "snapshot.restore",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to persist restored scene",
+        500
+      );
+    }
+
+    this.scene = restored;
+    this.sceneBytes = nextBytes;
+    this.snapshots = nextIndex;
+    logEvent("snapshot.create", {
+      roomHash,
+      kind: "pre-restore",
+      bytes: preSummary.bytes,
+    });
+    if (removed.length > 0) {
+      logEvent("snapshot.prune", { roomHash });
+    }
+    await this.ensureMetaRetentionAlarm(roomHash);
+    this.broadcastSceneChange();
+    this.broadcastSnapshotsMessage("restored", snapshotId, by);
+    logEvent("snapshot.restore", { roomHash });
+    return jsonResponse(
+      { preRestore: preSummary, revision: restored.revision },
+      200
+    );
   }
 
   private async handlePutAuth(
@@ -2134,6 +2897,17 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     return JSON.stringify(payload);
   }
 
+  /** Broadcast the canonical scene snapshot to every authorized socket. */
+  private broadcastSceneChange(): void {
+    for (const session of this.ctx.getWebSockets()) {
+      const sessionState = this.readSocketState(session);
+      if (sessionState.grant === null) {
+        continue;
+      }
+      this.sendSafely(session, this.serializeSceneChange(sessionState.role));
+    }
+  }
+
   private sendError(
     ws: WebSocket,
     code: SocketErrorCode,
@@ -2212,6 +2986,14 @@ export class ExcalidrawWebSocketServer extends DurableObject {
         error: getErrorMessage(error),
       });
     }
+    if (!this.ctx.getWebSockets().some((session) => session !== ws)) {
+      await this.enqueue(async () => {
+        if (this.ctx.getWebSockets().some((session) => session !== ws)) {
+          return;
+        }
+        await this.maybeCaptureAutoSnapshot(this.roomHash, "disconnect");
+      });
+    }
   }
 
   async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
@@ -2274,10 +3056,12 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       this.auth = createDefaultAuthState();
       this.meta = createEmptyRoomMetaState();
       this.links = createDefaultRoomLinksState();
+      this.snapshots = [];
       this.roomHash = undefined;
       this.ipAuthFailures.clear();
       this.ipUploads.clear();
       this.ipMetaUpdates.clear();
+      this.ipSnapshotOps.clear();
       logEvent("room.cleanup", { roomHash, deletedFiles });
     });
   }
