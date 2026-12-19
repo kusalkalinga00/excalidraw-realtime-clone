@@ -141,6 +141,7 @@ const CommentThreadPopover = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const skipMenuFocusRestoreRef = useRef(false);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
   const editRef = useRef<HTMLTextAreaElement | null>(null);
   const mountedRef = useRef(true);
@@ -337,6 +338,16 @@ const CommentThreadPopover = ({
   const authToken = () => getCredentialRef.current()?.token ?? null;
   const isBusy = busyAction !== null;
 
+  // Radix returns focus to the menu trigger after its close animation. When a
+  // menu item opens an inline editor/confirm (or runs an async action whose
+  // effect owns focus), keep focus on that destination instead.
+  const handleMenuCloseAutoFocus = (event: Event) => {
+    if (skipMenuFocusRestoreRef.current) {
+      skipMenuFocusRestoreRef.current = false;
+      event.preventDefault();
+    }
+  };
+
   const submitReply = async () => {
     if (busyRef.current !== null) {
       return;
@@ -404,6 +415,7 @@ const CommentThreadPopover = ({
     if (busyRef.current !== null) {
       return;
     }
+    skipMenuFocusRestoreRef.current = true;
     setEditingId(comment.id);
     setEditDraft(comment.body);
     setEditError(null);
@@ -479,6 +491,7 @@ const CommentThreadPopover = ({
     if (busyRef.current !== null) {
       return;
     }
+    skipMenuFocusRestoreRef.current = true;
     setEditingId(null);
     setEditError(null);
     setConfirmDeleteThread(false);
@@ -545,6 +558,7 @@ const CommentThreadPopover = ({
   };
 
   const toggleResolved = async () => {
+    skipMenuFocusRestoreRef.current = true;
     const nextResolved = !thread.resolved;
     const action = nextResolved ? "resolve" : "reopen";
     if (!beginBusy(action)) {
@@ -582,6 +596,7 @@ const CommentThreadPopover = ({
     if (busyRef.current !== null) {
       return;
     }
+    skipMenuFocusRestoreRef.current = true;
     setEditingId(null);
     setEditError(null);
     setConfirmDeleteCommentId(null);
@@ -713,7 +728,13 @@ const CommentThreadPopover = ({
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {allowResolve || allowDeleteThread ? (
-            <DropdownMenu>
+            <DropdownMenu
+              onOpenChange={(nextOpen) => {
+                if (nextOpen) {
+                  skipMenuFocusRestoreRef.current = false;
+                }
+              }}
+            >
               <DropdownMenuTrigger asChild>
                 <Button
                   type="button"
@@ -728,7 +749,11 @@ const CommentThreadPopover = ({
                   <MoreHorizontal className="size-4" aria-hidden="true" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuContent
+                align="end"
+                className="w-48 data-[state=closed]:animate-none"
+                onCloseAutoFocus={handleMenuCloseAutoFocus}
+              >
                 {allowResolve ? (
                   <DropdownMenuItem
                     data-comment-action="resolve"
@@ -769,7 +794,7 @@ const CommentThreadPopover = ({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="-mt-1 -mr-1"
+            className="-mt-1 -mr-1 max-[640px]:size-10"
             aria-label="Close comment thread"
             title="Close"
             disabled={isBusy}
@@ -819,7 +844,13 @@ const CommentThreadPopover = ({
                         </span>
                       ) : null}
                       {!editing && (allowEdit || allowDelete) ? (
-                        <DropdownMenu>
+                        <DropdownMenu
+                          onOpenChange={(nextOpen) => {
+                            if (nextOpen) {
+                              skipMenuFocusRestoreRef.current = false;
+                            }
+                          }}
+                        >
                           <DropdownMenuTrigger asChild>
                             <Button
                               type="button"
@@ -836,7 +867,11 @@ const CommentThreadPopover = ({
                               />
                             </Button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-40">
+                          <DropdownMenuContent
+                            align="end"
+                            className="w-40 data-[state=closed]:animate-none"
+                            onCloseAutoFocus={handleMenuCloseAutoFocus}
+                          >
                             {allowEdit ? (
                               <DropdownMenuItem
                                 data-comment-action="edit"
