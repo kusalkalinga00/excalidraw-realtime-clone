@@ -2040,6 +2040,18 @@ const ExcalidrawComponent = () => {
         }
         fitPresentationSlide(slide.id, index, { animate: true });
       }, 0);
+      // Zen/view-mode layout can settle asynchronously (notably in Excalidraw's
+      // mobile layout); re-fit the current slide once it has.
+      window.setTimeout(() => {
+        if (!presentingRef.current) {
+          return;
+        }
+        fitPresentationSlide(
+          presentationSlideIdRef.current,
+          presentationIndexRef.current,
+          { animate: false }
+        );
+      }, 350);
       sendPresentationFrame("start", slide.id, index, slides.length);
       if (presentationHeartbeatTimerRef.current !== null) {
         clearInterval(presentationHeartbeatTimerRef.current);
@@ -3046,23 +3058,6 @@ const ExcalidrawComponent = () => {
     window.addEventListener("wheel", listener, { passive: true });
     return () => window.removeEventListener("wheel", listener);
   }, [stopFollowingPresenter]);
-
-  // Leaving browser fullscreen (Esc) exits presenter mode too.
-  useEffect(() => {
-    const handleFullscreenChange = () => {
-      if (
-        presentingRef.current &&
-        fullscreenEnteredRef.current &&
-        !document.fullscreenElement
-      ) {
-        fullscreenEnteredRef.current = false;
-        stopPresentingRef.current();
-      }
-    };
-    document.addEventListener("fullscreenchange", handleFullscreenChange);
-    return () =>
-      document.removeEventListener("fullscreenchange", handleFullscreenChange);
-  }, []);
 
   useEffect(() => {
     if (metaFetchKey === 0) {
