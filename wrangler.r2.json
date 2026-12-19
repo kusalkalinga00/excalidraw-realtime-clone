@@ -13,6 +13,7 @@
     ]
   },
   "migrations": [{ "tag": "v2", "new_sqlite_classes": ["ExcalidrawWebSocketServer"] }],
+  "triggers": { "crons": ["17 3 * * *"] },
   "r2_buckets": [
     { "binding": "ROOM_FILES", "bucket_name": "excalidraw-room-files" }
   ],
