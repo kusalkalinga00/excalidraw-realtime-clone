@@ -253,6 +253,137 @@ const runWranglerD1 = (args: string[], label: string): void => {
   }
 };
 
+const queryLocalD1 = (
+  sql: string,
+  label: string
+): Array<Record<string, unknown>> => {
+  const result = spawnSync(
+    wranglerBin,
+    [
+      "d1",
+      "execute",
+      "DB",
+      "--local",
+      "--config",
+      "wrangler.accounts.json",
+      "--command",
+      sql,
+      "--json",
+    ],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: { ...process.env, CI: "1" },
+    }
+  );
+  if (result.status !== 0) {
+    throw new Error(
+      `${label} failed (${result.status}):\n${result.stdout}\n${result.stderr}`
+    );
+  }
+  const parsed = JSON.parse(result.stdout) as Array<{
+    results?: Array<Record<string, unknown>>;
+  }>;
+  return parsed.flatMap((entry) => entry.results ?? []);
+};
+
+const startWranglerAccountsServer = async (
+  port: number
+): Promise<DevServer> => {
+  const child = spawn(
+    wranglerBin,
+    [
+      "dev",
+      "--config",
+      "wrangler.accounts.json",
+      // The default config points at ./dist/client, which is not built before
+      // the integration suite in CI; any existing assets dir is sufficient to
+      // serve the scheduled test endpoint.
+      "--assets",
+      "public",
+      "--port",
+      String(port),
+      "--ip",
+      "127.0.0.1",
+      "--test-scheduled",
+      "--show-interactive-dev-session=false",
+      "--log-level",
+      "error",
+    ],
+    {
+      cwd: repoRoot,
+      detached: true,
+      env: { ...process.env, BROWSER: "none", CI: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    }
+  );
+
+  let output = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    output += chunk.toString();
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    output += chunk.toString();
+  });
+
+  let exited = false;
+  child.once("exit", () => {
+    exited = true;
+  });
+
+  const stop = async () => {
+    if (exited) {
+      return;
+    }
+    const pid = child.pid;
+    if (pid === undefined) {
+      return;
+    }
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // already stopped
+      }
+    }
+    await waitForExit(child, 5000);
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // already stopped
+      }
+    }
+  };
+
+  const deadline = Date.now() + 45000;
+  let ready = false;
+  while (Date.now() < deadline) {
+    if (exited) {
+      throw new Error(`Wrangler dev server exited early:\n${output}`);
+    }
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (response.status < 500) {
+        ready = true;
+        break;
+      }
+    } catch {
+      // not listening yet
+    }
+    await sleep(200);
+  }
+
+  if (!ready) {
+    await stop();
+    throw new Error(`Wrangler dev server did not become ready:\n${output}`);
+  }
+
+  return { port, stop, output: () => output };
+};
+
 const applyAccountsMigrations = (): void =>
   runWranglerD1(
     [
@@ -9591,6 +9722,98 @@ const tests: TestDefinition[] = [
           message.data.some((element) => element.id === "no-r2-inline")
       );
       assert.equal(broadcast.type, "elementChange");
+    },
+  },
+  {
+    // wrangler dev exposes the real Workers scheduled handler at /__scheduled
+    // when started with --test-scheduled (the Vite dev server does not).
+    name: "scheduled account cleanup: expired sessions/tokens/rate limits pruned, live rows and account data kept",
+    run: async () => {
+      closeAllSockets();
+      await server.stop();
+      await sleep(500);
+      installTestSceneCapEnv();
+      applyAccountsMigrations();
+
+      const now = Date.now();
+      const seed = `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const userId = `cleanup-user-${seed}`;
+      const roomId = `cleanup-room-${seed}`;
+      const email = `cleanup-${seed}@example.com`;
+      const identitySubject = `cleanup-sub-${seed}`;
+      const expiredSession = `cleanup-expired-session-${seed}`;
+      const liveSession = `cleanup-live-session-${seed}`;
+      const expiredToken = `cleanup-expired-token-${seed}`;
+      const usedOldToken = `cleanup-used-old-token-${seed}`;
+      const usedRecentToken = `cleanup-used-recent-token-${seed}`;
+      const staleLimit = `cleanup-stale-limit-${seed}`;
+      const activeLimit = `cleanup-active-limit-${seed}`;
+      const liveExpiry = now + 15 * 60 * 1000;
+
+      runWranglerD1(
+        [
+          "d1",
+          "execute",
+          "DB",
+          "--local",
+          "--config",
+          "wrangler.accounts.json",
+          "--command",
+          `INSERT INTO users (id, email, display_name, created_at) VALUES ('${userId}', '${email}', 'Cleanup', 0);
+           INSERT INTO rooms (room_id, owner_id, name, created_at, updated_at) VALUES ('${roomId}', '${userId}', 'Cleanup Room', 0, 0);
+           INSERT INTO room_members (user_id, room_id, role, last_opened_at, pinned, created_at) VALUES ('${userId}', '${roomId}', 'owner', 0, 0, 0);
+           INSERT INTO user_identities (provider, subject, user_id, email, created_at) VALUES ('google', '${identitySubject}', '${userId}', '${email}', 0);
+           INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at) VALUES ('${expiredSession}', '${userId}', 0, 0, 0), ('${liveSession}', '${userId}', 0, ${now + 30 * 24 * 60 * 60 * 1000}, ${now});
+           INSERT INTO login_tokens (token_hash, email, next_path, created_at, expires_at, used_at) VALUES ('${expiredToken}', '${email}', '/dashboard', 0, 0, NULL), ('${usedOldToken}', '${email}', '/dashboard', 0, ${liveExpiry}, 0), ('${usedRecentToken}', '${email}', '/dashboard', 0, ${liveExpiry}, ${now});
+           INSERT INTO auth_rate_limits (key, window_start, count) VALUES ('${staleLimit}', 0, 5), ('${activeLimit}', ${now}, 5);`,
+        ],
+        "D1 insert cleanup fixtures"
+      );
+
+      const nextPort = await getFreePort();
+      const wranglerServer = await startWranglerAccountsServer(nextPort);
+      try {
+        const scheduledResponse = await fetch(
+          `http://127.0.0.1:${nextPort}/__scheduled?cron=${encodeURIComponent("17 3 * * *")}`
+        );
+        assert.equal(scheduledResponse.status, 200);
+        assert.match(await scheduledResponse.text(), /Ran scheduled event/);
+        await sleep(500);
+
+        assert.deepEqual(
+          queryLocalD1(
+            `SELECT token_hash FROM sessions WHERE token_hash IN ('${expiredSession}', '${liveSession}') ORDER BY token_hash`,
+            "D1 query cleaned sessions"
+          ),
+          [{ token_hash: liveSession }]
+        );
+        assert.deepEqual(
+          queryLocalD1(
+            `SELECT token_hash FROM login_tokens WHERE token_hash IN ('${expiredToken}', '${usedOldToken}', '${usedRecentToken}') ORDER BY token_hash`,
+            "D1 query cleaned login tokens"
+          ),
+          [{ token_hash: usedRecentToken }]
+        );
+        assert.deepEqual(
+          queryLocalD1(
+            `SELECT key FROM auth_rate_limits WHERE key IN ('${staleLimit}', '${activeLimit}') ORDER BY key`,
+            "D1 query cleaned rate limits"
+          ),
+          [{ key: activeLimit }]
+        );
+        const preserved = queryLocalD1(
+          `SELECT (SELECT COUNT(*) FROM users WHERE id = '${userId}') AS users,
+                  (SELECT COUNT(*) FROM rooms WHERE room_id = '${roomId}') AS rooms,
+                  (SELECT COUNT(*) FROM room_members WHERE user_id = '${userId}' AND room_id = '${roomId}') AS room_members,
+                  (SELECT COUNT(*) FROM user_identities WHERE provider = 'google' AND subject = '${identitySubject}') AS user_identities`,
+          "D1 query preserved account rows"
+        );
+        assert.deepEqual(preserved, [
+          { users: 1, rooms: 1, room_members: 1, user_identities: 1 },
+        ]);
+      } finally {
+        await wranglerServer.stop();
+      }
     },
   },
 ];
