@@ -1,10 +1,23 @@
-import { useEffect, useState, type ReactNode } from "react";
 import {
-  SYSTEM_THEME_QUERY,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import {
   ThemeContext,
+  ThemePreferenceContext,
   applyThemeClass,
+  isThemePreference,
+  readStoredThemePreference,
   readSystemTheme,
+  resolveTheme,
+  subscribeToSystemTheme,
+  writeStoredThemePreference,
   type Theme,
+  type ThemePreference,
+  type ThemePreferenceContextValue,
 } from "../theme-context";
 
 export interface ThemeProviderProps {
@@ -12,37 +25,46 @@ export interface ThemeProviderProps {
 }
 
 /**
- * Follows the OS `prefers-color-scheme` setting, toggles the `dark` class on
- * `<html>`, and exposes the current theme to descendants via `useTheme()`.
+ * Holds the persisted theme preference (`"system" | "light" | "dark"`),
+ * resolves it against the OS `prefers-color-scheme` setting, toggles the
+ * `dark` class on `<html>`, and exposes both the resolved theme via
+ * `useTheme()` and the preference via `useThemePreference()`.
  */
 const ThemeProvider = ({ children }: ThemeProviderProps) => {
-  const [theme, setTheme] = useState<Theme>(() => {
-    const initial = readSystemTheme();
-    applyThemeClass(initial);
-    return initial;
+  const [preference, setPreferenceState] = useState<ThemePreference>(() => {
+    const initialPreference = readStoredThemePreference();
+    applyThemeClass(resolveTheme(initialPreference, readSystemTheme()));
+    return initialPreference;
   });
+  const [systemTheme, setSystemTheme] = useState<Theme>(() =>
+    readSystemTheme()
+  );
+  const theme = resolveTheme(preference, systemTheme);
 
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") {
-      return;
-    }
-    const media = window.matchMedia(SYSTEM_THEME_QUERY);
-    const sync = (matches: boolean) => {
-      const next: Theme = matches ? "dark" : "light";
-      applyThemeClass(next);
-      setTheme(next);
-    };
-    sync(media.matches);
-    const handleChange = (event: MediaQueryListEvent) => sync(event.matches);
-    media.addEventListener("change", handleChange);
-    return () => media.removeEventListener("change", handleChange);
-  }, []);
+  useEffect(() => subscribeToSystemTheme(setSystemTheme), []);
 
   useEffect(() => {
     applyThemeClass(theme);
   }, [theme]);
 
-  return <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>;
+  const setPreference = useCallback((next: ThemePreference) => {
+    if (!isThemePreference(next)) {
+      return;
+    }
+    writeStoredThemePreference(next);
+    setPreferenceState(next);
+  }, []);
+
+  const preferenceValue = useMemo<ThemePreferenceContextValue>(
+    () => [preference, setPreference],
+    [preference, setPreference]
+  );
+
+  return (
+    <ThemePreferenceContext.Provider value={preferenceValue}>
+      <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>
+    </ThemePreferenceContext.Provider>
+  );
 };
 
 export default ThemeProvider;

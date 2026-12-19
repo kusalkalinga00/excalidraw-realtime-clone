@@ -74,8 +74,14 @@ describe("shadcn foundation", () => {
     );
     expect(themeContext).toContain('"(prefers-color-scheme: dark)"');
     expect(themeContext).toContain('export type Theme = "light" | "dark"');
+    expect(themeContext).toContain(
+      'export type ThemePreference = Theme | "system"'
+    );
+    expect(themeContext).toContain("excalidraw-theme-preference");
     expect(themeContext).toContain("export const useTheme");
+    expect(themeContext).toContain("export const useThemePreference");
     expect(themeContext).toContain('classList.toggle("dark"');
+    expect(themeContext).toContain('addEventListener("change"');
 
     const provider = readFileSync(
       new URL(
@@ -84,8 +90,9 @@ describe("shadcn foundation", () => {
       ),
       "utf8"
     );
-    expect(provider).toContain('addEventListener("change"');
+    expect(provider).toContain("subscribeToSystemTheme");
     expect(provider).toContain("ThemeContext.Provider");
+    expect(provider).toContain("ThemePreferenceContext.Provider");
 
     const main = readFileSync(
       new URL("../../src/react-app/main.tsx", import.meta.url),
