@@ -18,6 +18,10 @@ import type {
   DashboardRoom,
 } from "../src/types/account.schema";
 import {
+  computePkceChallenge,
+  verifyOAuthState,
+} from "../src/worker/accounts/google";
+import {
   MAX_COMMENTS_PER_THREAD,
   MAX_COMMENT_THREADS,
   type CommentThread,
@@ -51,23 +55,37 @@ const wranglerExistedBefore = existsSync(wranglerDir);
 // the test-only MAX_SCENE_BYTES env binding (via a temporary .dev.vars; not
 // configured in wrangler.json). The default stays MAX_SCENE_BYTES.
 const TEST_SCENE_CAP_BYTES = 512 * 1024;
+const TEST_GOOGLE_CLIENT_ID =
+  "test-google-client-id.apps.googleusercontent.com";
+const TEST_GOOGLE_CLIENT_SECRET = "test-google-client-secret";
 const devVarsPath = resolve(repoRoot, ".dev.vars");
 const originalDevVars = existsSync(devVarsPath)
   ? readFileSync(devVarsPath, "utf8")
   : null;
+// Local Google OAuth stub origin for the accounts scenario. When set, the
+// temporary .dev.vars enables Google sign-in against that stub.
+let googleOAuthTestBaseUrl: string | null = null;
 const installTestSceneCapEnv = (): void => {
   const lines = (originalDevVars ?? "")
     .split(/\r?\n/)
     .filter(
       (line) =>
         !/^\s*MAX_SCENE_BYTES\s*=/.test(line) &&
-        !/^\s*AUTH_DEV_LINKS\s*=/.test(line)
+        !/^\s*AUTH_DEV_LINKS\s*=/.test(line) &&
+        !/^\s*GOOGLE_CLIENT_ID\s*=/.test(line) &&
+        !/^\s*GOOGLE_CLIENT_SECRET\s*=/.test(line) &&
+        !/^\s*GOOGLE_OAUTH_TEST_BASE_URL\s*=/.test(line)
     );
   while (lines.length > 0 && lines[lines.length - 1] === "") {
     lines.pop();
   }
   lines.push(`MAX_SCENE_BYTES=${TEST_SCENE_CAP_BYTES}`);
   lines.push("AUTH_DEV_LINKS=1");
+  if (googleOAuthTestBaseUrl !== null) {
+    lines.push(`GOOGLE_CLIENT_ID=${TEST_GOOGLE_CLIENT_ID}`);
+    lines.push(`GOOGLE_CLIENT_SECRET=${TEST_GOOGLE_CLIENT_SECRET}`);
+    lines.push(`GOOGLE_OAUTH_TEST_BASE_URL=${googleOAuthTestBaseUrl}`);
+  }
   writeFileSync(devVarsPath, `${lines.join("\n")}\n`);
 };
 const restoreDevVars = (): void => {
@@ -1105,6 +1123,64 @@ const elementIds = (message: ElementChangeMessage): string[] =>
 
 const uniqueRoom = (label: string): string =>
   `it-${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+interface GoogleOAuthStub {
+  baseUrl: string;
+  registerCode: (code: string, claims: Record<string, unknown>) => void;
+  tokenRequests: Array<Record<string, string>>;
+  stop: () => void;
+}
+
+/**
+ * Minimal local Google OAuth token endpoint for the integration suite.
+ * Returns an unsigned JWT-shaped id_token with the claims registered for the
+ * authorization code (the Worker validates claims, not the signature).
+ */
+const startGoogleOAuthStub = (): GoogleOAuthStub => {
+  const pending = new Map<string, Record<string, unknown>>();
+  const tokenRequests: Array<Record<string, string>> = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname !== "/token" || request.method !== "POST") {
+        return new Response("not found", { status: 404 });
+      }
+      const body = new URLSearchParams(await request.text());
+      tokenRequests.push(Object.fromEntries(body.entries()));
+      const code = body.get("code") ?? "";
+      const claims = pending.get(code);
+      if (!claims) {
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      }
+      pending.delete(code);
+      const header = Buffer.from(
+        JSON.stringify({ alg: "none", typ: "JWT" }),
+        "utf8"
+      ).toString("base64url");
+      const payload = Buffer.from(JSON.stringify(claims), "utf8").toString(
+        "base64url"
+      );
+      return Response.json({
+        access_token: "stub-access-token",
+        token_type: "Bearer",
+        expires_in: 3600,
+        id_token: `${header}.${payload}.stub-signature`,
+      });
+    },
+  });
+  return {
+    baseUrl: server.url.origin,
+    registerCode(code, claims) {
+      pending.set(code, claims);
+    },
+    tokenRequests,
+    stop() {
+      server.stop(true);
+    },
+  };
+};
 
 interface TestDefinition {
   name: string;
@@ -7696,18 +7772,52 @@ const tests: TestDefinition[] = [
       await server.stop();
       await sleep(500);
       applyAccountsMigrations();
-      const nextPort = await getFreePort();
+      let nextPort = await getFreePort();
       server = await startDevServer(nextPort, { r2: false, accounts: true });
       port = nextPort;
 
-      const base = baseUrl();
+      // Accounts enabled without Google secrets: health hides Google and the
+      // start endpoint reports GOOGLE_NOT_CONFIGURED (magic links still work).
+      let base = baseUrl();
+      const healthWithoutGoogle = await fetch(`${base}/api/health`);
+      assert.equal(healthWithoutGoogle.status, 200);
+      assert.deepEqual(await readJson(healthWithoutGoogle), {
+        status: "ok",
+        fileStorage: false,
+        accounts: true,
+        google: false,
+        magicLink: true,
+      });
+      const googleNotConfigured = await fetch(
+        `${base}/api/auth/google/start`,
+        { redirect: "manual" }
+      );
+      assert.equal(googleNotConfigured.status, 501);
+      assert.equal(
+        (await readJson<{ code: string }>(googleNotConfigured)).code,
+        "GOOGLE_NOT_CONFIGURED"
+      );
+
+      // Restart with the local Google OAuth stub configured.
+      const googleStub = startGoogleOAuthStub();
+      googleOAuthTestBaseUrl = googleStub.baseUrl;
+      try {
+      closeAllSockets();
+      await server.stop();
+      await sleep(500);
+      installTestSceneCapEnv();
+      nextPort = await getFreePort();
+      server = await startDevServer(nextPort, { r2: false, accounts: true });
+      port = nextPort;
+      base = baseUrl();
+
       const health = await fetch(`${base}/api/health`);
       assert.equal(health.status, 200);
       assert.deepEqual(await readJson(health), {
         status: "ok",
         fileStorage: false,
         accounts: true,
-        google: false,
+        google: true,
         magicLink: true,
       });
 
@@ -8735,6 +8845,359 @@ const tests: TestDefinition[] = [
       );
       assert.equal(otherIpAllowed.status, 202);
       await otherIpAllowed.body?.cancel();
+
+      // --- Google sign-in (OAuth code + PKCE + signed state cookie) ------
+      interface GoogleStartInfo {
+        location: URL;
+        cookiePair: string;
+        state: string;
+        codeChallenge: string;
+        payload: Awaited<ReturnType<typeof verifyOAuthState>>;
+      }
+
+      const googleCookies = (
+        response: Response
+      ): {
+        session: string | null;
+        oauthValue: string | null;
+        oauthCleared: boolean;
+        oauthClearHeader: string | null;
+      } => {
+        const setCookies = response.headers.getSetCookie();
+        let session: string | null = null;
+        let oauthValue: string | null = null;
+        let oauthClearHeader: string | null = null;
+        for (const cookie of setCookies) {
+          if (cookie.startsWith("exr_session=")) {
+            session = cookie.split(";")[0];
+          }
+          if (cookie.startsWith("exr_oauth=;")) {
+            oauthClearHeader = cookie;
+          } else if (cookie.startsWith("exr_oauth=")) {
+            oauthValue = cookie.split(";")[0];
+          }
+        }
+        return {
+          session,
+          oauthValue,
+          oauthCleared: oauthClearHeader !== null,
+          oauthClearHeader,
+        };
+      };
+
+      const startGoogle = async (
+        options: { next?: string } = {}
+      ): Promise<GoogleStartInfo> => {
+        const query =
+          options.next !== undefined
+            ? `?next=${encodeURIComponent(options.next)}`
+            : "";
+        const response = await fetch(
+          `${base}/api/auth/google/start${query}`,
+          {
+            redirect: "manual",
+            headers: { "CF-Connecting-IP": nextIp() },
+          }
+        );
+        assert.equal(response.status, 302);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        const rawLocation = response.headers.get("location");
+        assert.ok(rawLocation);
+        const location = new URL(rawLocation);
+        const setCookie = response.headers.get("set-cookie");
+        assert.ok(setCookie);
+        assert.match(setCookie, /^exr_oauth=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+;/);
+        for (const attribute of [
+          "Path=/api/auth/google",
+          "HttpOnly",
+          "SameSite=Lax",
+          "Max-Age=600",
+        ]) {
+          assert.ok(
+            setCookie.includes(attribute),
+            `oauth state cookie has ${attribute}`
+          );
+        }
+        assert.ok(!/;\s*Secure/i.test(setCookie), "no Secure on http 127.0.0.1");
+        const cookieValue = setCookie.split(";")[0].slice("exr_oauth=".length);
+        const payload = await verifyOAuthState(
+          cookieValue,
+          TEST_GOOGLE_CLIENT_SECRET,
+          Date.now()
+        );
+        assert.ok(payload, "state cookie verifies");
+        return {
+          location,
+          cookiePair: `exr_oauth=${cookieValue}`,
+          state: location.searchParams.get("state") ?? "",
+          codeChallenge: location.searchParams.get("code_challenge") ?? "",
+          payload,
+        };
+      };
+
+      const googleCallback = (
+        options: {
+          code?: string;
+          state?: string;
+          cookie?: string | null;
+          error?: string;
+        } = {}
+      ): Promise<Response> => {
+        const params = new URLSearchParams();
+        if (options.code !== undefined) params.set("code", options.code);
+        if (options.state !== undefined) params.set("state", options.state);
+        if (options.error !== undefined) params.set("error", options.error);
+        const headers: Record<string, string> = {
+          "CF-Connecting-IP": nextIp(),
+        };
+        if (options.cookie) headers.Cookie = options.cookie;
+        return fetch(
+          `${base}/api/auth/google/callback?${params.toString()}`,
+          { redirect: "manual", headers }
+        );
+      };
+
+      const googleClaims = (overrides: {
+        sub: string;
+        email: string;
+        name?: string;
+      }): Record<string, unknown> => ({
+        iss: "https://accounts.google.com",
+        aud: TEST_GOOGLE_CLIENT_ID,
+        sub: overrides.sub,
+        email: overrides.email,
+        email_verified: true,
+        ...(overrides.name !== undefined ? { name: overrides.name } : {}),
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      });
+
+      let googleCodeCounter = 0;
+      const nextGoogleCode = (): string => {
+        googleCodeCounter += 1;
+        return `google-code-${runSeed.toString(36)}-${googleCodeCounter}`;
+      };
+
+      const googleSignIn = async (
+        claims: { sub: string; email: string; name?: string },
+        options: { next?: string } = {}
+      ): Promise<{
+        cookie: string;
+        user: AccountUser;
+        redirectLocation: string | null;
+        start: GoogleStartInfo;
+        code: string;
+      }> => {
+        const start = await startGoogle(options);
+        const code = nextGoogleCode();
+        googleStub.registerCode(code, googleClaims(claims));
+        const callback = await googleCallback({
+          code,
+          state: start.state,
+          cookie: start.cookiePair,
+        });
+        assert.equal(callback.status, 302);
+        const redirectLocation = callback.headers.get("location");
+        assert.ok(redirectLocation?.startsWith("/"));
+        assert.equal(callback.headers.get("cache-control"), "no-store");
+        const cookies = googleCookies(callback);
+        assert.ok(cookies.session, "session cookie set");
+        assert.equal(cookies.oauthCleared, true, "oauth cookie cleared");
+        assert.ok(
+          cookies.oauthClearHeader?.includes("Path=/api/auth/google")
+        );
+        assert.ok(cookies.oauthClearHeader?.includes("Max-Age=0"));
+        const me = await fetch(`${base}/api/me`, {
+          headers: { Cookie: cookies.session },
+        });
+        assert.equal(me.status, 200);
+        const user = (await readJson<{ user: AccountUser }>(me)).user;
+        return {
+          cookie: cookies.session,
+          user,
+          redirectLocation,
+          start,
+          code,
+        };
+      };
+
+      // /start redirects to Google with PKCE + state, and sets the signed
+      // HttpOnly state cookie for the callback path.
+      const firstGoogleStart = await startGoogle({
+        next: "/excalidraw/demo?x=1",
+      });
+      // With AUTH_DEV_LINKS=1 + GOOGLE_OAUTH_TEST_BASE_URL, the authorize
+      // endpoint points at the local stub's /auth page.
+      assert.equal(
+        `${firstGoogleStart.location.origin}${firstGoogleStart.location.pathname}`,
+        `${googleStub.baseUrl}/auth`
+      );
+      assert.equal(
+        firstGoogleStart.location.searchParams.get("client_id"),
+        TEST_GOOGLE_CLIENT_ID
+      );
+      assert.equal(
+        firstGoogleStart.location.searchParams.get("redirect_uri"),
+        `${base}/api/auth/google/callback`
+      );
+      assert.equal(
+        firstGoogleStart.location.searchParams.get("response_type"),
+        "code"
+      );
+      assert.equal(
+        firstGoogleStart.location.searchParams.get("scope"),
+        "openid email profile"
+      );
+      assert.equal(
+        firstGoogleStart.location.searchParams.get("code_challenge_method"),
+        "S256"
+      );
+      assert.equal(
+        firstGoogleStart.location.searchParams.get("prompt"),
+        "select_account"
+      );
+      assert.match(firstGoogleStart.state, /^[A-Za-z0-9_-]{43}$/);
+      assert.equal(firstGoogleStart.payload?.state, firstGoogleStart.state);
+      assert.equal(firstGoogleStart.payload?.next, "/excalidraw/demo?x=1");
+      assert.match(
+        firstGoogleStart.payload?.codeVerifier ?? "",
+        /^[A-Za-z0-9_-]{43}$/
+      );
+      assert.equal(
+        await computePkceChallenge(
+          firstGoogleStart.payload?.codeVerifier ?? ""
+        ),
+        firstGoogleStart.codeChallenge
+      );
+
+      // New Google user: callback creates the account + session and redirects.
+      const googleNew = await googleSignIn(
+        {
+          sub: `google-sub-${runSeed}`,
+          email: ` Google.New-${runSeed}@${emailDomain.toUpperCase()} `,
+          name: "  Google New  ",
+        },
+        { next: "/excalidraw/google-room?x=1" }
+      );
+      assert.equal(
+        googleNew.user.email,
+        `google.new-${runSeed}@${emailDomain}`
+      );
+      assert.equal(googleNew.user.displayName, "Google New");
+      assert.match(googleNew.user.id, /^usr_/);
+      assert.equal(googleNew.redirectLocation, "/excalidraw/google-room?x=1");
+      const googleTokenRequest =
+        googleStub.tokenRequests[googleStub.tokenRequests.length - 1];
+      assert.equal(googleTokenRequest.code, googleNew.code);
+      assert.equal(googleTokenRequest.client_id, TEST_GOOGLE_CLIENT_ID);
+      assert.equal(googleTokenRequest.client_secret, TEST_GOOGLE_CLIENT_SECRET);
+      assert.equal(
+        googleTokenRequest.redirect_uri,
+        `${base}/api/auth/google/callback`
+      );
+      assert.equal(googleTokenRequest.grant_type, "authorization_code");
+      assert.equal(
+        googleTokenRequest.code_verifier,
+        googleNew.start.payload?.codeVerifier
+      );
+
+      // Same Google subject signs in again: reuses the same user even if the
+      // Google email/name claims change.
+      const googleReturning = await googleSignIn({
+        sub: `google-sub-${runSeed}`,
+        email: `different-${runSeed}@${emailDomain}`,
+        name: "Different Name",
+      });
+      assert.equal(googleReturning.user.id, googleNew.user.id);
+      assert.equal(googleReturning.user.email, googleNew.user.email);
+      assert.equal(googleReturning.user.displayName, "Google New");
+      assert.equal(googleReturning.redirectLocation, "/dashboard");
+      // Signing out and signing in again uses a fresh session for the same user.
+      const googleLogout = await fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: googleReturning.cookie },
+      });
+      assert.equal(googleLogout.status, 204);
+      const googleSignedOut = await fetch(`${base}/api/me`, {
+        headers: { Cookie: googleReturning.cookie },
+      });
+      assert.equal(googleSignedOut.status, 401);
+
+      // Existing magic-link user with the same email is linked, keeping id and
+      // saved display name.
+      const googleLinked = await googleSignIn({
+        sub: `google-link-${runSeed}`,
+        email: `ALICE@${emailDomain}`,
+        name: "Should Not Overwrite",
+      });
+      assert.equal(googleLinked.user.id, alice.user.id);
+      assert.equal(googleLinked.user.email, alice.user.email);
+      assert.equal(googleLinked.user.displayName, "Alice");
+      // The linked identity keeps resolving to the same user when the email
+      // claim changes later.
+      const googleLinkedAgain = await googleSignIn({
+        sub: `google-link-${runSeed}`,
+        email: `alice-other-${runSeed}@${emailDomain}`,
+      });
+      assert.equal(googleLinkedAgain.user.id, alice.user.id);
+
+      // Invalid/missing state and Google errors redirect to the login page
+      // and clear the state cookie without creating a session.
+      const tokenRequestsBeforeErrors = googleStub.tokenRequests.length;
+      const badStateStart = await startGoogle();
+      const badState = await googleCallback({
+        code: nextGoogleCode(),
+        state: "B".repeat(43),
+        cookie: badStateStart.cookiePair,
+      });
+      assert.equal(badState.status, 302);
+      assert.equal(badState.headers.get("location"), "/login?error=google_failed");
+      assert.equal(badState.headers.get("cache-control"), "no-store");
+      const badStateCookies = googleCookies(badState);
+      assert.equal(badStateCookies.session, null);
+      assert.equal(badStateCookies.oauthCleared, true);
+      assert.ok(badStateCookies.oauthClearHeader?.includes("Path=/api/auth/google"));
+      assert.ok(badStateCookies.oauthClearHeader?.includes("Max-Age=0"));
+
+      const missingCookie = await googleCallback({
+        code: nextGoogleCode(),
+        state: badStateStart.state,
+      });
+      assert.equal(missingCookie.status, 302);
+      assert.equal(
+        missingCookie.headers.get("location"),
+        "/login?error=google_failed"
+      );
+      assert.equal(googleCookies(missingCookie).oauthCleared, true);
+      assert.equal(googleCookies(missingCookie).session, null);
+
+      const cancelled = await googleCallback({
+        error: "access_denied",
+        state: badStateStart.state,
+      });
+      assert.equal(cancelled.status, 302);
+      assert.equal(
+        cancelled.headers.get("location"),
+        "/login?error=google_cancelled"
+      );
+      const cancelledCookies = googleCookies(cancelled);
+      assert.equal(cancelledCookies.session, null);
+      assert.equal(cancelledCookies.oauthCleared, true);
+      const providerError = await googleCallback({ error: "server_error" });
+      assert.equal(providerError.status, 302);
+      assert.equal(
+        providerError.headers.get("location"),
+        "/login?error=google_failed"
+      );
+      assert.equal(googleCookies(providerError).oauthCleared, true);
+      // Rejected callbacks never reached the token endpoint.
+      assert.equal(
+        googleStub.tokenRequests.length,
+        tokenRequestsBeforeErrors
+      );
+      } finally {
+        googleOAuthTestBaseUrl = null;
+        googleStub.stop();
+      }
     },
   },
   {
@@ -9049,6 +9512,7 @@ const tests: TestDefinition[] = [
       closeAllSockets();
       await server.stop();
       await sleep(500);
+      installTestSceneCapEnv();
       const nextPort = await getFreePort();
       server = await startDevServer(nextPort, { r2: false });
       port = nextPort;
