@@ -1874,150 +1874,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Presenter mode + follow-the-presenter overlays. */
-.excal-client-presentation {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  pointer-events: none;
-}
-
-.excal-client-presentation__bar {
-  position: fixed;
-  bottom: 20px;
-  left: 50%;
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  box-sizing: border-box;
-  max-width: calc(100vw - 24px);
-  padding: 6px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  background: rgba(20, 22, 28, 0.92);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.4);
-  color: #f8fafc;
-  font: 500 12px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
-  pointer-events: auto;
-  transform: translateX(-50%);
-  transition: opacity 0.2s ease, transform 0.2s ease;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-}
-
-.excal-client-presentation__bar--hidden {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translate(-50%, 8px);
-}
-
-.excal-client-presentation__control {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 34px;
-  min-height: 34px;
-  padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #f8fafc;
-  font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.excal-client-presentation__control:hover {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.excal-client-presentation__control:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.excal-client-presentation__control:focus-visible {
-  outline: 2px solid #93c5fd;
-  outline-offset: 2px;
-}
-
-.excal-client-presentation__control[aria-pressed="true"] {
-  border-color: rgba(251, 191, 36, 0.6);
-  background: rgba(251, 191, 36, 0.16);
-  color: #fde68a;
-}
-
-.excal-client-presentation__counter {
-  min-width: 54px;
-  padding: 0 6px;
-  color: #e2e8f0;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-  white-space: nowrap;
-}
-
-.excal-client-presentation__banner {
-  position: fixed;
-  top: 52px;
-  right: 12px;
-  z-index: 24;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  box-sizing: border-box;
-  max-width: min(360px, calc(100vw - 24px));
-  padding: 8px 12px;
-  border: 1px solid rgba(147, 197, 253, 0.4);
-  border-radius: 999px;
-  background: rgba(20, 22, 28, 0.95);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.35);
-  color: #f8fafc;
-  font: 500 12.5px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
-  pointer-events: auto;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-}
-
-.excal-client-presentation__banner-text {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.excal-client-presentation__banner-button {
-  min-height: 30px;
-  padding: 0 12px;
-  border: 1px solid #3b82f6;
-  border-radius: 999px;
-  background: #2563eb;
-  color: #ffffff;
-  font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.excal-client-presentation__banner-button:hover {
-  background: #1d4ed8;
-}
-
-.excal-client-presentation__banner-button:focus-visible {
-  outline: 2px solid #93c5fd;
-  outline-offset: 2px;
-}
-
-.excal-client-presentation__banner-button--secondary {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.08);
-  color: #f8fafc;
-}
-
-.excal-client-presentation__banner-button--secondary:hover {
-  background: rgba(255, 255, 255, 0.16);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .excal-client-history__chip {
     transition: none;
@@ -2054,10 +1910,6 @@
 
   .excal-client-slides__panel {
     animation: none;
-  }
-
-  .excal-client-presentation__bar {
-    transition: none;
   }
 }
 
@@ -2194,33 +2046,6 @@
 
   .excal-client-slides__select {
     width: 96px;
-  }
-
-  .excal-client-presentation__banner {
-    top: 40px;
-    right: 8px;
-    left: 8px;
-    max-width: none;
-    border-radius: 12px;
-  }
-
-  .excal-client-presentation__bar {
-    bottom: 12px;
-    gap: 4px;
-    padding: 5px 6px;
-  }
-
-  .excal-client-presentation__control {
-    min-width: 30px;
-    min-height: 30px;
-    padding: 0 8px;
-    font-size: 11px;
-  }
-
-  .excal-client-presentation__counter {
-    min-width: 44px;
-    padding: 0 2px;
-    font-size: 11px;
   }
 
   /* Bottom sheet leaves the top half of the canvas (and its pins) tappable. */

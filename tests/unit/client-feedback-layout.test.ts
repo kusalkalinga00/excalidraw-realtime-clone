@@ -652,42 +652,34 @@ describe("client feedback overlay layout", () => {
   });
 
   test("presenter control bar and follow banner are layered and touch-friendly", () => {
-    const bar = ruleBody(".excal-client-presentation__bar");
-    expect(bar).toContain("position: fixed");
-    expect(bar).toContain("bottom: 20px");
-    expect(bar).toContain("z-index: 50");
-    expect(bar).toContain("pointer-events: auto");
-    expect(bar).toContain("border-radius: 999px");
-    expect(ruleBody(".excal-client-presentation__bar--hidden")).toContain(
-      "visibility: hidden"
-    );
-    expect(ruleBody(".excal-client-presentation__bar--hidden")).toContain(
-      "pointer-events: none"
-    );
-    const control = ruleBody(".excal-client-presentation__control");
-    expect(control).toContain("min-height: 34px");
-    expect(control).toContain("touch-action: manipulation");
-    expect(
-      ruleBody(
-        '.excal-client-presentation__control[aria-pressed="true"]'
-      )
-    ).toContain("rgba(251, 191, 36");
-    expect(ruleBody(".excal-client-presentation__counter")).toContain(
-      "font-variant-numeric: tabular-nums"
-    );
+    const source = readComponent("PresentationControls.tsx");
+    expect(source).not.toContain("client-feedback.css");
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain("ChevronLeft");
+    expect(source).toContain("ChevronRight");
+    expect(source).toContain("MousePointer2");
+    expect(source).toContain('variant="outline"');
+    expect(source).toContain('size="sm"');
+    expect(source).toContain("fixed bottom-5 left-1/2 z-50");
+    expect(source).toContain("-translate-x-1/2");
+    expect(source).toContain("pointer-events-none invisible translate-y-2 opacity-0");
+    expect(source).toContain("touch-manipulation");
+    expect(source).toContain("motion-reduce:transition-none");
+    expect(source).toContain("tabular-nums");
+    expect(source).toContain("aria-pressed:border-amber-500/60");
+    expect(source).toContain("aria-pressed={laserActive}");
+    expect(source).toContain("max-[480px]:bottom-3");
+    expect(source).toContain("max-[480px]:h-7");
 
-    const banner = ruleBody(".excal-client-presentation__banner");
-    expect(banner).toContain("position: fixed");
-    expect(banner).toContain("flex-wrap: wrap");
-    expect(banner).toContain("pointer-events: auto");
-    expect(banner).toContain("z-index: 24");
-    expect(ruleBody(".excal-client-presentation__banner-button")).toContain(
-      "min-height: 30px"
-    );
-    expect(
-      ruleBody(".excal-client-presentation__banner-button:focus-visible")
-    ).toContain("outline");
-    expect(reducedMotionBlock).toContain(".excal-client-presentation__bar");
+    expect(source).toContain("fixed top-[52px] right-3 z-[24]");
+    expect(source).toContain("flex-wrap items-center justify-center");
+    expect(source).toContain("max-[480px]:inset-x-2");
+    expect(source).toContain("max-[480px]:rounded-xl");
+    expect(source).toContain("max-w-[min(360px,calc(100vw-24px))]");
+    expect(source).toContain('data-presenter-banner="true"');
+    expect(source).toContain("Stop following");
+    expect(source).toContain("is presenting —");
+    expect(source).toContain("h-8 touch-manipulation rounded-full");
   });
 
   test("comment pins, draft capture, panel, and popovers stay layered and scroll-safe", () => {
