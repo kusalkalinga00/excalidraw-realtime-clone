@@ -1959,12 +1959,14 @@ const ExcalidrawComponent = () => {
       if (result.viewAccess) {
         applyAuthViewAccess(result.viewAccess);
       }
+      const ownerField = result.grant === "owner" ? { owner: true } : {};
       if (result.protected) {
         storeAccessToken(passphrase);
         updateAccessState({
           ready: true,
           protected: true,
           role: result.role,
+          ...ownerField,
         });
       } else {
         clearAccessToken();
@@ -1972,6 +1974,7 @@ const ExcalidrawComponent = () => {
           ready: true,
           protected: false,
           role: result.role,
+          ...ownerField,
         });
       }
       scheduleSync();
@@ -1999,8 +2002,9 @@ const ExcalidrawComponent = () => {
       return { ok: false, message: validation.message };
     }
     const wasProtected = accessRef.current.protected;
+    const wasOwner = accessRef.current.owner === true;
     const currentToken = getCredential()?.token ?? null;
-    if (wasProtected && !currentToken) {
+    if (wasProtected && !currentToken && !wasOwner) {
       return {
         ok: false,
         message: "Unlock editing again before changing the passphrase.",
@@ -2055,12 +2059,15 @@ const ExcalidrawComponent = () => {
       if (authResult.viewAccess) {
         applyAuthViewAccess(authResult.viewAccess);
       }
+      const ownerField =
+        authResult.grant === "owner" || wasOwner ? { owner: true } : {};
       if (authResult.protected) {
         storeAccessToken(validation.value);
         updateAccessState({
           ready: true,
           protected: true,
           role: authResult.role,
+          ...ownerField,
         });
         pushNotice(
           createAccessSuccessNotice(
@@ -2075,6 +2082,7 @@ const ExcalidrawComponent = () => {
           ready: true,
           protected: false,
           role: authResult.role,
+          ...ownerField,
         });
         pushNotice(createAccessSuccessNotice("Room is open to edit."));
       }
@@ -2088,8 +2096,9 @@ const ExcalidrawComponent = () => {
   };
 
   const handleRemovePassphrase = async (): Promise<AccessDialogResult> => {
+    const wasOwner = accessRef.current.owner === true;
     const currentToken = getCredential()?.token ?? null;
-    if (accessRef.current.protected && !currentToken) {
+    if (accessRef.current.protected && !currentToken && !wasOwner) {
       return {
         ok: false,
         message: "Unlock editing again before removing the passphrase.",
@@ -2121,7 +2130,12 @@ const ExcalidrawComponent = () => {
       }
       clearAccessToken();
       autoAuthPendingRef.current = false;
-      updateAccessState({ ready: true, protected: false, role: "editor" });
+      updateAccessState({
+        ready: true,
+        protected: false,
+        role: "editor",
+        ...(wasOwner ? { owner: true } : {}),
+      });
       pushNotice(
         createAccessSuccessNotice(
           "Passphrase removed. Anyone with the link can edit."

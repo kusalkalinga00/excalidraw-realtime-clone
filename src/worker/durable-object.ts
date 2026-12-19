@@ -1018,7 +1018,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     if (event.type === "setup") {
-      this.sendSafely(ws, this.serializeSceneChange(state.role));
+      this.sendSafely(ws, this.serializeSceneChange(state));
       return;
     }
 
@@ -3135,13 +3135,17 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     await this.enqueue(() => this.handleMessage(ws, message));
   }
 
-  private serializeSceneChange(role: SocketRole): string {
+  private serializeSceneChange(state: SocketAttachmentState): string {
     const payload: Record<string, unknown> = {
       type: "elementChange",
       data: this.scene.elements,
       files: this.scene.files,
       revision: this.scene.revision,
-      auth: { protected: this.auth.protected, role },
+      auth: {
+        protected: this.auth.protected,
+        role: state.role,
+        ...(state.grant === "owner" ? { grant: "owner" } : {}),
+      },
     };
     if (Object.keys(this.scene.fileRefs).length > 0) {
       payload.fileRefs = this.scene.fileRefs;
@@ -3156,7 +3160,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       if (sessionState.grant === null) {
         continue;
       }
-      this.sendSafely(session, this.serializeSceneChange(sessionState.role));
+      this.sendSafely(session, this.serializeSceneChange(sessionState));
     }
   }
 

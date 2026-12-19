@@ -6403,6 +6403,7 @@ const tests: TestDefinition[] = [
       });
       const ownerSetup = await requestSetup(ownerSocket);
       assert.equal(ownerSetup.auth?.role, "editor");
+      assert.equal(ownerSetup.auth?.grant, "owner");
       ownerSocket.sendJson({ type: "auth", token: "not-a-passphrase" });
       const ownerAuth = await nextAuthState(ownerSocket, {
         protected: false,
@@ -6639,6 +6640,7 @@ const tests: TestDefinition[] = [
         bobOwnerSetup.data.some((element) => element.id === "owner-edit")
       );
       assert.equal(bobOwnerSetup.auth?.role, "editor");
+      assert.equal(bobOwnerSetup.auth?.grant, "owner");
       const bobOwnerMeta = await fetch(roomMetaUrl(ownedRoom.roomId), {
         headers: { Cookie: bob.cookie },
       });

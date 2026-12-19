@@ -211,13 +211,14 @@ const ShareDialog = ({
   }, [open, confirmingLinkOnly, confirmingResetKind]);
 
   const viewAccess = linksState?.viewAccess ?? null;
+  const effectiveHasCredential = hasCredential || access.owner === true;
   const mode = getShareDialogMode({
     accessReady: access.ready,
     role: access.role,
     protectedRoom: access.protected,
     viewAccess,
     links: linksState?.links ?? null,
-    hasCredential,
+    hasCredential: effectiveHasCredential,
   });
 
   // A live update can resolve a pending confirmation (for example another

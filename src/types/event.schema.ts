@@ -227,6 +227,15 @@ export const AuthMessageSchema = z.union([
 
 export type AuthMessage = z.infer<typeof AuthMessageSchema>;
 
+export const SocketGrantSchema = z.enum([
+  "owner",
+  "passphrase",
+  "edit-link",
+  "view-link",
+  "public",
+]);
+export type SocketGrantName = z.infer<typeof SocketGrantSchema>;
+
 export const ExcalidrawElementChangeSchema = z
   .object({
     type: z.literal("elementChange"),
@@ -240,6 +249,8 @@ export const ExcalidrawElementChangeSchema = z
       .object({
         protected: z.boolean(),
         role: z.enum(["editor", "viewer"]),
+        /** Present when the recipient's socket uses the owner grant. */
+        grant: SocketGrantSchema.optional(),
       })
       .optional(),
   })
@@ -304,15 +315,6 @@ export const RoomLinksMessageSchema = RoomLinksStateSchema.extend({
   type: z.literal("links"),
 });
 export type RoomLinksMessage = z.infer<typeof RoomLinksMessageSchema>;
-
-export const SocketGrantSchema = z.enum([
-  "owner",
-  "passphrase",
-  "edit-link",
-  "view-link",
-  "public",
-]);
-export type SocketGrantName = z.infer<typeof SocketGrantSchema>;
 
 /** Server -> client auth state notification. */
 export const AuthStateMessageSchema = z.object({
