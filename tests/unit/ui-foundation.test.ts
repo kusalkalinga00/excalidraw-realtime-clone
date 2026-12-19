@@ -43,6 +43,10 @@ describe("shadcn foundation", () => {
     expect(css).toContain("--z-index-tooltip: 1120;");
     expect(css).toContain("all: revert-layer;");
     expect(css).toContain("line-height: normal;");
+    expect(css).toContain(
+      '[data-sonner-toaster][data-y-position="bottom"]'
+    );
+    expect(css).toContain("--offset-bottom: 64px !important;");
   });
 
   test("Radix portal primitives use the app z-index tokens", () => {
@@ -74,8 +78,14 @@ describe("shadcn foundation", () => {
     );
     expect(themeContext).toContain('"(prefers-color-scheme: dark)"');
     expect(themeContext).toContain('export type Theme = "light" | "dark"');
+    expect(themeContext).toContain(
+      'export type ThemePreference = Theme | "system"'
+    );
+    expect(themeContext).toContain("excalidraw-theme-preference");
     expect(themeContext).toContain("export const useTheme");
+    expect(themeContext).toContain("export const useThemePreference");
     expect(themeContext).toContain('classList.toggle("dark"');
+    expect(themeContext).toContain('addEventListener("change"');
 
     const provider = readFileSync(
       new URL(
@@ -84,8 +94,9 @@ describe("shadcn foundation", () => {
       ),
       "utf8"
     );
-    expect(provider).toContain('addEventListener("change"');
+    expect(provider).toContain("subscribeToSystemTheme");
     expect(provider).toContain("ThemeContext.Provider");
+    expect(provider).toContain("ThemePreferenceContext.Provider");
 
     const main = readFileSync(
       new URL("../../src/react-app/main.tsx", import.meta.url),
@@ -93,5 +104,40 @@ describe("shadcn foundation", () => {
     );
     expect(main).toContain('import "./index.css";');
     expect(main).toContain("<ThemeProvider>");
+  });
+
+  test("theme switchers use DropdownMenu and Excalidraw keeps its default menu plus the theme item", () => {
+    const read = (path: string) =>
+      readFileSync(new URL(`../../src/react-app/${path}`, import.meta.url), "utf8");
+
+    const switcher = read("components/ThemeSwitcher.tsx");
+    expect(switcher).toContain('from "@/components/ui/dropdown-menu"');
+    expect(switcher).toContain("useThemePreference");
+    expect(switcher).toContain("Sun");
+    expect(switcher).toContain("Moon");
+    expect(switcher).toContain("Monitor");
+    expect(switcher).toContain('value: "light"');
+    expect(switcher).toContain('value: "dark"');
+    expect(switcher).toContain('value: "system"');
+
+    expect(read("components/HomePage.tsx")).toContain("<ThemeSwitcher />");
+    expect(read("components/DashboardPage.tsx")).toContain("<ThemeSwitcher />");
+
+    const canvas = read("components/ExcalidrawComponent.tsx");
+    expect(canvas).toContain("MainMenu.DefaultItems.LoadScene");
+    expect(canvas).toContain("MainMenu.DefaultItems.SaveToActiveFile");
+    expect(canvas).toContain("MainMenu.DefaultItems.Export");
+    expect(canvas).toContain("MainMenu.DefaultItems.SaveAsImage");
+    expect(canvas).toContain("MainMenu.DefaultItems.SearchMenu");
+    expect(canvas).toContain("MainMenu.DefaultItems.Help");
+    expect(canvas).toContain("MainMenu.DefaultItems.ClearCanvas");
+    expect(canvas).toContain("MainMenu.DefaultItems.Socials");
+    expect(canvas).toContain("MainMenu.DefaultItems.ToggleTheme");
+    expect(canvas).toContain("MainMenu.DefaultItems.ChangeCanvasBackground");
+    expect(canvas).toContain("allowSystemTheme");
+    expect(canvas).toContain("theme={themePreference}");
+    expect(canvas).toContain("onSelect={setThemePreference}");
+    expect(canvas).toContain("UIOptions={EXCALIDRAW_UI_OPTIONS}");
+    expect(canvas).toContain("toggleTheme: true");
   });
 });

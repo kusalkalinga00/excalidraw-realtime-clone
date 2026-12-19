@@ -1,4 +1,9 @@
 import { Badge } from "@/components/ui/badge";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type {
   ConnectionStatus,
@@ -23,28 +28,35 @@ const TONE_DOT_CLASS: Record<ConnectionStatusTone, string> = {
 const ConnectionBadge = ({ status }: ConnectionBadgeProps) => {
   const meta = getConnectionStatusMeta(status);
   return (
-    <Badge
-      variant="outline"
-      className={cn(
-        "pointer-events-none h-6 gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm select-none backdrop-blur-md motion-reduce:transition-none",
-        "max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px]",
-        "max-[480px]:relative max-[480px]:p-1.5"
-      )}
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      data-status={status}
-      title={meta.description}
-    >
-      <span
-        className={cn(
-          "size-2 shrink-0 rounded-full max-[1080px]:size-1.5",
-          TONE_DOT_CLASS[meta.tone]
-        )}
-        aria-hidden="true"
-      />
-      <span className="max-[480px]:sr-only">{meta.label}</span>
-    </Badge>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="pointer-events-auto inline-flex">
+          <Badge
+            variant="outline"
+            className={cn(
+              "pointer-events-none h-6 gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm select-none backdrop-blur-md motion-reduce:transition-none",
+              "max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px]",
+              "max-[480px]:relative max-[480px]:p-1.5"
+            )}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-status={status}
+            title={meta.description}
+          >
+            <span
+              className={cn(
+                "size-2 shrink-0 rounded-full max-[1080px]:size-1.5",
+                TONE_DOT_CLASS[meta.tone]
+              )}
+              aria-hidden="true"
+            />
+            <span className="max-[480px]:sr-only">{meta.label}</span>
+          </Badge>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{meta.description}</TooltipContent>
+    </Tooltip>
   );
 };
 

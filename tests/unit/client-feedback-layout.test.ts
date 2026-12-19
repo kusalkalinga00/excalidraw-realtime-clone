@@ -34,7 +34,15 @@ describe("client feedback overlay layout", () => {
     expect(badgeSource).toContain('role="status"');
     expect(badgeSource).toContain('aria-live="polite"');
     expect(badgeSource).toContain("motion-reduce:animate-none");
+    expect(badgeSource).toContain('from "@/components/ui/tooltip"');
+    expect(badgeSource).toContain("TooltipContent>{meta.description}");
     expect(badgeSource).not.toContain("client-feedback.css");
+
+    // Reserve a top strip for the HUD so it never overlaps Excalidraw's top
+    // toolbar; presentation mode drops the padding for the full-screen canvas.
+    expect(canvasSource).toContain("excal-room box-border");
+    expect(canvasSource).toContain("pt-0");
+    expect(canvasSource).toContain("pt-11 max-[1080px]:pt-[26px]");
   });
 
   test("narrow viewports keep the HUD in the top strip and lift toasts", () => {
@@ -300,6 +308,9 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain('from "@/components/ui/scroll-area"');
     expect(source).toContain('from "@/theme-context"');
     expect(source).toContain('from "./SidePanel"');
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).toContain("TooltipContent>Version history");
+    expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("useTheme() === \"dark\"");
     expect(source).not.toContain("matchMedia");
     expect(source).not.toContain("prefers-color-scheme");
@@ -427,7 +438,11 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain("signatures.get(notice.id) === signature");
     expect(source).toContain("pointer-events-auto");
     expect(source).toContain("wrap-anywhere");
-    expect(readComponent("../routes/__root.tsx")).toContain("<Toaster />");
+    const rootSource = readComponent("../routes/__root.tsx");
+    expect(rootSource).toContain("<Toaster");
+    expect(rootSource).toContain('position="bottom-center"');
+    expect(rootSource).toContain("offset={{ bottom: 16 }}");
+    expect(rootSource).toContain("mobileOffset={{ bottom: 64 }}");
   });
 
   test("comments chip uses shadcn styling, fits 375px, and has an active state", () => {
@@ -437,13 +452,15 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain('from "@/components/ui/avatar"');
     expect(source).toContain('from "@/components/ui/badge"');
     expect(source).toContain('from "./SidePanel"');
-    expect(source).toContain("h-[26px] gap-1.5 rounded-full");
+    expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("max-[1080px]:h-5");
     expect(source).toContain("max-[480px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring");
     expect(source).toContain('className="sr-only"');
     expect(source).toContain("pointer-events-auto");
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).toContain("TooltipContent>Comments");
     expect(source).not.toContain("excal-client-comments");
     expect(source).not.toContain("client-feedback.css");
 
@@ -466,12 +483,14 @@ describe("client feedback overlay layout", () => {
     expect(source).not.toContain("client-feedback.css");
 
     // HUD chip matches the shared shadcn pill and drops its label below 480px.
-    expect(source).toContain("h-[26px] gap-1.5 rounded-full");
+    expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("max-[1080px]:h-5");
     expect(source).toContain("max-[480px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring-[3px]");
     expect(source).toContain('className="sr-only"');
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).toContain("TooltipContent>Slides");
 
     // Desktop docked / compact full-width shell with scrollable body.
     expect(source).toContain("<SidePanel");
@@ -537,8 +556,11 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain("max-[480px]:bottom-3");
     expect(source).toContain("max-[480px]:h-7");
 
-    expect(source).toContain("fixed top-[52px] right-3 z-[24]");
+    expect(source).toContain(
+      "fixed top-[116px] right-3 z-[24] flex max-w-[min(360px,calc(100vw-24px))]"
+    );
     expect(source).toContain("flex-wrap items-center justify-center");
+    expect(source).toContain("max-[1080px]:top-[92px]");
     expect(source).toContain("max-[480px]:inset-x-2");
     expect(source).toContain("max-[480px]:rounded-xl");
     expect(source).toContain("max-w-[min(360px,calc(100vw-24px))]");
@@ -564,12 +586,13 @@ describe("client feedback overlay layout", () => {
 
     const panelSource = readComponent("CommentsPanel.tsx");
     expect(panelSource).toContain("fixed inset-0 z-[19] cursor-crosshair");
-    expect(panelSource).toContain("pointer-events-none fixed top-16");
+    expect(panelSource).toContain("pointer-events-none fixed top-[144px]");
     expect(panelSource).toContain("max-[640px]:top-24");
     expect(panelSource).not.toContain("excal-client-comments");
 
     const sidePanelSource = readComponent("SidePanel.tsx");
-    expect(sidePanelSource).toContain("fixed inset-y-0 right-0 z-[35]");
+    expect(sidePanelSource).toContain("fixed top-11 bottom-0 right-0 z-[35]");
+    expect(sidePanelSource).toContain("max-[1080px]:top-[26px]");
     expect(sidePanelSource).toContain("w-full");
     expect(sidePanelSource).toContain("sm:w-[390px]");
     expect(sidePanelSource).toContain("max-[640px]:px-3");

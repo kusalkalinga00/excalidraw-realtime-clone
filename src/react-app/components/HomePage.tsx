@@ -25,6 +25,7 @@ import { useAccount } from "../account-context";
 import { createDashboardRoom } from "../account-api";
 import AccountMenu from "./AccountMenu";
 import BrandMark from "./BrandMark";
+import ThemeSwitcher from "./ThemeSwitcher";
 import {
   formatRelativeTime,
   safeExactTime,
@@ -135,6 +136,7 @@ const HomePage = () => {
               />
               Live sync
             </Badge>
+            <ThemeSwitcher />
             {account.enabled ? (
               account.status === "signed-in" ? (
                 <div className="flex min-w-0 items-center gap-1.5">

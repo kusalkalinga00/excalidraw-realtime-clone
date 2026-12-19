@@ -50,7 +50,11 @@ const RootLayout = () => (
     <AccountProvider>
       <Outlet />
       {import.meta.env.DEV ? <TanStackRouterDevtools /> : null}
-      <Toaster />
+      <Toaster
+        position="bottom-center"
+        offset={{ bottom: 16 }}
+        mobileOffset={{ bottom: 64 }}
+      />
     </AccountProvider>
   </TooltipProvider>
 );

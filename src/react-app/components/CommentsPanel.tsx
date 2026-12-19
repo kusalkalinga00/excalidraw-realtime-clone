@@ -17,6 +17,11 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { createCommentNotice, type ClientNotice } from "../client-feedback";
 import {
@@ -875,7 +880,7 @@ const CommentsPanel = ({
           aria-hidden="true"
           onClick={handleOverlayClick}
         >
-          <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 rounded-full border border-amber-500/40 bg-background/90 px-2.5 py-1 text-xs leading-tight font-medium whitespace-nowrap text-amber-700 shadow-md backdrop-blur-md dark:text-amber-300 max-[640px]:top-24 max-[640px]:px-2 max-[640px]:text-[11px]">
+          <div className="pointer-events-none fixed top-[144px] left-1/2 -translate-x-1/2 rounded-full border border-amber-500/40 bg-background/90 px-2.5 py-1 text-xs leading-tight font-medium whitespace-nowrap text-amber-700 shadow-md backdrop-blur-md dark:text-amber-300 max-[640px]:top-24 max-[640px]:px-2 max-[640px]:text-[11px]">
             Click the canvas to add a comment
           </div>
         </div>
@@ -1141,34 +1146,41 @@ const CommentsPanel = ({
         className="pointer-events-auto relative inline-flex shrink-0 items-center"
         ref={containerRef}
       >
-        <Button
-          ref={chipRef}
-          type="button"
-          variant="outline"
-          size="sm"
-          data-active={panelOpen ? "true" : undefined}
-          className="h-[26px] gap-1.5 rounded-full border-border bg-background/85 px-2.5 text-xs leading-tight font-medium shadow-xs backdrop-blur-md hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5"
-          title="Comments"
-          aria-haspopup="dialog"
-          aria-expanded={panelOpen}
-          aria-controls={panelOpen ? panelId : undefined}
-          onClick={handleChipClick}
-        >
-          <MessageSquare
-            className="size-3.5 max-[1080px]:size-[11px]"
-            aria-hidden="true"
-          />
-          <span className="max-[480px]:hidden">Comments</span>
-          <span
-            className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-amber-500/30 bg-amber-500/15 px-1 text-[10px] leading-none font-semibold text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300 max-[1080px]:h-3.5 max-[1080px]:min-w-3.5 max-[1080px]:px-0.5 max-[1080px]:text-[9.5px] max-[480px]:h-[13px] max-[480px]:min-w-[13px] max-[480px]:px-0.5 max-[480px]:text-[9px]"
-            aria-hidden="true"
-          >
-            {openCount}
-          </span>
-          <span className="sr-only">
-            {`${openCount} open ${openCount === 1 ? "thread" : "threads"}`}
-          </span>
-        </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              ref={chipRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              data-active={panelOpen ? "true" : undefined}
+              className="h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 has-[>svg]:px-2.5 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5"
+              aria-label={`Comments, ${openCount} open ${
+                openCount === 1 ? "thread" : "threads"
+              }`}
+              aria-haspopup="dialog"
+              aria-expanded={panelOpen}
+              aria-controls={panelOpen ? panelId : undefined}
+              onClick={handleChipClick}
+            >
+              <MessageSquare
+                className="size-3.5 max-[1080px]:size-[11px]"
+                aria-hidden="true"
+              />
+              <span className="max-[480px]:hidden">Comments</span>
+              <span
+                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-amber-500/30 bg-amber-500/15 px-1 text-[10px] leading-none font-semibold text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300 max-[1080px]:h-3.5 max-[1080px]:min-w-3.5 max-[1080px]:px-0.5 max-[1080px]:text-[9.5px] max-[480px]:h-[13px] max-[480px]:min-w-[13px] max-[480px]:px-0.5 max-[480px]:text-[9px]"
+                aria-hidden="true"
+              >
+                {openCount}
+              </span>
+              <span className="sr-only">
+                {`${openCount} open ${openCount === 1 ? "thread" : "threads"}`}
+              </span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Comments</TooltipContent>
+        </Tooltip>
       </div>
       {typeof document !== "undefined"
         ? createPortal(overlays, document.body)
