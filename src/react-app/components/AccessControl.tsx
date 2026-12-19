@@ -1,12 +1,30 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { Lock, LockOpen } from "lucide-react";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import {
   getAccessMode,
   validateNewPassphraseInput,
   validateUnlockPassphraseInput,
   type RoomAccessState,
 } from "../room-access";
-import "./client-feedback.css";
 
 export type AccessDialogResult =
   | { ok: true }
@@ -21,31 +39,17 @@ export interface AccessControlProps {
 
 type BusyAction = "unlock" | "set" | "remove" | null;
 
-const LockIcon = ({ open }: { open: boolean }) => (
-  <svg
-    className="excal-client-access__icon"
-    width="13"
-    height="13"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.6"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <rect x="3" y="6.5" width="10" height="7" rx="1.6" />
-    {open ? (
-      <path d="M5.2 6.5V4.8a2.9 2.9 0 0 1 5.3-1.7" />
-    ) : (
-      <path d="M5.2 6.5V4.8a2.9 2.9 0 0 1 5.8 0v1.7" />
-    )}
-  </svg>
-);
+const ERROR_ALERT_CLASS =
+  "rounded-lg border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium wrap-anywhere";
+
+const CONFIRM_CLASS =
+  "flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3";
+
+const DESTRUCTIVE_OUTLINE_CLASS =
+  "border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive dark:border-destructive/40";
 
 /**
- * Interactive room access chip + popover. Sits beside the passive connection
+ * Interactive room access chip + dialog. Sits beside the passive connection
  * badge; keeps passphrases in memory only until the parent persists them on a
  * confirmed editor role.
  */
@@ -63,23 +67,16 @@ const AccessControl = ({
   const [error, setError] = useState<string | null>(null);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
 
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const chipRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
-  const openRef = useRef(open);
   const busyRef = useRef<BusyAction>(busy);
   const errorRef = useRef<string | null>(error);
-  openRef.current = open;
   busyRef.current = busy;
   errorRef.current = error;
 
   const baseId = useId();
-  const dialogId = `${baseId}-dialog`;
-  const titleId = `${baseId}-title`;
-  const descriptionId = `${baseId}-description`;
   const inputId = `${baseId}-input`;
   const inputHintId = `${baseId}-hint`;
   const errorId = `${baseId}-error`;
@@ -98,22 +95,26 @@ const AccessControl = ({
     setConfirmingRemove(false);
   }, []);
 
-  const closeDialog = useCallback(
-    (returnFocus = true) => {
-      const wasOpen = openRef.current;
-      setOpen(false);
-      resetTransient();
-      if (returnFocus && wasOpen) {
-        chipRef.current?.focus();
-      }
-    },
-    [resetTransient]
-  );
+  const closeDialog = useCallback(() => {
+    setOpen(false);
+    resetTransient();
+  }, [resetTransient]);
 
   const openDialog = useCallback(() => {
     resetTransient();
     setOpen(true);
   }, [resetTransient]);
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (next) {
+        openDialog();
+        return;
+      }
+      closeDialog();
+    },
+    [closeDialog, openDialog]
+  );
 
   // Reset transient form state when the room's access mode changes underneath
   // an open dialog (for example an external downgrade or passphrase removal).
@@ -132,8 +133,8 @@ const AccessControl = ({
     resetTransient();
   }, [mode, resetTransient]);
 
-  // Escape / outside pointer closes the popover; capture listeners prevent
-  // Excalidraw shortcuts from handling the Escape key.
+  // Escape closes the dialog; capture listeners prevent Excalidraw shortcuts
+  // from handling the Escape key.
   useEffect(() => {
     if (!open) {
       return;
@@ -147,21 +148,9 @@ const AccessControl = ({
       event.stopImmediatePropagation();
       closeDialog();
     };
-    const handlePointerDown = (event: PointerEvent) => {
-      const container = containerRef.current;
-      if (
-        container &&
-        event.target instanceof Node &&
-        !container.contains(event.target)
-      ) {
-        closeDialog(false);
-      }
-    };
     document.addEventListener("keydown", handleKeyDown, true);
-    document.addEventListener("pointerdown", handlePointerDown, true);
     return () => {
       document.removeEventListener("keydown", handleKeyDown, true);
-      document.removeEventListener("pointerdown", handlePointerDown, true);
     };
   }, [open, closeDialog]);
 
@@ -266,194 +255,238 @@ const AccessControl = ({
   const showUnlock = mode === "viewer";
   const showSet = mode === "editor-open";
   const showLocked = mode === "editor-locked";
+  const modeChipClass =
+    mode === "viewer"
+      ? "border-amber-500/40 bg-amber-500/10 text-amber-800 hover:bg-amber-500/15 hover:text-amber-900 dark:text-amber-200 dark:hover:bg-amber-500/20 dark:hover:text-amber-100"
+      : mode === "editor-locked"
+        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-800 hover:bg-emerald-500/15 hover:text-emerald-900 dark:text-emerald-200 dark:hover:bg-emerald-500/20 dark:hover:text-emerald-100"
+        : "";
+  const lockIconClass =
+    mode === "viewer"
+      ? "text-amber-600 dark:text-amber-300"
+      : mode === "editor-locked"
+        ? "text-emerald-600 dark:text-emerald-300"
+        : "";
 
   return (
-    <div
-      className={`excal-client-access excal-client-access--${mode}`}
-      ref={containerRef}
-    >
-      <button
-        ref={chipRef}
-        type="button"
-        className="excal-client-access__chip"
-        data-access-state={mode}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? dialogId : undefined}
-        aria-label={chipLabel}
-        title={chipLabel}
-        onClick={() => (open ? closeDialog(false) : openDialog())}
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DialogTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-access-state={mode}
+              aria-label={chipLabel}
+              className={cn(
+                "pointer-events-auto h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none",
+                "max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px] max-[480px]:px-1.5",
+                modeChipClass
+              )}
+            >
+              {mode === "editor-open" ? (
+                <LockOpen
+                  className={cn(
+                    "size-3.5 max-[1080px]:size-3",
+                    lockIconClass
+                  )}
+                  aria-hidden="true"
+                />
+              ) : (
+                <Lock
+                  className={cn(
+                    "size-3.5 max-[1080px]:size-3",
+                    lockIconClass
+                  )}
+                  aria-hidden="true"
+                />
+              )}
+              <span>{chipText}</span>
+            </Button>
+          </DialogTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{chipLabel}</TooltipContent>
+      </Tooltip>
+      <DialogContent
+        ref={dialogRef}
+        role="dialog"
+        aria-busy={isBusy ? "true" : undefined}
+        tabIndex={-1}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-lg p-5 sm:max-w-[380px] sm:p-6"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+        }}
       >
-        <LockIcon open={mode === "editor-open"} />
-        <span className="excal-client-access__chip-label">{chipText}</span>
-      </button>
-
-      {open ? (
-        <div
-          ref={dialogRef}
-          id={dialogId}
-          className="excal-client-access__popover"
-          role="dialog"
-          aria-labelledby={titleId}
-          aria-describedby={descriptionId}
-          aria-busy={isBusy ? "true" : undefined}
-          tabIndex={-1}
-        >
-          <h2 id={titleId} className="excal-client-access__title">
+        <DialogHeader className="gap-1.5">
+          <DialogTitle>
             {showUnlock
               ? "View only"
               : showLocked
                 ? "Editing is protected"
                 : "Room is open to edit"}
-          </h2>
-          <p id={descriptionId} className="excal-client-access__description">
+          </DialogTitle>
+          <DialogDescription>
             {showUnlock
               ? "Share the room link for viewing. Send the passphrase separately to let someone edit."
               : showLocked
                 ? "Anyone with the link can view and download. Share the passphrase separately to let others edit."
                 : "Anyone with the link can edit. Set a passphrase to require it for editing; people with the link can still view and download."}
-          </p>
+          </DialogDescription>
+        </DialogHeader>
 
-          {showUnlock || showSet || (showLocked && !confirmingRemove) ? (
-            <form
-              className="excal-client-access__form"
-              onSubmit={showUnlock ? handleUnlock : handleSet}
-              noValidate
-            >
-              <label
-                className="excal-client-access__label"
-                htmlFor={inputId}
-              >
-                {showUnlock ? "Room passphrase" : "New passphrase"}
-              </label>
-              <div className="excal-client-access__field">
-                <input
-                  ref={inputRef}
-                  id={inputId}
-                  className="excal-client-access__input"
-                  type={showPassphrase ? "text" : "password"}
-                  value={value}
-                  onChange={(event) => setValue(event.target.value)}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  maxLength={128}
-                  disabled={isBusy}
-                  aria-invalid={error ? "true" : undefined}
-                  aria-describedby={`${inputHintId}${error ? ` ${errorId}` : ""}`}
-                />
-                <button
-                  type="button"
-                  className="excal-client-access__toggle"
-                  aria-label={
-                    showPassphrase ? "Hide passphrase" : "Show passphrase"
-                  }
-                  aria-pressed={showPassphrase}
-                  disabled={isBusy}
-                  onClick={() => setShowPassphrase((current) => !current)}
-                >
-                  {showPassphrase ? "Hide" : "Show"}
-                </button>
-              </div>
-              <p id={inputHintId} className="excal-client-access__hint">
-                {showUnlock
-                  ? "Enter the passphrase shared with you."
-                  : "8–128 characters. Share it separately from the room link."}
-              </p>
-
-              {error ? (
-                <p
-                  id={errorId}
-                  className="excal-client-access__error"
-                  role="alert"
-                >
-                  {error}
-                </p>
-              ) : null}
-
-              <div className="excal-client-access__actions">
-                <button
-                  type="submit"
-                  className="excal-client-access__button excal-client-access__button--primary"
-                  disabled={isBusy}
-                >
-                  {showUnlock
-                    ? busy === "unlock"
-                      ? "Unlocking…"
-                      : "Unlock editing"
-                    : busy === "set"
-                      ? "Saving…"
-                      : showSet
-                        ? "Set passphrase"
-                        : "Change passphrase"}
-                </button>
-                <button
-                  type="button"
-                  className="excal-client-access__button"
-                  disabled={isBusy}
-                  onClick={() => closeDialog()}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          ) : null}
-
-          {showLocked && !confirmingRemove ? (
-            <div className="excal-client-access__remove">
-              <button
+        {showUnlock || showSet || (showLocked && !confirmingRemove) ? (
+          <form
+            className="flex flex-col gap-2"
+            onSubmit={showUnlock ? handleUnlock : handleSet}
+            noValidate
+          >
+            <Label className="text-xs font-medium" htmlFor={inputId}>
+              {showUnlock ? "Room passphrase" : "New passphrase"}
+            </Label>
+            <div className="relative flex items-center">
+              <Input
+                ref={inputRef}
+                id={inputId}
+                className="h-10 pr-16 text-base md:text-base"
+                type={showPassphrase ? "text" : "password"}
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={128}
+                disabled={isBusy}
+                aria-invalid={error ? "true" : undefined}
+                aria-describedby={`${inputHintId}${error ? ` ${errorId}` : ""}`}
+              />
+              <Button
                 type="button"
-                className="excal-client-access__button excal-client-access__button--danger"
+                variant="ghost"
+                size="sm"
+                className="absolute top-1/2 right-1 h-7 -translate-y-1/2 px-2 text-xs font-semibold"
+                aria-label={
+                  showPassphrase ? "Hide passphrase" : "Show passphrase"
+                }
+                aria-pressed={showPassphrase}
+                disabled={isBusy}
+                onClick={() => setShowPassphrase((current) => !current)}
+              >
+                {showPassphrase ? "Hide" : "Show"}
+              </Button>
+            </div>
+            <p
+              id={inputHintId}
+              className="text-xs leading-relaxed text-muted-foreground"
+            >
+              {showUnlock
+                ? "Enter the passphrase shared with you."
+                : "8–128 characters. Share it separately from the room link."}
+            </p>
+
+            {error ? (
+              <Alert
+                variant="destructive"
+                id={errorId}
+                className={ERROR_ALERT_CLASS}
+              >
+                {error}
+              </Alert>
+            ) : null}
+
+            <div className="flex flex-wrap gap-2 pt-1">
+              <Button
+                type="submit"
+                className="h-10 sm:h-9"
+                disabled={isBusy}
+              >
+                {showUnlock
+                  ? busy === "unlock"
+                    ? "Unlocking…"
+                    : "Unlock editing"
+                  : busy === "set"
+                    ? "Saving…"
+                    : showSet
+                      ? "Set passphrase"
+                      : "Change passphrase"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-10 sm:h-9"
+                disabled={isBusy}
+                onClick={() => closeDialog()}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : null}
+
+        {showLocked && !confirmingRemove ? (
+          <div className="mt-3 border-t pt-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={cn("h-10 sm:h-9", DESTRUCTIVE_OUTLINE_CLASS)}
+              disabled={isBusy}
+              onClick={() => {
+                setError(null);
+                setConfirmingRemove(true);
+              }}
+            >
+              Remove passphrase
+            </Button>
+          </div>
+        ) : null}
+
+        {showLocked && confirmingRemove ? (
+          <div className={CONFIRM_CLASS}>
+            <p className="text-xs leading-relaxed font-medium text-destructive">
+              Remove the passphrase? Anyone with the link will be able to edit.
+            </p>
+            {error ? (
+              <Alert
+                variant="destructive"
+                className={ERROR_ALERT_CLASS}
+              >
+                {error}
+              </Alert>
+            ) : null}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                ref={confirmButtonRef}
+                type="button"
+                variant="destructive"
+                size="sm"
+                className="h-10 sm:h-9"
                 disabled={isBusy}
                 onClick={() => {
-                  setError(null);
-                  setConfirmingRemove(true);
+                  void handleRemove();
                 }}
               >
-                Remove passphrase
-              </button>
+                {busy === "remove" ? "Removing…" : "Remove passphrase"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-10 sm:h-9"
+                disabled={isBusy}
+                onClick={() => {
+                  setConfirmingRemove(false);
+                  setError(null);
+                }}
+              >
+                Cancel
+              </Button>
             </div>
-          ) : null}
-
-          {showLocked && confirmingRemove ? (
-            <div className="excal-client-access__confirm">
-              <p className="excal-client-access__confirm-text">
-                Remove the passphrase? Anyone with the link will be able to
-                edit.
-              </p>
-              {error ? (
-                <p className="excal-client-access__error" role="alert">
-                  {error}
-                </p>
-              ) : null}
-              <div className="excal-client-access__actions">
-                <button
-                  ref={confirmButtonRef}
-                  type="button"
-                  className="excal-client-access__button excal-client-access__button--danger"
-                  disabled={isBusy}
-                  onClick={handleRemove}
-                >
-                  {busy === "remove" ? "Removing…" : "Remove passphrase"}
-                </button>
-                <button
-                  type="button"
-                  className="excal-client-access__button"
-                  disabled={isBusy}
-                  onClick={() => {
-                    setConfirmingRemove(false);
-                    setError(null);
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
   );
 };
 

@@ -111,60 +111,54 @@ describe("client feedback overlay layout", () => {
     expect(badgeSource).toContain("max-[1080px]:px-2");
     expect(badgeSource).toContain("max-[1080px]:text-[11px]");
 
-    const chip = ruleBody(".excal-client-access__chip", narrowBlock);
-    expect(chip).toContain("min-height: 20px");
-    expect(chip).toContain("padding: 2px 8px");
-
-    const popover = ruleBody(".excal-client-access__popover", narrowBlock);
-    expect(popover).toContain("position: fixed");
-    expect(popover).toContain("top: 72px");
-    expect(popover).toContain("right: auto");
-    expect(popover).toContain("left: 8px");
-    expect(popover).toContain("width: min(330px, calc(100vw - 56px))");
-    expect(popover).toContain("max-height: calc(100dvh - 250px)");
+    const accessSource = readComponent("AccessControl.tsx");
+    expect(accessSource).toContain("max-[1080px]:h-5");
+    expect(accessSource).toContain("max-[1080px]:gap-1");
+    expect(accessSource).toContain("max-[1080px]:px-2");
+    expect(accessSource).toContain("max-[1080px]:text-[11px]");
+    expect(accessSource).toContain("max-[480px]:px-1.5");
 
     const notices = ruleBody(".excal-client-notices", narrowBlock);
     expect(notices).toContain("bottom: 64px");
   });
 
   test("access chip is interactive and viewer uses an amber lock", () => {
-    const wrapper = ruleBody(".excal-client-access");
-    expect(wrapper).toContain("position: relative");
-    expect(wrapper).toContain("pointer-events: auto");
-    const chip = ruleBody(".excal-client-access__chip");
-    expect(chip).toContain("pointer-events: auto");
-    expect(chip).toContain("cursor: pointer");
-    expect(chip).toContain("min-height: 24px");
-    expect(chip).toContain("touch-action: manipulation");
-    const viewer = ruleBody(
-      ".excal-client-access--viewer .excal-client-access__icon"
-    );
-    expect(viewer).toContain("#fbbf24");
-    expect(ruleBody(".excal-client-access__chip:focus-visible")).toContain(
-      "outline"
-    );
+    const source = readComponent("AccessControl.tsx");
+    expect(source).not.toContain("client-feedback.css");
+    expect(source).toContain('from "@/components/ui/dialog"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).toContain("pointer-events-auto h-6");
+    expect(source).toContain("touch-manipulation");
+    expect(source).toContain("motion-reduce:transition-none");
+    expect(source).toContain('variant="outline"');
+    expect(source).toContain('size="sm"');
+    expect(source).toContain("data-access-state={mode}");
+    expect(source).toContain('aria-label={chipLabel}');
+    expect(source).toContain("TooltipContent");
+    expect(source).toContain("text-amber-600 dark:text-amber-300");
+    expect(source).toContain("border-amber-500/40 bg-amber-500/10");
+    expect(source).toContain("LockOpen");
   });
 
   test("access popover and form controls are touch-friendly and scroll-safe", () => {
-    const popover = ruleBody(".excal-client-access__popover");
-    expect(popover).toContain("top: calc(100% + 36px)");
-    expect(popover).toContain("width: 330px");
-    expect(popover).toContain("max-width: calc(100vw - 16px)");
-    expect(popover).toContain("max-height: calc(100vh - 200px)");
-    expect(popover).toContain("overflow-y: auto");
-    expect(popover).toContain("pointer-events: auto");
-    expect(popover).toContain("z-index: 30");
-    const input = ruleBody(".excal-client-access__input");
-    expect(input).toContain("font: 400 16px");
-    expect(input).toContain("min-height: 40px");
-    expect(input).toContain("width: 100%");
-    const button = ruleBody(".excal-client-access__button");
-    expect(button).toContain("min-height: 36px");
-    expect(ruleBody(".excal-client-access__error")).toContain("border-radius");
-    expect(reducedMotionBlock).toContain(".excal-client-access__chip");
-    expect(reducedMotionBlock).toContain("transition: none");
-    expect(reducedMotionBlock).toContain(".excal-client-access__popover");
-    expect(reducedMotionBlock).toContain("animation: none");
+    const source = readComponent("AccessControl.tsx");
+    expect(source).toContain("DialogContent");
+    expect(source).toContain("max-h-[calc(100dvh-2rem)]");
+    expect(source).toContain("overflow-y-auto overscroll-contain");
+    expect(source).toContain("sm:max-w-[380px]");
+    expect(source).toContain("h-10 pr-16 text-base md:text-base");
+    expect(source).toContain("h-10 sm:h-9");
+    expect(source).toContain("<Alert");
+    expect(source).toContain("ERROR_ALERT_CLASS");
+    expect(source).toContain('role="dialog"');
+    expect(source).toContain("Escape");
+    expect(source).toContain("stopImmediatePropagation");
+    expect(source).toContain("onOpenAutoFocus");
+    expect(source).toContain("requestAnimationFrame");
+    expect(source).toContain("Show passphrase");
+    expect(source).toContain("Hide passphrase");
+    expect(source).toContain("aria-pressed={showPassphrase}");
   });
 
   test("share chip is interactive, keyboard-visible, and adapts on narrow viewports", () => {
