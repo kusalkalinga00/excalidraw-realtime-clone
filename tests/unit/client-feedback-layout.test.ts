@@ -118,8 +118,8 @@ describe("client feedback overlay layout", () => {
     expect(accessSource).toContain("max-[1080px]:text-[11px]");
     expect(accessSource).toContain("max-[480px]:px-1.5");
 
-    const notices = ruleBody(".excal-client-notices", narrowBlock);
-    expect(notices).toContain("bottom: 64px");
+    const noticeSource = readComponent("NoticeToasts.tsx");
+    expect(noticeSource).toContain("max-w-[calc(100vw-2rem)]");
   });
 
   test("access chip is interactive and viewer uses an amber lock", () => {
@@ -494,9 +494,23 @@ describe("client feedback overlay layout", () => {
     expect(rule).toContain("display: none");
   });
 
-  test("notice cards stay interactive while the container ignores pointer events", () => {
-    expect(ruleBody(".excal-client-notices")).toContain("pointer-events: none");
-    expect(ruleBody(".excal-client-notice")).toContain("pointer-events: auto");
+  test("notices render through sonner with accessible roles and dismiss controls", () => {
+    const source = readComponent("NoticeToasts.tsx");
+    expect(source).not.toContain("client-feedback.css");
+    expect(source).toContain('from "sonner"');
+    expect(source).toContain("toast.custom(");
+    expect(source).toContain("toast.dismiss(toastId)");
+    expect(source).toContain("noticeRole(notice.tone)");
+    expect(source).toContain('aria-atomic="true"');
+    expect(source).toContain("data-notice-id={notice.id}");
+    expect(source).toContain('aria-label="Dismiss notification"');
+    expect(source).toContain("Infinity");
+    expect(source).toContain("onDismiss: handleDismiss");
+    expect(source).toContain("onAutoClose: handleDismiss");
+    expect(source).toContain("signatures.get(notice.id) === signature");
+    expect(source).toContain("pointer-events-auto");
+    expect(source).toContain("wrap-anywhere");
+    expect(readComponent("../routes/__root.tsx")).toContain("<Toaster />");
   });
 
   test("comments chip matches HUD chips, fits 375px, and has an active state", () => {
