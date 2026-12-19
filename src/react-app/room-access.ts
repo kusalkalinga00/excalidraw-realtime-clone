@@ -1,6 +1,7 @@
 import {
   PASSPHRASE_MAX_LENGTH,
   PASSPHRASE_MIN_LENGTH,
+  type SocketGrantName,
 } from "../types/event.schema";
 
 export const ROOM_ACCESS_STORAGE_PREFIX = "excalidraw-room-access:";
@@ -12,6 +13,8 @@ export interface RoomAccessState {
   ready: boolean;
   protected: boolean;
   role: AccessRole;
+  /** True when the signed-in account owns this room (server owner grant). */
+  owner?: boolean;
 }
 
 /**
@@ -282,6 +285,9 @@ export const mapAccessErrorMessage = (
 export interface ServerAccessInput {
   protected: boolean;
   role: AccessRole;
+  /** Owner grant from an auth/snapshot frame, or explicit owner boolean. */
+  grant?: SocketGrantName;
+  owner?: boolean;
 }
 
 export type AccessTransition =
@@ -306,16 +312,23 @@ export const resolveServerAccess = (
   current: RoomAccessState,
   incoming: ServerAccessInput
 ): ServerAccessResolution => {
+  const owner =
+    incoming.grant === "owner" ||
+    incoming.owner === true ||
+    (incoming.grant === undefined &&
+      incoming.owner === undefined &&
+      current.owner === true);
+  const ownerField = owner ? { owner: true } : {};
   if (!incoming.protected) {
     return {
-      next: { ready: true, protected: false, role: "editor" },
+      next: { ready: true, protected: false, role: "editor", ...ownerField },
       transition: "open",
       clearStoredToken: true,
     };
   }
   if (incoming.role === "editor") {
     return {
-      next: { ready: true, protected: true, role: "editor" },
+      next: { ready: true, protected: true, role: "editor", ...ownerField },
       transition: "editor",
       clearStoredToken: false,
     };
@@ -323,13 +336,13 @@ export const resolveServerAccess = (
   const wasEditor = current.ready && current.role === "editor";
   if (wasEditor) {
     return {
-      next: { ready: true, protected: true, role: "viewer" },
+      next: { ready: true, protected: true, role: "viewer", ...ownerField },
       transition: "downgrade",
       clearStoredToken: true,
     };
   }
   return {
-    next: { ready: true, protected: true, role: "viewer" },
+    next: { ready: true, protected: true, role: "viewer", ...ownerField },
     transition: "viewer",
     clearStoredToken: false,
   };

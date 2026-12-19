@@ -160,6 +160,15 @@ describe("error mapping", () => {
     expect(mapAccountErrorMessage(apiError("NOT_ROOM_OWNER"))).toContain(
       "owner"
     );
+    expect(mapAccountErrorMessage(apiError("ROOM_NOT_FOUND"))).toContain(
+      "isn't on your dashboard"
+    );
+    expect(mapAccountErrorMessage(apiError("PERSISTENCE_FAILED"))).toContain(
+      "server"
+    );
+    expect(mapAccountErrorMessage(apiError("ORIGIN_NOT_ALLOWED"))).toContain(
+      "wasn't allowed"
+    );
     expect(
       mapAccountErrorMessage(apiError("RATE_LIMITED", { retryAfterMs: 5_000 }))
     ).toBe("Too many requests. Try again in 5s.");

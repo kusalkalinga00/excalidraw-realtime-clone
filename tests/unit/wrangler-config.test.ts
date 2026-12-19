@@ -34,4 +34,23 @@ describe("wrangler configs", () => {
       },
     ]);
   });
+
+  test("wrangler.accounts.r2.json is the default config plus only the DB D1 and ROOM_FILES R2 bindings", () => {
+    const base = readConfig("wrangler.json");
+    const { d1_databases, r2_buckets, ...rest } = readConfig(
+      "wrangler.accounts.r2.json"
+    );
+    expect(rest).toEqual(base);
+    expect(d1_databases).toEqual([
+      {
+        binding: "DB",
+        database_name: "excalidraw-accounts",
+        database_id: "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+        migrations_dir: "migrations",
+      },
+    ]);
+    expect(r2_buckets).toEqual([
+      { binding: "ROOM_FILES", bucket_name: "excalidraw-room-files" },
+    ]);
+  });
 });

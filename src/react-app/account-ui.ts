@@ -128,6 +128,11 @@ export const mapMagicLinkError = (error: unknown): MagicLinkErrorInfo => {
           "We couldn't send the sign-in email. Please try again in a moment.",
         retryAfterSeconds: null,
       };
+    case "PERSISTENCE_FAILED":
+      return {
+        message: "Something went wrong on the server. Please try again.",
+        retryAfterSeconds: null,
+      };
     case "ACCOUNTS_DISABLED":
       return {
         message: "Accounts aren't enabled on this server.",
@@ -183,6 +188,14 @@ export const mapAccountErrorMessage = (
     }
     case "EMAIL_SEND_FAILED":
       return "We couldn't send the email. Try again in a moment.";
+    case "ROOM_NOT_FOUND":
+      return "That room isn't on your dashboard anymore. Refresh and try again.";
+    case "ORIGIN_NOT_ALLOWED":
+      return "This request wasn't allowed from this page. Refresh and try again.";
+    case "METHOD_NOT_ALLOWED":
+      return "That action isn't supported here.";
+    case "PERSISTENCE_FAILED":
+      return "Something went wrong on the server. Try again.";
     case "INVALID_LOGIN_TOKEN":
       return "That sign-in link is invalid or has expired.";
     case "NETWORK_ERROR":
