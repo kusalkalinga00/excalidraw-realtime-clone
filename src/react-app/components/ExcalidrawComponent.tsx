@@ -69,6 +69,7 @@ import {
 } from "../presence";
 import { useAccount } from "../account-context";
 import { resolvePresenceDisplayName } from "../account-state";
+import { useTheme } from "../theme-context";
 import {
   INITIAL_ROOM_ACCESS,
   canEditRoom,
@@ -351,6 +352,7 @@ const ExcalidrawComponent = () => {
 
   const [userId] = useState<string>(() => getTabUserId());
   const account = useAccount();
+  const theme = useTheme();
   const [localDisplayName, setLocalDisplayNameState] = useState<string | null>(
     () => getDisplayName()
   );
@@ -3613,6 +3615,7 @@ const ExcalidrawComponent = () => {
       <Excalidraw
         excalidrawAPI={handleApiReady}
         isCollaborating
+        theme={theme}
         viewModeEnabled={presenting ? true : !canEdit}
         zenModeEnabled={presenting}
         aiEnabled={false}
