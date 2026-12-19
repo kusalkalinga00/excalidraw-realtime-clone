@@ -29,8 +29,10 @@ import { cn } from "@/lib/utils";
 ```
 
 Icons come from `lucide-react`. Toasts use `sonner` via
-`@/components/ui/sonner` (`Toaster`). Tooltip requires a `TooltipProvider`
-above its usage.
+`@/components/ui/sonner` (`Toaster`), mounted once in
+`src/react-app/routes/__root.tsx` with `position="bottom-center"` and bottom
+offsets (`16px` desktop, `64px` mobile) that clear Excalidraw's zoom, undo and
+toolbar controls. Tooltip requires a `TooltipProvider` above its usage.
 
 ## Adding more components
 
@@ -63,54 +65,76 @@ modals (tokens live in `:root` in `src/react-app/index.css`):
 | --- | --- | --- |
 | Excalidraw canvas / svg / interactive | 1–3 | `--zIndex-canvas`, `--zIndex-interactiveCanvas`, `--zIndex-svgLayer` |
 | Excalidraw top/bottom bar UI | 4 | `--zIndex-layerUI` |
-| App loading / pins / HUD chips | 10–25 | `client-feedback.css` |
-| App popovers / panels / account menu | 30–40 | `client-feedback.css`, `account.css` |
-| App presentation bar / export dialog | 50–60 | `client-feedback.css`, `the PDF dialog stylesheet (since removed)` |
+| App loading overlay | 10 | `RoomLoading.tsx` (`z-10`) |
+| App comment placement / pins / presenter banner / HUD | 19–25 | `CommentsPanel.tsx` (`z-[19]`), `CommentPinsLayer.tsx` (`z-[21]`), `PresentationControls.tsx` (`z-[24]`), `ExcalidrawComponent.tsx` (`z-[25]`) |
+| App rename error / side panels / comment popovers | 30–40 | `RoomName.tsx` (`z-[30]`), `SidePanel.tsx` (`z-[35]`), `comments-popover.ts` (`z-40`) |
+| App presentation control bar | 50 | `PresentationControls.tsx` (`z-50`) |
 | Excalidraw loading | 999 | `LoadingMessage` |
 | Excalidraw modal | 1000 | `--zIndex-modal` (Export image, Help, …) |
 | Excalidraw popup / tooltip | 1001 | `--zIndex-popup` |
-| **`--z-index-overlay`** | **1100** | Dialog, AlertDialog, Sheet overlay + content |
+| **`--z-index-overlay`** | **1100** | Dialog, AlertDialog, Sheet overlay + content (incl. PDF export, share, access, display-name and room-feedback dialogs) |
 | **`--z-index-popover`** | **1110** | DropdownMenu, Popover content |
 | **`--z-index-tooltip`** | **1120** | Tooltip content |
 | Excalidraw laser pointer | 9999 | transient, stays on top |
 | Excalidraw toast | 999999 | stays on top |
-| Sonner toaster | Sonner default | app notifications, topmost |
+| Sonner toaster | Sonner default | app notifications, topmost, mounted in `__root.tsx` |
 
-Use `z-[var(--z-index-overlay)]`, `z-[var(--z-index-popover)]` or
-`z-[var(--z-index-tooltip)]` (the primitives already do). A portal opened from
-an app dialog (for example a dropdown inside a dialog) is higher than the
-dialog, and all of them are above Excalidraw's own modal/popup layers while
-leaving Excalidraw's laser pointer and toast on top. Do not hard-code a new
-`z-*` above 60 unless it is one of these tokens.
+App layers use Tailwind `z-*` utilities directly in the component markup (the
+old HUD/panel/popover stylesheet rules in `client-feedback.css` and the deleted
+`home.css` / `account.css` are gone; `client-feedback.css` now only holds the
+Excalidraw "Generate" heading rule). Use `z-[var(--z-index-overlay)]`,
+`z-[var(--z-index-popover)]` or `z-[var(--z-index-tooltip)]` (the primitives
+already do). A portal opened from an app dialog (for example a dropdown inside
+a dialog) is higher than the dialog, and all of them are above Excalidraw's own
+modal/popup layers while leaving Excalidraw's laser pointer and toast on top.
+Do not hard-code a new `z-*` above 60 unless it is one of these tokens.
 
 ## Dark mode
 
 `src/react-app/index.css` defines `@custom-variant dark (&:is(.dark *));`,
 the `:root` / `.dark` CSS variables and `@theme inline` tokens.
 
-`ThemeProvider` (mounted in `main.tsx`) follows the OS
-`prefers-color-scheme`, listens for changes, and toggles the `dark` class on
-`<html>`. `useTheme()` from `@/theme-context` returns the single source of
-truth: `"light" | "dark"`. Use it (not `matchMedia`, not `next-themes`) when
-something needs the value in JS, e.g. future Excalidraw theme sync. Style with
-`dark:` utilities and the semantic tokens (`bg-background`, `bg-card`,
-`text-muted-foreground`, `border-border`, `bg-primary`, `bg-destructive`, …)
-rather than hard-coded colors.
+`ThemeProvider` (mounted in `main.tsx`) holds the theme preference
+`"system" | "light" | "dark"`, persisted in `localStorage` under
+`excalidraw-theme-preference` (guarded storage access; missing or invalid
+values fall back to `"system"`). It follows the OS `prefers-color-scheme` only
+while the preference is `"system"` (live `matchMedia` listener) and toggles
+the `dark` class on `<html>`.
+
+- `useTheme()` from `@/theme-context` returns the resolved
+  `"light" | "dark"` — the single source of truth for shadcn tokens, sonner
+  toasts, panels and `<Excalidraw theme={...}>`. Use it (not `matchMedia`, not
+  `next-themes`) when something needs the resolved value in JS.
+- `useThemePreference()` returns `[preference, setPreference]` and persists
+  changes. The home and dashboard topbars render `ThemeSwitcher` (shadcn
+  `DropdownMenu` with Sun/Moon/Monitor), and the room renders Excalidraw's
+  `<MainMenu>` with all default items plus
+  `MainMenu.DefaultItems.ToggleTheme` (`allowSystemTheme`, wired to the same
+  preference). Because `theme` is controlled, the component also passes
+  `UIOptions.canvasActions.toggleTheme: true` so Excalidraw enables the
+  action that gates that menu item.
+
+Style with `dark:` utilities and the semantic tokens (`bg-background`,
+`bg-card`, `text-muted-foreground`, `border-border`, `bg-primary`,
+`bg-destructive`, …) rather than hard-coded colors.
 
 ## Migration rule
 
 Migrate a component = **rewrite its markup with shadcn/Tailwind utilities +
 delete the old CSS selectors + update tests that read those selectors.**
 
-- Existing component CSS (`home.css`, `account.css`, `client-feedback.css`,
-  `the PDF dialog stylesheet (since removed)`) is unlayered and therefore beats Tailwind utilities
-  (Tailwind v4 puts theme/preflight/utilities in cascade layers). Delete the
-  migrated selectors; do not fight them with `!important`, higher specificity
-  or layered overrides.
+- The legacy page/dialog stylesheets (`home.css`, `account.css` and the PDF
+  dialog stylesheet) are deleted; only `client-feedback.css` remains, and it
+  holds just the Excalidraw extra-tools heading rule. Migrated components use
+  Tailwind utilities and shadcn primitives, so no component stylesheet rules
+  compete with the utilities cascade. Do not reintroduce component CSS or
+  fight utilities with `!important`, higher specificity or layered overrides.
 - Before deleting a rule/file, grep for the class name across
-  `src/react-app/components` and `tests/`. Keep rules still used by in-room
-  components; confirm the `account-layout` / `client-feedback-layout` tests
-  are updated in the same change.
+  `src/react-app/components` and `tests/`. Confirm the `account-layout` /
+  `client-feedback-layout` tests are updated in the same change. The HUD,
+  panels, dialogs, toasts and route screens use Tailwind layout classes (e.g.
+  the HUD wrapper `excal-client-hud` is only a marker class alongside its
+  utility classes, and its z-index lives in the table above).
 - Preserve behaviour, text, routes, ARIA roles/labels and `data-*` attributes
   that tests or other code rely on.
 - Meet the touch/mobile bar: inputs and primary controls ≥ 40–44px on phones,
