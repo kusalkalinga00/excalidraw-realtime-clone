@@ -29,7 +29,7 @@ describe("wrangler configs", () => {
       {
         binding: "DB",
         database_name: "excalidraw-accounts",
-        database_id: "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+        database_id: expect.any(String),
         migrations_dir: "migrations",
       },
     ]);
@@ -45,7 +45,7 @@ describe("wrangler configs", () => {
       {
         binding: "DB",
         database_name: "excalidraw-accounts",
-        database_id: "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+        database_id: expect.any(String),
         migrations_dir: "migrations",
       },
     ]);

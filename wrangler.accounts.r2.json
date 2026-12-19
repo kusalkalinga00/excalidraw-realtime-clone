@@ -17,7 +17,7 @@
     {
       "binding": "DB",
       "database_name": "excalidraw-accounts",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "85984be0-1cc0-4efb-a3b4-f20370911eec",
       "migrations_dir": "migrations"
     }
   ],
