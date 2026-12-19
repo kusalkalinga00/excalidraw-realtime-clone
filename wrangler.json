@@ -13,6 +13,7 @@
     ]
   },
   "migrations": [{ "tag": "v2", "new_sqlite_classes": ["ExcalidrawWebSocketServer"] }],
+  "triggers": { "crons": ["17 3 * * *"] },
   "upload_source_maps": true,
   "assets": {
     "directory": "./dist/client",
