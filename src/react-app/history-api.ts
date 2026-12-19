@@ -20,9 +20,9 @@ import {
   type ApiLocationLike,
 } from "./api-url";
 import {
-  parseCommentsMessage,
+  CommentsMessageSchema,
   type CommentsMessage,
-} from "./comments-api";
+} from "../types/comment.schema";
 import { parseRetryAfterMs } from "./file-transfer";
 
 // Snapshot schemas are shared with the server via `src/types/event.schema.ts`.
@@ -112,7 +112,8 @@ export const parseServerFrame = (value: unknown): RoomServerMessage | null => {
     !Array.isArray(value) &&
     (value as { type?: unknown }).type === "comments"
   ) {
-    return parseCommentsMessage(value);
+    const parsed = CommentsMessageSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
   }
   const parsed = ServerMessageSchema.safeParse(value);
   return parsed.success ? parsed.data : null;

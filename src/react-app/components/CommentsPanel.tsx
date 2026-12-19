@@ -843,9 +843,11 @@ const CommentsPanel = ({
           count,
           active: thread.id === selectedThreadId,
           resolved: thread.resolved,
-          label: `${
-            thread.resolved ? "Resolved" : "Open"
-          } comment thread by ${author}, ${formatCommentCount(count)}`,
+          label: thread.resolved
+            ? `Resolved comment thread${
+                thread.resolvedBy ? ` by ${thread.resolvedBy}` : ""
+              } (started by ${author}), ${formatCommentCount(count)}`
+            : `Open comment thread by ${author}, ${formatCommentCount(count)}`,
         };
       })
     : [];

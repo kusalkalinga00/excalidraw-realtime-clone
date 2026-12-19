@@ -520,7 +520,10 @@ const CommentThreadPopover = ({
       const updated = await updateCommentThread(
         roomId,
         thread.id,
-        { resolved: nextResolved },
+        {
+          resolved: nextResolved,
+          ...(nextResolved ? { resolvedBy: authorName } : {}),
+        },
         { authToken: authToken() }
       );
       if (!mountedRef.current) {

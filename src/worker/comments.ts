@@ -1,4 +1,5 @@
 import {
+  COMMENT_ID_MAX_LENGTH,
   COMMENT_ID_PATTERN,
   COMMENT_KEY_LENGTH,
   CommentThreadSchema,
@@ -22,7 +23,6 @@ export const COMMENT_IP_RATE_LIMIT = {
   maxWrites: 30,
   windowMs: 60_000,
 } as const;
-export const COMMENT_ID_MAX_LENGTH = 64;
 export const COMMENT_KEY_PATTERN = new RegExp(
   `^[A-Za-z0-9_-]{${COMMENT_KEY_LENGTH}}$`
 );

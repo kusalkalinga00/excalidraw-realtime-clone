@@ -1,17 +1,21 @@
 import type { AccessRole } from "./room-access";
 import { formatRetryDelay } from "./room-access";
 import {
+  MAX_COMMENT_ANCHOR_COORDINATE,
   MAX_COMMENT_AUTHOR_NAME_LENGTH,
   MAX_COMMENT_BODY_LENGTH,
   MAX_COMMENT_THREADS,
   MAX_COMMENTS_PER_THREAD,
-  COMMENT_COORD_LIMIT,
+  countCommentCodePoints,
+  hasDisallowedCommentBodyControlCharacter,
   type Comment,
   type CommentAnchor,
   type CommentThread,
   type CommentsMessage,
-} from "./comments-api";
+} from "../types/comment.schema";
 import { formatRelativeTime, safeExactTime, safeIsoTime } from "./relative-time";
+
+export { countCommentCodePoints };
 
 export interface Point {
   x: number;
@@ -86,8 +90,8 @@ export const clampCommentCoordinate = (value: number): number => {
     return 0;
   }
   return Math.min(
-    COMMENT_COORD_LIMIT,
-    Math.max(-COMMENT_COORD_LIMIT, value)
+    MAX_COMMENT_ANCHOR_COORDINATE,
+    Math.max(-MAX_COMMENT_ANCHOR_COORDINATE, value)
   );
 };
 
@@ -392,22 +396,6 @@ export type CommentBodyValidation =
   | { ok: true; value: string }
   | { ok: false; error: string };
 
-export const countCommentCodePoints = (value: string): number =>
-  Array.from(value).length;
-
-const hasDisallowedCommentControlChar = (value: string): boolean => {
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code === 0x0a || code === 0x09) {
-      continue;
-    }
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-};
-
 /**
  * Validate a comment body before sending. Mirrors the server: trimmed,
  * non-empty, ≤2000 code points, and no control characters except newline/tab.
@@ -422,7 +410,7 @@ export const validateCommentBodyInput = (
   if (trimmed.length === 0) {
     return { ok: false, error: "Write a comment first." };
   }
-  if (hasDisallowedCommentControlChar(trimmed)) {
+  if (hasDisallowedCommentBodyControlCharacter(trimmed)) {
     return {
       ok: false,
       error: "Comments can't include control characters.",
@@ -659,13 +647,13 @@ export const mapCommentsError = (
   if (code === "INVALID_BODY" || status === 400) {
     return "Check your comment and try again.";
   }
+  if (code === "LINK_REQUIRED" || code === "INVALID_LINK") {
+    return "You need a valid room link to view or add comments.";
+  }
   if (code === "INVALID_TOKEN" || status === 401) {
     return action === "load"
       ? "Couldn't load comments. Your access to this room may have expired."
       : "Your room access is no longer valid. Reload the room and try again.";
-  }
-  if (code === "LINK_REQUIRED" || code === "INVALID_LINK") {
-    return "You need a valid room link to view or add comments.";
   }
   if (code === "PERSISTENCE_FAILED" || (status !== undefined && status >= 500)) {
     return action === "load"

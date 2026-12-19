@@ -3,9 +3,10 @@
  * server-side identity is the per-browser comment key). Used only to decide
  * which inline edit/delete controls to show; the server remains authoritative.
  */
+import { COMMENT_ID_MAX_LENGTH } from "../types/comment.schema";
+
 export const AUTHORED_COMMENTS_STORAGE_KEY = "excalidraw-comment-authored";
 export const MAX_TRACKED_AUTHORED_COMMENTS = 2000;
-const COMMENT_ID_MAX_LENGTH = 64;
 
 export interface AuthorshipStorageLike {
   getItem(key: string): string | null;

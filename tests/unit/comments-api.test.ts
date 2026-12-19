@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
-  COMMENT_COORD_LIMIT,
+  MAX_COMMENT_ANCHOR_COORDINATE,
+  CommentBodySchema,
+  CommentsMessageSchema,
   CommentsApiError,
   CommentThreadSchema,
   MAX_COMMENT_BODY_LENGTH,
@@ -17,6 +19,11 @@ import {
   type CommentThread,
 } from "../../src/react-app/comments-api";
 import { parseServerFrame } from "../../src/react-app/history-api";
+import {
+  CommentBodySchema as SharedCommentBodySchema,
+  CommentsMessageSchema as SharedCommentsMessageSchema,
+  CommentThreadSchema as SharedCommentThreadSchema,
+} from "../../src/types/comment.schema";
 
 const location = { protocol: "https:", host: "app.example.com" };
 const KEY = "A".repeat(43);
@@ -26,7 +33,7 @@ const thread = (overrides: Partial<CommentThread> = {}): CommentThread => ({
   anchor: { x: 12, y: -8, elementId: "el-1" },
   comments: [
     {
-      id: "c-1",
+      id: "c1abc-12345678",
       body: "Looks good",
       author: { name: "Alice", userId: "user-1" },
       createdAt: 1_700_000_000_000,
@@ -78,6 +85,37 @@ const headersOf = (init: RequestInit): Record<string, string> =>
   (init.headers ?? {}) as Record<string, string>;
 
 describe("comment schemas", () => {
+  test("reuses the shared client/server contract schemas", () => {
+    expect(CommentThreadSchema).toBe(SharedCommentThreadSchema);
+    expect(CommentsMessageSchema).toBe(SharedCommentsMessageSchema);
+    expect(CommentBodySchema).toBe(SharedCommentBodySchema);
+    for (const bad of [
+      thread({ anchor: { x: 0, y: 0, elementId: "" } }),
+      thread({ comments: [{ ...thread().comments[0], body: " untrimmed" }] }),
+      thread({
+        comments: [
+          {
+            ...thread().comments[0],
+            author: { name: "Alice\nBob", userId: null },
+          },
+        ],
+      }),
+      thread({
+        comments: [
+          {
+            ...thread().comments[0],
+            author: { name: "Alice", userId: "" },
+          },
+        ],
+      }),
+      thread({ comments: [{ ...thread().comments[0], id: "bad id" }] }),
+      thread({ createdAt: -1 }),
+      thread({ resolvedAt: -1 }),
+    ]) {
+      expect(CommentThreadSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
   test("exposes contract limits and validates comment threads", () => {
     expect(MAX_COMMENT_THREADS).toBe(500);
     expect(MAX_COMMENTS_PER_THREAD).toBe(100);
@@ -86,13 +124,13 @@ describe("comment schemas", () => {
     expect(
       CommentThreadSchema.parse(
         thread({
-          anchor: { x: COMMENT_COORD_LIMIT, y: -COMMENT_COORD_LIMIT, elementId: null },
+          anchor: { x: MAX_COMMENT_ANCHOR_COORDINATE, y: -MAX_COMMENT_ANCHOR_COORDINATE, elementId: null },
           resolved: true,
           resolvedAt: 1_700_000_100_000,
           resolvedBy: "Bob",
           comments: [
             {
-              id: "c-2",
+              id: "c2abc-12345678",
               body: "Line one\nLine two\tindented",
               author: { name: "Bob", userId: null },
               createdAt: 10,
@@ -106,7 +144,7 @@ describe("comment schemas", () => {
     for (const bad of [
       { ...thread(), id: "" },
       thread({ anchor: { x: Number.NaN, y: 0, elementId: null } }),
-      thread({ anchor: { x: COMMENT_COORD_LIMIT + 1, y: 0, elementId: null } }),
+      thread({ anchor: { x: MAX_COMMENT_ANCHOR_COORDINATE + 1, y: 0, elementId: null } }),
       thread({ anchor: { x: 0, y: 0, elementId: "x".repeat(257) } }),
       thread({ comments: [] }),
       thread({
@@ -309,6 +347,21 @@ describe("comment mutations", () => {
     expect(requests[0].init.method).toBe("PATCH");
     expect(JSON.parse(String(requests[0].init.body))).toEqual({
       resolved: true,
+    });
+
+    const withResolver = makeFetch(() =>
+      jsonResponse({ thread: thread({ resolved: true, resolvedBy: "Alice" }) })
+    );
+    const resolvedWithName = await updateCommentThread(
+      "room 1",
+      "t1",
+      { resolved: true, resolvedBy: "Alice" },
+      { fetchImpl: withResolver.fetchImpl, location, commentKey: KEY }
+    );
+    expect(resolvedWithName.resolvedBy).toBe("Alice");
+    expect(JSON.parse(String(withResolver.requests[0].init.body))).toEqual({
+      resolved: true,
+      resolvedBy: "Alice",
     });
 
     const move = makeFetch(() => jsonResponse({ thread: thread() }));

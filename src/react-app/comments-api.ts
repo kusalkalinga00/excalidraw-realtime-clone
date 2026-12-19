@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  CommentsMessageSchema,
+  CommentThreadSchema,
+  type CommentAnchor,
+  type CommentThread,
+  type CommentsMessage,
+} from "../types/comment.schema";
 import type { ApiLocationLike } from "./api-url";
 import {
   buildRoomCommentRepliesUrl,
@@ -9,79 +16,36 @@ import {
 import { getCommentKey } from "./comment-key";
 import { parseRetryAfterMs } from "./file-transfer";
 
-/**
- * Client-side mirror of the comment contract (the server keeps the shared
- * schemas in `src/types/comment.schema.ts`; these are deduplicated on merge).
- */
-export const MAX_COMMENT_THREADS = 500;
-export const MAX_COMMENTS_PER_THREAD = 100;
-export const MAX_COMMENT_BODY_LENGTH = 2000;
-export const MAX_COMMENT_AUTHOR_NAME_LENGTH = 64;
-export const MAX_COMMENT_ELEMENT_ID_LENGTH = 256;
-export const COMMENT_COORD_LIMIT = 1e7;
-
-const COMMENT_ID_MAX_LENGTH = 64;
-
-const hasOnlyAllowedBodyChars = (value: string): boolean => {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code === 0x0a || code === 0x09) {
-      continue;
-    }
-    if (code <= 0x1f || code === 0x7f) {
-      return false;
-    }
-  }
-  return true;
-};
-
-/** Comment bodies: trimmed, non-empty, ≤2000 code points, no control chars except \n and \t. */
-export const CommentBodySchema = z
-  .string()
-  .refine((value) => value.trim().length > 0, {
-    message: "Comment body must not be empty",
-  })
-  .refine(
-    (value) => Array.from(value.trim()).length <= MAX_COMMENT_BODY_LENGTH,
-    { message: "Comment body is too long" }
-  )
-  .refine(hasOnlyAllowedBodyChars, {
-    message: "Comment body contains unsupported characters",
-  });
-
-export const CommentAuthorSchema = z.object({
-  name: z.string().min(1).max(MAX_COMMENT_AUTHOR_NAME_LENGTH),
-  userId: z.string().nullable(),
-});
-export type CommentAuthor = z.infer<typeof CommentAuthorSchema>;
-
-export const CommentAnchorSchema = z.object({
-  x: z.number().finite().min(-COMMENT_COORD_LIMIT).max(COMMENT_COORD_LIMIT),
-  y: z.number().finite().min(-COMMENT_COORD_LIMIT).max(COMMENT_COORD_LIMIT),
-  elementId: z.string().max(MAX_COMMENT_ELEMENT_ID_LENGTH).nullable(),
-});
-export type CommentAnchor = z.infer<typeof CommentAnchorSchema>;
-
-export const CommentSchema = z.object({
-  id: z.string().min(1).max(COMMENT_ID_MAX_LENGTH),
-  body: CommentBodySchema,
-  author: CommentAuthorSchema,
-  createdAt: z.number().finite(),
-  editedAt: z.number().finite().nullable(),
-});
-export type Comment = z.infer<typeof CommentSchema>;
-
-export const CommentThreadSchema = z.object({
-  id: z.string().min(1).max(COMMENT_ID_MAX_LENGTH),
-  anchor: CommentAnchorSchema,
-  comments: z.array(CommentSchema).min(1).max(MAX_COMMENTS_PER_THREAD),
-  resolved: z.boolean(),
-  resolvedAt: z.number().finite().nullable(),
-  resolvedBy: z.string().max(MAX_COMMENT_AUTHOR_NAME_LENGTH).nullable(),
-  createdAt: z.number().finite(),
-  updatedAt: z.number().finite(),
-});
-export type CommentThread = z.infer<typeof CommentThreadSchema>;
+// The comment contract lives in `src/types/comment.schema.ts` (shared with the
+// Worker and DO). Re-export the pieces used by the client UI and tests.
+export {
+  COMMENT_ID_MAX_LENGTH,
+  COMMENT_ID_PATTERN,
+  COMMENT_KEY_LENGTH,
+  MAX_COMMENT_ANCHOR_COORDINATE,
+  MAX_COMMENT_AUTHOR_NAME_LENGTH,
+  MAX_COMMENT_BODY_LENGTH,
+  MAX_COMMENT_ELEMENT_ID_LENGTH,
+  MAX_COMMENT_THREADS,
+  MAX_COMMENT_USER_ID_LENGTH,
+  MAX_COMMENTS_PER_THREAD,
+  CommentAnchorSchema,
+  CommentAuthorNameSchema,
+  CommentAuthorSchema,
+  CommentBodySchema,
+  CommentMessageReasonSchema,
+  CommentSchema,
+  CommentsMessageSchema,
+  CommentThreadSchema,
+} from "../types/comment.schema";
+export type {
+  Comment,
+  CommentAnchor,
+  CommentAuthor,
+  CommentMessageReason,
+  CommentThread,
+  CommentsMessage,
+} from "../types/comment.schema";
 
 export const CommentsResponseSchema = z.object({
   threads: z.array(CommentThreadSchema),
@@ -99,25 +63,6 @@ export const DeleteCommentResponseSchema = z.object({
 export type DeleteCommentResponse = z.infer<
   typeof DeleteCommentResponseSchema
 >;
-
-export const CommentMessageReasonSchema = z.enum([
-  "created",
-  "replied",
-  "edited",
-  "deleted",
-  "resolved",
-  "reopened",
-  "moved",
-]);
-export type CommentMessageReason = z.infer<typeof CommentMessageReasonSchema>;
-
-export const CommentsMessageSchema = z.object({
-  type: z.literal("comments"),
-  reason: CommentMessageReasonSchema,
-  threadId: z.string().min(1).max(COMMENT_ID_MAX_LENGTH),
-  thread: CommentThreadSchema.nullable(),
-});
-export type CommentsMessage = z.infer<typeof CommentsMessageSchema>;
 
 /** Validate a candidate `comments` WS frame; returns null when malformed. */
 export const parseCommentsMessage = (value: unknown): CommentsMessage | null => {
@@ -414,15 +359,27 @@ export const createCommentReply = async (
 export const updateCommentThread = async (
   roomId: string,
   threadId: string,
-  input: { resolved?: boolean; anchor?: CommentAnchor },
+  input: {
+    resolved?: boolean;
+    anchor?: CommentAnchor;
+    /** Display name recorded as `resolvedBy` when resolving. */
+    resolvedBy?: string | null;
+  },
   options: CommentsRequestOptions = {}
 ): Promise<CommentThread> => {
-  const payload: { resolved?: boolean; anchor?: CommentAnchor } = {};
+  const payload: {
+    resolved?: boolean;
+    anchor?: CommentAnchor;
+    resolvedBy?: string | null;
+  } = {};
   if (input.resolved !== undefined) {
     payload.resolved = input.resolved;
   }
   if (input.anchor !== undefined) {
     payload.anchor = input.anchor;
+  }
+  if (input.resolvedBy !== undefined) {
+    payload.resolvedBy = input.resolvedBy;
   }
   const body = await requestJson(
     buildRoomCommentThreadUrl(
