@@ -591,7 +591,8 @@ describe("client feedback overlay layout", () => {
     expect(panelSource).not.toContain("excal-client-comments");
 
     const sidePanelSource = readComponent("SidePanel.tsx");
-    expect(sidePanelSource).toContain("fixed inset-y-0 right-0 z-[35]");
+    expect(sidePanelSource).toContain("fixed top-11 bottom-0 right-0 z-[35]");
+    expect(sidePanelSource).toContain("max-[1080px]:top-[26px]");
     expect(sidePanelSource).toContain("w-full");
     expect(sidePanelSource).toContain("sm:w-[390px]");
     expect(sidePanelSource).toContain("max-[640px]:px-3");
