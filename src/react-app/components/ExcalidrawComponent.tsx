@@ -3559,6 +3559,8 @@ const ExcalidrawComponent = () => {
             excalidrawAPI={excalidrawAPI}
             canEdit={canEdit}
             hydrated={hydrated}
+            roomId={drawId}
+            roomName={roomName}
             onSceneChanged={scheduleSync}
             onStartPresenting={startPresenting}
           />
