@@ -6961,6 +6961,194 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "comments anchor detachment: element updates keep offsets, deletion converts to absolute and broadcasts moved",
+    run: async () => {
+      const room = uniqueRoom("comments-detach");
+      const socket = track(await connect(port, room));
+      await requestSetup(socket);
+
+      socket.sendJson({
+        type: "elementChange",
+        data: [makeElement("anchor-el", { version: 1, x: 100, y: 200 })],
+      });
+      await socket.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some((element) => element.id === "anchor-el")
+      );
+
+      const anchoredA = await createTestCommentThread(room, {
+        anchor: { x: 15, y: 25, elementId: "anchor-el" },
+        body: "Anchored one",
+        authorName: "Alice",
+      });
+      await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "created" && message.threadId === anchoredA.id
+      );
+      const anchoredBRes = await createComment(
+        room,
+        {
+          anchor: { x: -5, y: 10, elementId: "anchor-el" },
+          body: "Anchored two",
+          authorName: "Bob",
+        },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(anchoredBRes.status, 201);
+      const anchoredB = await readCommentThread(anchoredBRes);
+      await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "created" && message.threadId === anchoredB.id
+      );
+      const absolute = await createTestCommentThread(room, {
+        anchor: { x: 999, y: 888, elementId: null },
+        body: "Absolute thread",
+        authorName: "Alice",
+      });
+      await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "created" && message.threadId === absolute.id
+      );
+
+      // A non-deleted element update keeps element-anchored offsets intact.
+      socket.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("anchor-el", {
+            version: 2,
+            x: 300,
+            y: 400,
+            isDeleted: false,
+          }),
+        ],
+      });
+      await socket.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) =>
+              element.id === "anchor-el" &&
+              element.version === 2 &&
+              element.isDeleted === false
+          )
+      );
+      await socket.expectNoMessage(
+        (message) => message.type === "comments",
+        150
+      );
+      const beforeDelete = await readJson<{ threads: CommentThread[] }>(
+        await listComments(room)
+      );
+      const anchoredBefore = beforeDelete.threads.find(
+        (thread) => thread.id === anchoredA.id
+      );
+      assert.deepEqual(anchoredBefore?.anchor, {
+        x: 15,
+        y: 25,
+        elementId: "anchor-el",
+      });
+
+      // Rejected stale tombstone does not detach anchors or broadcast.
+      socket.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("anchor-el", {
+            version: 1,
+            x: 999,
+            y: 999,
+            isDeleted: true,
+          }),
+        ],
+      });
+      await socket.expectNoMessage(
+        (message) =>
+          message.type === "elementChange" || message.type === "comments",
+        200
+      );
+
+      // Accepted tombstone detaches every thread anchored to the element.
+      socket.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("anchor-el", {
+            version: 3,
+            x: 300,
+            y: 400,
+            isDeleted: true,
+          }),
+        ],
+      });
+      await socket.nextMessage(
+        (message) =>
+          message.type === "elementChange" &&
+          message.data.some(
+            (element) =>
+              element.id === "anchor-el" &&
+              element.version === 3 &&
+              element.isDeleted === true
+          )
+      );
+      const movedA = await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "moved" && message.threadId === anchoredA.id
+      );
+      const movedB = await nextCommentsMessage(
+        socket,
+        (message) =>
+          message.reason === "moved" && message.threadId === anchoredB.id
+      );
+      assert.ok(movedA.thread);
+      assert.ok(movedB.thread);
+      assert.deepEqual(movedA.thread.anchor, {
+        x: 315,
+        y: 425,
+        elementId: null,
+      });
+      assert.deepEqual(movedB.thread.anchor, {
+        x: 295,
+        y: 410,
+        elementId: null,
+      });
+      assert.deepEqual(
+        movedA.thread.comments.map((comment) => comment.id),
+        anchoredA.comments.map((comment) => comment.id)
+      );
+      assert.deepEqual(
+        movedB.thread.comments.map((comment) => comment.id),
+        anchoredB.comments.map((comment) => comment.id)
+      );
+      assert.ok(movedA.thread.updatedAt > anchoredA.updatedAt);
+      assert.ok(movedB.thread.updatedAt > anchoredB.updatedAt);
+      assert.ok(!JSON.stringify(movedA).includes("authorKeyHash"));
+      await socket.expectNoMessage(
+        (message) =>
+          message.type === "comments" &&
+          message.reason === "moved" &&
+          message.threadId === absolute.id,
+        150
+      );
+
+      const afterDelete = await readJson<{ threads: CommentThread[] }>(
+        await listComments(room)
+      );
+      const byId = new Map(
+        afterDelete.threads.map((thread) => [thread.id, thread])
+      );
+      assert.deepEqual(byId.get(anchoredA.id), movedA.thread);
+      assert.deepEqual(byId.get(anchoredB.id), movedB.thread);
+      assert.deepEqual(byId.get(absolute.id)?.anchor, {
+        x: 999,
+        y: 888,
+        elementId: null,
+      });
+    },
+  },
+  {
     name: "accounts: magic-link auth, sessions, dashboard rooms, owner grants, rate limits, and forged headers",
     run: async () => {
       // Unique per run: local D1 state can persist between runs.
