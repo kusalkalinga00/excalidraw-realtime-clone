@@ -1,5 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
+import { X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import {
   MAX_COMMENT_BODY_LENGTH,
   type CommentThread,
@@ -11,11 +16,11 @@ import {
   type Point,
 } from "../comments-ui";
 import {
+  commentPopoverClassName,
   popoverPositionStyle,
   trapTabKey,
   usePopoverPosition,
 } from "./comments-popover";
-import "./client-feedback.css";
 
 export interface CommentDraftPopoverProps {
   /** Viewport (client) position of the draft pin. */
@@ -127,7 +132,7 @@ const CommentDraftPopover = ({
   return (
     <div
       ref={containerRef}
-      className="excal-client-comments__popover excal-client-comments__draft"
+      className={cn(commentPopoverClassName)}
       role="dialog"
       aria-labelledby={titleId}
       aria-describedby={`${descriptionId} ${hintId}`}
@@ -138,35 +143,40 @@ const CommentDraftPopover = ({
       style={popoverPositionStyle(position)}
       onKeyDownCapture={handleKeyDownCapture}
     >
-      <div className="excal-client-comments__popover-head">
-        <div className="excal-client-comments__popover-head-text">
-          <h2 id={titleId} className="excal-client-comments__popover-title">
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="min-w-0">
+          <h2 id={titleId} className="text-sm leading-tight font-semibold">
             New comment
           </h2>
-          <p id={descriptionId} className="excal-client-comments__description">
+          <p
+            id={descriptionId}
+            className="mt-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere"
+          >
             {`Commenting as ${authorName}. Anyone with the room link can reply.`}
           </p>
         </div>
-        <button
+        <Button
           type="button"
-          className="excal-client-comments__icon-close"
+          variant="ghost"
+          size="icon-sm"
+          className="-mt-1 -mr-1 shrink-0"
           aria-label="Cancel comment"
           title="Cancel"
           disabled={busy}
           onClick={onCancel}
         >
-          ×
-        </button>
+          <X className="size-4" aria-hidden="true" />
+        </Button>
       </div>
 
-      <form className="excal-client-comments__form" onSubmit={handleSubmit} noValidate>
-        <label htmlFor={inputId} className="excal-client-comments__label">
+      <form className="flex min-w-0 flex-col gap-1.5" onSubmit={handleSubmit} noValidate>
+        <Label htmlFor={inputId} className="text-xs font-semibold">
           Comment
-        </label>
-        <textarea
+        </Label>
+        <Textarea
           ref={textareaRef}
           id={inputId}
-          className="excal-client-comments__textarea"
+          className="min-h-[72px] resize-y"
           rows={3}
           value={body}
           placeholder="Add a comment…"
@@ -191,40 +201,51 @@ const CommentDraftPopover = ({
             }
           }}
         />
-        <div className="excal-client-comments__field-meta">
-          <span id={hintId} className="excal-client-comments__hint">
+        <div className="flex items-baseline justify-between gap-2">
+          <span
+            id={hintId}
+            className="text-[11px] leading-snug text-muted-foreground"
+          >
             Cmd/Ctrl+Enter to post
           </span>
           <span
-            className={`excal-client-comments__char-count${
-              overLimit ? " excal-client-comments__char-count--over" : ""
-            }`}
+            className={cn(
+              "text-[11px] whitespace-nowrap",
+              overLimit ? "font-medium text-destructive" : "text-muted-foreground"
+            )}
             aria-hidden="true"
           >
             {`${charCount} / ${MAX_COMMENT_BODY_LENGTH}`}
           </span>
         </div>
         {error ? (
-          <p id={errorId} className="excal-client-comments__error" role="alert">
+          <p
+            id={errorId}
+            className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+            role="alert"
+          >
             {error}
           </p>
         ) : null}
-        <div className="excal-client-comments__actions">
-          <button
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
             type="submit"
-            className="excal-client-comments__button excal-client-comments__button--primary"
+            size="sm"
+            className="max-[640px]:h-10"
             disabled={busy}
           >
             {busy ? "Posting…" : "Add comment"}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="excal-client-comments__button"
+            variant="outline"
+            size="sm"
+            className="max-[640px]:h-10"
             disabled={busy}
             onClick={onCancel}
           >
             Cancel
-          </button>
+          </Button>
         </div>
       </form>
     </div>

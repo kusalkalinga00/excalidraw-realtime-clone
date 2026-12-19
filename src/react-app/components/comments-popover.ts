@@ -78,6 +78,10 @@ export const popoverPositionStyle = (
     "--comment-popover-top": `${position.top}px`,
   }) as CSSProperties;
 
+/** Shared card styling for the canvas-anchored draft/thread popovers. */
+export const commentPopoverClassName =
+  "pointer-events-auto fixed top-[var(--comment-popover-top,8px)] left-[var(--comment-popover-left,8px)] z-40 flex max-h-[min(560px,calc(100dvh-24px))] w-[min(340px,calc(100vw-24px))] flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-3.5 text-[13px] text-popover-foreground shadow-xl outline-none animate-in fade-in-0 zoom-in-95 duration-150 motion-reduce:animate-none max-[640px]:inset-x-2 max-[640px]:top-auto max-[640px]:bottom-2 max-[640px]:max-h-[min(72dvh,620px)] max-[640px]:w-auto max-[640px]:max-w-none max-[640px]:rounded-2xl";
+
 const FOCUSABLE_SELECTOR = [
   "button:not([disabled])",
   "input:not([disabled])",
