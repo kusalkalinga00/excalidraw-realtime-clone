@@ -733,6 +733,7 @@ describe("client feedback overlay layout", () => {
     const bar = ruleBody(".excal-client-presentation__bar");
     expect(bar).toContain("position: fixed");
     expect(bar).toContain("bottom: 20px");
+    expect(bar).toContain("z-index: 50");
     expect(bar).toContain("pointer-events: auto");
     expect(bar).toContain("border-radius: 999px");
     expect(ruleBody(".excal-client-presentation__bar--hidden")).toContain(
@@ -757,7 +758,7 @@ describe("client feedback overlay layout", () => {
     expect(banner).toContain("position: fixed");
     expect(banner).toContain("flex-wrap: wrap");
     expect(banner).toContain("pointer-events: auto");
-    expect(banner).toContain("z-index: 46");
+    expect(banner).toContain("z-index: 24");
     expect(ruleBody(".excal-client-presentation__banner-button")).toContain(
       "min-height: 30px"
     );
