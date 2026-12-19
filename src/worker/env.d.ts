@@ -3,6 +3,22 @@ export {};
 declare global {
   namespace Cloudflare {
     interface Env {
+      /**
+       * Optional: D1 database for accounts (only bound with
+       * wrangler.accounts.json / ENABLE_ACCOUNTS=1).
+       */
+      DB?: D1Database;
+      /** Optional: Resend API key used to send account magic-link emails. */
+      RESEND_API_KEY?: string;
+      /** Optional: sender address for account magic-link emails. */
+      EMAIL_FROM?: string;
+      /** Optional: public app origin used when building magic links. */
+      APP_ORIGIN?: string;
+      /**
+       * Dev/test only: return `devLink` from magic-link requests instead of
+       * emailing. Never set in wrangler configs.
+       */
+      AUTH_DEV_LINKS?: string;
       /** Optional: only bound when deployed with wrangler.r2.json (ENABLE_R2=1). */
       ROOM_FILES?: R2Bucket;
       /**
