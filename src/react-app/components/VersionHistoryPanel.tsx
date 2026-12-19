@@ -452,12 +452,12 @@ const VersionHistoryPanel = ({
   const renameHintId = `${baseId}-rename-hint`;
   const renameNameErrorId = `${baseId}-rename-name-error`;
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
-    },
-    []
-  );
+    };
+  }, []);
 
   const resetActionState = useCallback(() => {
     setConfirmingRestore(false);
