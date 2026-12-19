@@ -47,6 +47,12 @@
 
 :root {
   --radius: 0.625rem;
+  /* App overlay layers: above Excalidraw UI (layerUI 4, modal 1000, popup
+     1001) and the HUD (20-60), below Excalidraw's laser (9999) and toast
+     (999999). See src/react-app/components/ui/README.md. */
+  --z-index-overlay: 1100;
+  --z-index-popover: 1110;
+  --z-index-tooltip: 1120;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);

@@ -38,5 +38,58 @@ describe("shadcn foundation", () => {
     expect(css).toContain(":root {");
     expect(css).toContain(".dark {");
     expect(css).toContain("--radius:");
+    expect(css).toContain("--z-index-overlay: 1100;");
+    expect(css).toContain("--z-index-popover: 1110;");
+    expect(css).toContain("--z-index-tooltip: 1120;");
+  });
+
+  test("Radix portal primitives use the app z-index tokens", () => {
+    const readUi = (name: string) =>
+      readFileSync(
+        new URL(`../../src/react-app/components/ui/${name}`, import.meta.url),
+        "utf8"
+      );
+    for (const file of ["dialog.tsx", "alert-dialog.tsx", "sheet.tsx"]) {
+      expect(readUi(file)).toContain("z-[var(--z-index-overlay)]");
+      expect(readUi(file)).not.toContain("z-50");
+    }
+    for (const file of ["dropdown-menu.tsx", "popover.tsx"]) {
+      expect(readUi(file)).toContain("z-[var(--z-index-popover)]");
+      expect(readUi(file)).not.toContain("z-50");
+    }
+    expect(readUi("tooltip.tsx")).toContain("z-[var(--z-index-tooltip)]");
+    expect(readUi("tooltip.tsx")).not.toContain("z-50");
+    expect(readUi("sonner.tsx")).toContain('from "@/theme-context"');
+    expect(readUi("sonner.tsx")).not.toContain("next-themes");
+    expect(readUi("button.tsx")).toContain('from "@/lib/utils"');
+    expect(readUi("button.tsx")).not.toContain('from "cn"');
+  });
+
+  test("ThemeProvider follows prefers-color-scheme and toggles the dark class once", () => {
+    const themeContext = readFileSync(
+      new URL("../../src/react-app/theme-context.ts", import.meta.url),
+      "utf8"
+    );
+    expect(themeContext).toContain('"(prefers-color-scheme: dark)"');
+    expect(themeContext).toContain('export type Theme = "light" | "dark"');
+    expect(themeContext).toContain("export const useTheme");
+    expect(themeContext).toContain('classList.toggle("dark"');
+
+    const provider = readFileSync(
+      new URL(
+        "../../src/react-app/components/ThemeProvider.tsx",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    expect(provider).toContain('addEventListener("change"');
+    expect(provider).toContain("ThemeContext.Provider");
+
+    const main = readFileSync(
+      new URL("../../src/react-app/main.tsx", import.meta.url),
+      "utf8"
+    );
+    expect(main).toContain('import "./index.css";');
+    expect(main).toContain("<ThemeProvider>");
   });
 });
