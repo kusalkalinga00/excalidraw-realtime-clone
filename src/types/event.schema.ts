@@ -20,6 +20,10 @@ export const PASSPHRASE_MAX_LENGTH = 128;
 export const MAX_CONNECTIONS_PER_ROOM = 50;
 export const MAX_ROOM_NAME_LENGTH = 80;
 export const SHARE_LINK_TOKEN_BYTES = 32;
+export const MAX_AUTO_SNAPSHOTS = 50;
+export const MAX_MANUAL_SNAPSHOTS = 50;
+export const AUTO_SNAPSHOT_INTERVAL_MS = 10 * 60 * 1000;
+export const MAX_SNAPSHOT_NAME_LENGTH = 80;
 export const WS_ERROR_CODES = [
   "INVALID_JSON",
   "INVALID_MESSAGE",
@@ -36,6 +40,9 @@ export const WS_ERROR_CODES = [
   "RATE_LIMITED",
   "INVALID_FILE_REF",
   "SCENE_TOO_LARGE",
+  "SNAPSHOT_NOT_FOUND",
+  "SNAPSHOT_LIMIT",
+  "INVALID_SNAPSHOT_ID",
 ] as const;
 export type WsErrorCode = (typeof WS_ERROR_CODES)[number];
 export const WS_RATE_LIMIT = {
@@ -330,6 +337,29 @@ export const RoomMetaMessageSchema = z.object({
   updatedAt: z.number().nullable(),
 });
 
+export const SnapshotKindSchema = z.enum(["auto", "manual", "pre-restore"]);
+export type SnapshotKind = z.infer<typeof SnapshotKindSchema>;
+
+export const SnapshotSummarySchema = z.object({
+  id: z.string().min(1).max(64),
+  createdAt: z.number(),
+  kind: SnapshotKindSchema,
+  name: z.string().max(MAX_SNAPSHOT_NAME_LENGTH).nullable(),
+  createdBy: z.string().max(64).nullable(),
+  revision: z.number().int().nonnegative(),
+  elementCount: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+export type SnapshotSummary = z.infer<typeof SnapshotSummarySchema>;
+
+export const SnapshotsMessageSchema = z.object({
+  type: z.literal("snapshots"),
+  reason: z.enum(["created", "renamed", "deleted", "restored"]),
+  snapshotId: z.string(),
+  by: z.string().max(64).nullable(),
+});
+export type SnapshotsMessage = z.infer<typeof SnapshotsMessageSchema>;
+
 export type PointerEvent = z.infer<typeof PointerEventSchema>;
 export type FollowEvent = z.infer<typeof FollowEventSchema>;
 export type ViewportEvent = z.infer<typeof ViewportEventSchema>;
@@ -356,6 +386,7 @@ export const ServerMessageSchema = z.union([
   AuthStateMessageSchema,
   RoomMetaMessageSchema,
   RoomLinksMessageSchema,
+  SnapshotsMessageSchema,
 ]);
 
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;
