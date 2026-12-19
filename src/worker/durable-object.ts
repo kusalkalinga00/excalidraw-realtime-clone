@@ -120,6 +120,17 @@ import {
   type SocketGrant,
 } from "./share-links";
 import {
+  isRoomOwnerUserId,
+  ROOM_INTERNAL_HEADER,
+  ROOM_OWNER_STORAGE_KEY,
+  sanitizeStoredRoomOwner,
+  type StoredRoomOwner,
+} from "./accounts/owner";
+import {
+  updateRoomNameIfRowExists,
+  type AccountDb,
+} from "./accounts/store";
+import {
   addSnapshotToIndex,
   buildRestoredScene,
   captureSnapshotScene,
@@ -248,6 +259,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   private auth: StoredAuth = createDefaultAuthState();
   private meta: StoredRoomMeta = createEmptyRoomMetaState();
   private links: StoredRoomLinks = createDefaultRoomLinksState();
+  private owner: StoredRoomOwner | null = null;
   private snapshots: SnapshotSummary[] = [];
   /** Wall-clock time of the last accepted elementChange (in-memory). */
   private lastAcceptedChangeAt: number | null = null;
@@ -266,18 +278,21 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       (env as Env & { MAX_SCENE_BYTES?: unknown }).MAX_SCENE_BYTES
     );
     ctx.blockConcurrencyWhile(async () => {
-      const [scene, auth, meta, links, snapshots] = await Promise.all([
-        loadSceneFromStorage(ctx.storage),
-        loadAuthFromStorage(ctx.storage),
-        loadRoomMetaFromStorage(ctx.storage),
-        loadRoomLinksFromStorage(ctx.storage),
-        loadSnapshotIndexFromStorage(ctx.storage),
-      ]);
+      const [scene, auth, meta, links, snapshots, storedOwner] =
+        await Promise.all([
+          loadSceneFromStorage(ctx.storage),
+          loadAuthFromStorage(ctx.storage),
+          loadRoomMetaFromStorage(ctx.storage),
+          loadRoomLinksFromStorage(ctx.storage),
+          loadSnapshotIndexFromStorage(ctx.storage),
+          ctx.storage.get<unknown>(ROOM_OWNER_STORAGE_KEY),
+        ]);
       this.scene = scene;
       this.auth = auth;
       this.meta = meta;
       this.links = links;
       this.snapshots = snapshots;
+      this.owner = sanitizeStoredRoomOwner(storedOwner);
       const storedRoomHash = await ctx.storage.get<string>(
         ROOM_HASH_STORAGE_KEY
       );
@@ -330,6 +345,12 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     const url = new URL(request.url);
+    if (url.pathname === "/internal/owner") {
+      return this.enqueue(() => this.handleInternalOwner(request));
+    }
+    if (url.pathname === "/internal/meta") {
+      return this.enqueue(() => this.handleInternalMeta(request));
+    }
     const authMatch = AUTH_ROUTE_PATTERN.exec(url.pathname);
     if (authMatch) {
       const roomId = decodePathSegment(authMatch[1]);
@@ -384,7 +405,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       if (method === "PUT") {
         return this.enqueue(async () => {
           const roomHash = await this.getRoomHash(roomId);
-          return this.handlePutMeta(request, roomHash);
+          return this.handlePutMeta(request, roomHash, roomId);
         });
       }
       await discardRequestBody(request);
@@ -630,13 +651,27 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     this.ctx.acceptWebSocket(server);
 
     const now = Date.now();
+    const roomUserId =
+      request.headers.get("x-room-user-id")?.trim() || undefined;
+    const isOwner = isRoomOwnerUserId(roomUserId, this.owner);
     const publicViewAccess = this.links.viewAccess === "public";
-    const role: SocketRole = publicViewAccess
-      ? this.auth.protected
-        ? "viewer"
-        : "editor"
-      : "viewer";
-    const grant: SocketGrant | null = publicViewAccess ? "public" : null;
+    let role: SocketRole;
+    let grant: SocketGrant | null;
+    let authDeadlineAt: number | null;
+    if (isOwner) {
+      // Owners can never be locked out, including on link-only rooms.
+      role = "editor";
+      grant = "owner";
+      authDeadlineAt = null;
+    } else {
+      role = publicViewAccess
+        ? this.auth.protected
+          ? "viewer"
+          : "editor"
+        : "viewer";
+      grant = publicViewAccess ? "public" : null;
+      authDeadlineAt = publicViewAccess ? null : now + LINK_AUTH_DEADLINE_MS;
+    }
     const attachment = createSocketAttachmentState(
       role,
       this.auth.authVersion,
@@ -644,9 +679,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       ipHash,
       {
         grant,
-        authDeadlineAt: publicViewAccess
-          ? null
-          : now + LINK_AUTH_DEADLINE_MS,
+        authDeadlineAt,
+        ...(roomUserId !== undefined ? { userId: roomUserId } : {}),
       }
     );
     this.writeSocketState(server, attachment);
@@ -769,6 +803,21 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
     if (state.grant === undefined) {
       state.grant = null;
+      changed = true;
+    }
+
+    // Owner identity is captured at upgrade time; only the matching account
+    // keeps the owner grant across hibernation and owner changes.
+    const isOwnerSocket = isRoomOwnerUserId(state.userId, this.owner);
+    if (isOwnerSocket) {
+      if (state.grant !== "owner") {
+        state.grant = "owner";
+        state.grantVersion = undefined;
+        changed = true;
+      }
+    } else if (state.grant === "owner") {
+      state.grant = null;
+      state.grantVersion = undefined;
       changed = true;
     }
 
@@ -1020,6 +1069,16 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     const rawCredential = isLinkMessage ? event.linkToken : event.token;
     const now = Date.now();
 
+    // Owner sockets always keep their owner grant regardless of credentials.
+    if (state.grant === "owner") {
+      state.role = "editor";
+      state.authDeadlineAt = null;
+      state.rateLimit.authFailures = resetFixedWindowState(now);
+      this.writeSocketState(ws, state);
+      this.sendSafely(ws, this.serializeAuthState(state));
+      return;
+    }
+
     const completeAuth = (
       decision: ReturnType<typeof resolveAccess>
     ): void => {
@@ -1265,12 +1324,22 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     this.broadcastSceneChange();
   }
 
+  private isOwnerRequest(request: Request): boolean {
+    return isRoomOwnerUserId(
+      request.headers.get("x-room-user-id")?.trim() || undefined,
+      this.owner
+    );
+  }
+
   private async authorizeHttpCredential(
     request: Request,
     roomHash: string,
     operation: string,
     isAuthorized: (match: CredentialMatch, room: RoomAccessState) => boolean
   ): Promise<Response | null> {
+    if (this.isOwnerRequest(request)) {
+      return null;
+    }
     const clientIp =
       request.headers.get("x-room-client-ip")?.trim() || "local";
     const ipHash = await sha256Hex(clientIp);
@@ -1350,6 +1419,9 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     roomHash: string,
     operation: string
   ): Promise<Response | null> {
+    if (this.isOwnerRequest(request)) {
+      return null;
+    }
     const room: RoomAccessState = {
       protected: this.auth.protected,
       links: this.links,
@@ -1376,6 +1448,9 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     roomHash: string,
     operation: string
   ): Promise<Response | null> {
+    if (this.isOwnerRequest(request)) {
+      return null;
+    }
     const clientIp =
       request.headers.get("x-room-client-ip")?.trim() || "local";
     const ipHash = await sha256Hex(clientIp);
@@ -2413,7 +2488,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
 
   private async handlePutMeta(
     request: Request,
-    roomHash: string
+    roomHash: string,
+    roomId: string
   ): Promise<Response> {
     const earlyReturn = async (response: Response): Promise<Response> => {
       await discardRequestBody(request);
@@ -2508,6 +2584,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     if (validation.name === this.meta.name) {
+      await this.syncRoomNameToD1(roomId, roomHash, this.meta.name, now);
       await this.ensureMetaRetentionAlarm(roomHash);
       return jsonResponse(toRoomMeta(this.meta), 200);
     }
@@ -2529,10 +2606,165 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     }
 
     this.meta = next;
+    await this.syncRoomNameToD1(roomId, roomHash, next.name, now);
     await this.ensureMetaRetentionAlarm(roomHash);
     this.broadcastRoomMeta(next);
     logEvent("room.meta_change", { roomHash });
     return jsonResponse(toRoomMeta(next), 200);
+  }
+
+  /**
+   * Best-effort dashboard name sync: a room meta rename updates `rooms.name`
+   * when the accounts D1 row exists; failures never fail the meta request.
+   */
+  private async syncRoomNameToD1(
+    roomId: string,
+    roomHash: string,
+    name: string | null,
+    nowMs: number
+  ): Promise<void> {
+    if (!this.env.DB) {
+      return;
+    }
+    try {
+      await updateRoomNameIfRowExists(
+        this.env.DB as unknown as AccountDb,
+        roomId,
+        name,
+        nowMs
+      );
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "accounts.room_name",
+        error: getErrorMessage(error),
+      });
+    }
+  }
+
+  private async handleInternalMeta(request: Request): Promise<Response> {
+    if (request.headers.get(ROOM_INTERNAL_HEADER) !== "meta") {
+      await discardRequestBody(request);
+      return errorResponse("NOT_FOUND", "Not found", 404);
+    }
+    if (request.method.toUpperCase() !== "GET") {
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "GET" },
+      });
+    }
+    return jsonResponse(toRoomMeta(this.meta));
+  }
+
+  /**
+   * Internal Worker -> DO owner sync (`/internal/owner`). Persists the
+   * `"owner"` storage record before updating memory and live socket roles.
+   */
+  private async handleInternalOwner(request: Request): Promise<Response> {
+    if (request.headers.get(ROOM_INTERNAL_HEADER) !== "owner") {
+      await discardRequestBody(request);
+      return errorResponse("NOT_FOUND", "Not found", 404);
+    }
+    const method = request.method.toUpperCase();
+    if (method !== "PUT" && method !== "DELETE") {
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "PUT, DELETE" },
+      });
+    }
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return errorResponse("INVALID_BODY", "Request body must be valid JSON", 400);
+    }
+    const userId =
+      typeof body === "object" && body !== null && !Array.isArray(body)
+        ? (body as { userId?: unknown }).userId
+        : undefined;
+    if (
+      typeof userId !== "string" ||
+      userId.length === 0 ||
+      userId.length > 256
+    ) {
+      return errorResponse("INVALID_BODY", "userId is required", 400);
+    }
+    const roomHash = this.roomHash;
+    if (method === "PUT") {
+      if (this.owner?.userId === userId) {
+        return jsonResponse({ ok: true, owner: true }, 200);
+      }
+      const next: StoredRoomOwner = { userId };
+      try {
+        await this.ctx.storage.put(ROOM_OWNER_STORAGE_KEY, next);
+      } catch (error) {
+        logError("persistence.failed", {
+          roomHash,
+          operation: "owner",
+          error: getErrorMessage(error),
+        });
+        return errorResponse(
+          "PERSISTENCE_FAILED",
+          "Failed to persist room owner",
+          500
+        );
+      }
+      this.applyRoomOwnerChange(next);
+      return jsonResponse({ ok: true, owner: true }, 200);
+    }
+    if (!this.owner || this.owner.userId !== userId) {
+      return jsonResponse({ ok: true, owner: false }, 200);
+    }
+    try {
+      await this.ctx.storage.delete(ROOM_OWNER_STORAGE_KEY);
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash,
+        operation: "owner",
+        error: getErrorMessage(error),
+      });
+      return errorResponse(
+        "PERSISTENCE_FAILED",
+        "Failed to clear room owner",
+        500
+      );
+    }
+    this.applyRoomOwnerChange(null);
+    return jsonResponse({ ok: true, owner: false }, 200);
+  }
+
+  /**
+   * Re-evaluate every socket after an owner claim/release: new owners gain
+   * the `"owner"` editor grant, former owners fall back to public access or
+   * lose view access (closed with LINK_REQUIRED / 4403), and changed roles
+   * receive an updated `auth` reply.
+   */
+  private applyRoomOwnerChange(next: StoredRoomOwner | null): void {
+    const before = this.snapshotSocketAccess();
+    this.owner = next;
+    for (const session of this.ctx.getWebSockets()) {
+      const previous = before.get(session);
+      const after = this.readSocketState(session);
+      if (after.grant === null) {
+        if (previous && previous.grant !== null) {
+          this.sendError(
+            session,
+            "LINK_REQUIRED",
+            "A link token is required to access this room"
+          );
+          this.closeSafely(session, 4403, "LINK_REQUIRED");
+        }
+        continue;
+      }
+      if (
+        !previous ||
+        previous.role !== after.role ||
+        previous.grant !== after.grant ||
+        previous.grantVersion !== after.grantVersion
+      ) {
+        this.sendSafely(session, this.serializeAuthState(after));
+      }
+    }
   }
 
   private async handleGetFile(
@@ -3076,6 +3308,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       this.auth = createDefaultAuthState();
       this.meta = createEmptyRoomMetaState();
       this.links = createDefaultRoomLinksState();
+      this.owner = null;
       this.snapshots = [];
       this.lastAcceptedChangeAt = null;
       this.roomHash = undefined;

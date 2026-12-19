@@ -38,6 +38,8 @@ export interface SocketAttachmentState {
   grantVersion?: number;
   /** Deadline for an unauthorized socket to authenticate; null once authorized. */
   authDeadlineAt?: number | null;
+  /** Account user id captured at upgrade time (owner grant reconciliation). */
+  userId?: string;
   ipHash?: string;
   rateLimit: SocketRateLimitState;
 }
@@ -46,6 +48,7 @@ export interface SocketAttachmentExtras {
   grant?: SocketGrant | null;
   grantVersion?: number;
   authDeadlineAt?: number | null;
+  userId?: string;
 }
 
 export const MAX_FIXED_WINDOW_ENTRIES = 1000;
@@ -377,6 +380,7 @@ export const createSocketAttachmentState = (
   ...(extras.authDeadlineAt !== undefined
     ? { authDeadlineAt: extras.authDeadlineAt }
     : {}),
+  ...(extras.userId !== undefined ? { userId: extras.userId } : {}),
   rateLimit: createSocketRateLimitState(nowMs),
 });
 
@@ -387,6 +391,7 @@ export const AUTH_RATE_LIMIT_DEFAULTS = {
 } as const;
 
 const SOCKET_GRANT_SET = new Set<string>([
+  "owner",
   "passphrase",
   "edit-link",
   "view-link",
@@ -465,6 +470,7 @@ export const isSocketAttachmentState = (
     isBucket(rate.message) &&
     isBucket(rate.byte) &&
     isWindow(rate.authFailures) &&
-    (candidate.ipHash === undefined || typeof candidate.ipHash === "string")
+    (candidate.ipHash === undefined || typeof candidate.ipHash === "string") &&
+    (candidate.userId === undefined || typeof candidate.userId === "string")
   );
 };
