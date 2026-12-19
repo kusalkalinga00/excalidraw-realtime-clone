@@ -129,6 +129,9 @@ import PrivateRoomCard from "./PrivateRoomCard";
 import RoomLoading from "./RoomLoading";
 import RoomName from "./RoomName";
 import ShareDialog, { type ShareActionResult } from "./ShareDialog";
+import CommentsPanel, {
+  type CommentsFeedEvent,
+} from "./CommentsPanel";
 import VersionHistoryPanel, {
   type SnapshotsFeedEvent,
 } from "./VersionHistoryPanel";
@@ -322,6 +325,10 @@ const ExcalidrawComponent = () => {
   const [snapshotsEvent, setSnapshotsEvent] =
     useState<SnapshotsFeedEvent | null>(null);
   const snapshotsEventSeqRef = useRef(0);
+  const [commentsEvent, setCommentsEvent] =
+    useState<CommentsFeedEvent | null>(null);
+  const commentsEventSeqRef = useRef(0);
+  const [commentsSyncKey, setCommentsSyncKey] = useState(0);
   const restoredNoticeAbortRef = useRef<AbortController | null>(null);
   const [roomMeta, setRoomMeta] = useState<RoomMeta | null>(null);
   const [pendingRoomName, setPendingRoomName] = useState<{
@@ -1620,6 +1627,8 @@ const ExcalidrawComponent = () => {
     autoAuthPendingRef.current = false;
     forceReplaceNextSnapshotRef.current = false;
     suppressNextAutoDowngradeRef.current = false;
+    commentsEventSeqRef.current = 0;
+    setCommentsEvent(null);
   };
 
   const handleSocketOpen = () => {
@@ -1633,6 +1642,7 @@ const ExcalidrawComponent = () => {
     clearRecoveredServerNotices();
     requeueNetworkFailedUploadsRef.current();
     setMetaFetchKey((key) => key + 1);
+    setCommentsSyncKey((key) => key + 1);
     if (followersRef.current.size > 0) {
       lastViewportSentAtRef.current = 0;
       scheduleViewportBroadcast();
@@ -1726,6 +1736,10 @@ const ExcalidrawComponent = () => {
       if (event.reason === "restored") {
         void showRestoredVersionNotice(event.by, event.snapshotId);
       }
+    } else if (event.type === "comments") {
+      const seq = commentsEventSeqRef.current + 1;
+      commentsEventSeqRef.current = seq;
+      setCommentsEvent({ ...event, seq });
     } else if (event.type === "error") {
       const pendingPrivate = awaitingPrivateAuthRef.current;
       if (pendingPrivate) {
@@ -2715,6 +2729,18 @@ const ExcalidrawComponent = () => {
           displayName={displayName ?? getGuestDisplayName(userId)}
           getCredential={getCredential}
           snapshotsEvent={snapshotsEvent}
+        />
+        <CommentsPanel
+          roomId={drawId}
+          access={access}
+          userId={userId}
+          displayName={displayName}
+          accountUserId={account.user?.id ?? null}
+          excalidrawAPI={excalidrawAPI}
+          getCredential={getCredential}
+          commentsEvent={commentsEvent}
+          syncKey={commentsSyncKey}
+          onNotice={pushNotice}
         />
       </div>
       <RoomLoading visible={!hydrated} />
