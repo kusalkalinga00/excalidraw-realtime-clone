@@ -604,8 +604,8 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain('from "@/components/ui/avatar"');
     expect(source).toContain('from "@/components/ui/badge"');
     expect(source).toContain('from "./SidePanel"');
-    expect(source).toContain("min-h-6 gap-1.5 rounded-full");
-    expect(source).toContain("max-[1080px]:min-h-5");
+    expect(source).toContain("h-[26px] gap-1.5 rounded-full");
+    expect(source).toContain("max-[1080px]:h-5");
     expect(source).toContain("max-[480px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring");
@@ -642,8 +642,8 @@ describe("client feedback overlay layout", () => {
     expect(source).not.toContain("client-feedback.css");
 
     // HUD chip matches the shared shadcn pill and drops its label below 480px.
-    expect(source).toContain("min-h-6 gap-1.5 rounded-full");
-    expect(source).toContain("max-[1080px]:min-h-5");
+    expect(source).toContain("h-[26px] gap-1.5 rounded-full");
+    expect(source).toContain("max-[1080px]:h-5");
     expect(source).toContain("max-[480px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring-[3px]");
