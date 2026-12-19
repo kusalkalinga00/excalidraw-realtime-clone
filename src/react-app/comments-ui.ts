@@ -485,7 +485,7 @@ const clamp = (value: number, min: number, max: number): number =>
 export const computePopoverPosition = (
   input: PopoverPositionInput
 ): PopoverPosition => {
-  const gap = input.gap ?? 18;
+  const gap = input.gap ?? 24;
   const margin = input.margin ?? 8;
   const { anchor, width, height, viewportWidth, viewportHeight } = input;
   let left: number;

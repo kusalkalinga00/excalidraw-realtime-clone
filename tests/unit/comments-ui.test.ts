@@ -550,7 +550,7 @@ describe("comment popover placement and scroll reveal", () => {
         viewportWidth: 1200,
         viewportHeight: 800,
       })
-    ).toEqual({ left: 118, top: 200, placement: "right" });
+    ).toEqual({ left: 124, top: 200, placement: "right" });
 
     expect(
       computePopoverPosition({
@@ -560,7 +560,7 @@ describe("comment popover placement and scroll reveal", () => {
         viewportWidth: 1200,
         viewportHeight: 800,
       })
-    ).toEqual({ left: 732, top: 200, placement: "left" });
+    ).toEqual({ left: 726, top: 200, placement: "left" });
 
     // Neither side fits: center and clamp within margins.
     const centered = computePopoverPosition({
@@ -591,7 +591,7 @@ describe("comment popover placement and scroll reveal", () => {
       viewportWidth: 1200,
       viewportHeight: 600,
     });
-    expect(clamped).toEqual({ left: 872, top: 392, placement: "left" });
+    expect(clamped).toEqual({ left: 866, top: 392, placement: "left" });
   });
 
   test("computes scroll offsets that center the pin in the usable canvas area", () => {
