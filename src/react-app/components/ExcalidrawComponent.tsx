@@ -69,6 +69,7 @@ import {
 } from "../presence";
 import { useAccount } from "../account-context";
 import { resolvePresenceDisplayName } from "../account-state";
+import { useTheme } from "../theme-context";
 import {
   INITIAL_ROOM_ACCESS,
   canEditRoom,
@@ -351,6 +352,7 @@ const ExcalidrawComponent = () => {
 
   const [userId] = useState<string>(() => getTabUserId());
   const account = useAccount();
+  const theme = useTheme();
   const [localDisplayName, setLocalDisplayNameState] = useState<string | null>(
     () => getDisplayName()
   );
@@ -3519,7 +3521,7 @@ const ExcalidrawComponent = () => {
       style={{ height: "100vh", width: "100%" }}
     >
       {!presenting ? (
-        <div className="excal-client-hud">
+        <div className="excal-client-hud pointer-events-none fixed top-3 left-[62px] z-[25] flex items-center gap-2 max-[1080px]:top-0.5 max-[1080px]:left-2 max-[1080px]:max-w-[calc(100vw-16px)] max-[1080px]:gap-[5px] max-[480px]:gap-1">
           <ConnectionBadge status={connectionStatus} />
           <RoomName
             name={roomName}
@@ -3613,6 +3615,7 @@ const ExcalidrawComponent = () => {
       <Excalidraw
         excalidrawAPI={handleApiReady}
         isCollaborating
+        theme={theme}
         viewModeEnabled={presenting ? true : !canEdit}
         zenModeEnabled={presenting}
         aiEnabled={false}
