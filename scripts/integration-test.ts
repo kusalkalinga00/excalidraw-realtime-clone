@@ -6726,6 +6726,241 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "comments link-only: HTTP link credentials, view-link commenting, broadcast exclusion",
+    run: async () => {
+      const room = uniqueRoom("comments-link-only");
+      const passphrase = "comments link only pass";
+      const protect = await setAuth(room, passphrase);
+      assert.equal(protect.status, 200);
+      await protect.body?.cancel();
+      const viewLinkRes = await createLink(room, "view", passphrase);
+      assert.equal(viewLinkRes.status, 200);
+      const viewToken = (await readJson<{ token: string }>(viewLinkRes)).token;
+      const editLinkRes = await createLink(room, "edit", passphrase);
+      assert.equal(editLinkRes.status, 200);
+      const editToken = (await readJson<{ token: string }>(editLinkRes)).token;
+      const accessRes = await setViewAccess(room, "link", passphrase);
+      assert.equal(accessRes.status, 200);
+      await accessRes.body?.cancel();
+
+      const viewSocket = track(await connect(port, room));
+      viewSocket.sendJson({ type: "auth", linkToken: viewToken });
+      const viewAuth = await nextAuthState(viewSocket, {
+        protected: true,
+        role: "viewer",
+      });
+      assert.equal(viewAuth.grant, "view-link");
+      assert.equal(viewAuth.viewAccess, "link");
+      const viewSetup = await requestSetup(viewSocket);
+      assert.equal(viewSetup.auth?.role, "viewer");
+
+      const editSocket = track(await connect(port, room));
+      editSocket.sendJson({ type: "auth", linkToken: editToken });
+      const editAuth = await nextAuthState(editSocket, {
+        protected: true,
+        role: "editor",
+      });
+      assert.equal(editAuth.grant, "edit-link");
+      assert.equal(editAuth.viewAccess, "link");
+      const editSetup = await requestSetup(editSocket);
+      assert.equal(editSetup.auth?.role, "editor");
+
+      const outsiderSocket = track(await connect(port, room));
+      outsiderSocket.sendRaw("setup");
+      await expectErrorCode(outsiderSocket, "LINK_REQUIRED");
+
+      // HTTP view access requires a credential on link-only rooms.
+      const noCredList = await listComments(room);
+      assert.equal(noCredList.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredList)).code,
+        "LINK_REQUIRED"
+      );
+      const wrongCredList = await listComments(room, {
+        bearer: "wrong-link-token",
+        clientIp: nextCommentIp(),
+      });
+      assert.equal(wrongCredList.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongCredList)).code,
+        "INVALID_LINK"
+      );
+      const noCredCreate = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "No credentials",
+          authorName: "Vera",
+        },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(noCredCreate.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(noCredCreate)).code,
+        "LINK_REQUIRED"
+      );
+      const wrongCredCreate = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "Wrong credentials",
+          authorName: "Vera",
+        },
+        {
+          bearer: "wrong-link-token",
+          commentKey: COMMENT_KEY_A,
+          clientIp: nextCommentIp(),
+        }
+      );
+      assert.equal(wrongCredCreate.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(wrongCredCreate)).code,
+        "INVALID_LINK"
+      );
+
+      const viewList = await listComments(room, {
+        bearer: viewToken,
+        clientIp: nextCommentIp(),
+      });
+      assert.equal(viewList.status, 200);
+      assert.deepEqual(
+        (await readJson<{ threads: CommentThread[] }>(viewList)).threads,
+        []
+      );
+
+      // A view-link holder can comment on a protected link-only room.
+      const createRes = await createComment(
+        room,
+        {
+          anchor: commentAnchor({ x: 7, elementId: "link-el" }),
+          body: "View-link comment",
+          authorName: "Vera",
+        },
+        {
+          bearer: viewToken,
+          commentKey: COMMENT_KEY_A,
+          clientIp: nextCommentIp(),
+        }
+      );
+      assert.equal(createRes.status, 201);
+      const created = await readCommentThread(createRes);
+      assert.deepEqual(created.comments[0].author, {
+        name: "Vera",
+        userId: null,
+      });
+      for (const socket of [viewSocket, editSocket]) {
+        const message = await nextCommentsMessage(
+          socket,
+          (candidate) =>
+            candidate.reason === "created" &&
+            candidate.threadId === created.id
+        );
+        assert.deepEqual(message.thread, created);
+      }
+      await outsiderSocket.expectNoMessage(
+        (message) => message.type === "comments",
+        200
+      );
+
+      const replyRes = await replyComment(
+        room,
+        created.id,
+        { body: "Another viewer", authorName: "Bob" },
+        {
+          bearer: viewToken,
+          commentKey: COMMENT_KEY_B,
+          clientIp: nextCommentIp(),
+        }
+      );
+      assert.equal(replyRes.status, 201);
+      const replied = await readCommentThread(replyRes);
+      assert.equal(replied.comments.length, 2);
+      for (const socket of [viewSocket, editSocket]) {
+        await nextCommentsMessage(
+          socket,
+          (candidate) =>
+            candidate.reason === "replied" &&
+            candidate.threadId === created.id
+        );
+      }
+
+      // A non-author view-link viewer cannot resolve the thread.
+      const viewerResolve = await patchCommentThread(
+        room,
+        created.id,
+        { resolved: true },
+        {
+          bearer: viewToken,
+          commentKey: COMMENT_KEY_B,
+          clientIp: nextCommentIp(),
+        }
+      );
+      assert.equal(viewerResolve.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(viewerResolve)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+
+      // An edit-link editor can resolve without a comment key.
+      const editorResolve = await patchCommentThread(
+        room,
+        created.id,
+        { resolved: true },
+        { bearer: editToken, clientIp: nextCommentIp() }
+      );
+      assert.equal(editorResolve.status, 200);
+      const resolved = await readCommentThread(editorResolve);
+      assert.equal(resolved.resolved, true);
+      assert.equal(typeof resolved.resolvedAt, "number");
+      for (const socket of [viewSocket, editSocket]) {
+        const message = await nextCommentsMessage(
+          socket,
+          (candidate) =>
+            candidate.reason === "resolved" &&
+            candidate.threadId === created.id
+        );
+        assert.deepEqual(message.thread, resolved);
+      }
+
+      // The view-link thread author can move their own anchor.
+      const authorMove = await patchCommentThread(
+        room,
+        created.id,
+        { anchor: { x: 33, y: 44, elementId: null } },
+        {
+          bearer: viewToken,
+          commentKey: COMMENT_KEY_A,
+          clientIp: nextCommentIp(),
+        }
+      );
+      assert.equal(authorMove.status, 200);
+      const moved = await readCommentThread(authorMove);
+      assert.deepEqual(moved.anchor, { x: 33, y: 44, elementId: null });
+      for (const socket of [viewSocket, editSocket]) {
+        const message = await nextCommentsMessage(
+          socket,
+          (candidate) =>
+            candidate.reason === "moved" && candidate.threadId === created.id
+        );
+        assert.deepEqual(message.thread, moved);
+      }
+
+      // Unauthorized link-only sockets never receive comment broadcasts.
+      await outsiderSocket.expectNoMessage(
+        (message) => message.type === "comments",
+        250
+      );
+      const finalList = await readJson<{ threads: CommentThread[] }>(
+        await listComments(room, {
+          bearer: viewToken,
+          clientIp: nextCommentIp(),
+        })
+      );
+      assert.equal(finalList.threads.length, 1);
+      assert.deepEqual(finalList.threads[0], moved);
+    },
+  },
+  {
     name: "accounts: magic-link auth, sessions, dashboard rooms, owner grants, rate limits, and forged headers",
     run: async () => {
       // Unique per run: local D1 state can persist between runs.
