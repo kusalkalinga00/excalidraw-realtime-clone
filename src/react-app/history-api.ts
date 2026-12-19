@@ -19,6 +19,10 @@ import {
   buildRoomSnapshotsUrl,
   type ApiLocationLike,
 } from "./api-url";
+import {
+  parseCommentsMessage,
+  type CommentsMessage,
+} from "./comments-api";
 import { parseRetryAfterMs } from "./file-transfer";
 
 // Snapshot schemas are shared with the server via `src/types/event.schema.ts`.
@@ -81,14 +85,17 @@ export const parseSnapshotsMessage = (
   return parsed.success ? parsed.data : null;
 };
 
-/** Server frames understood by the room socket (incl. local `snapshots`). */
-export type RoomServerMessage = ServerMessage | SnapshotsMessage;
+/** Server frames understood by the room socket (incl. local `snapshots` / `comments`). */
+export type RoomServerMessage =
+  | ServerMessage
+  | SnapshotsMessage
+  | CommentsMessage;
 
 /**
- * Validate an incoming server WS frame without ever throwing. `snapshots`
- * frames are validated locally; every other frame goes through the shared
- * ServerMessageSchema. Malformed or unknown frames return null so callers can
- * keep ignoring them safely.
+ * Validate an incoming server WS frame without ever throwing. `snapshots` and
+ * `comments` frames are validated locally; every other frame goes through the
+ * shared ServerMessageSchema. Malformed or unknown frames return null so
+ * callers can keep ignoring them safely.
  */
 export const parseServerFrame = (value: unknown): RoomServerMessage | null => {
   if (
@@ -98,6 +105,14 @@ export const parseServerFrame = (value: unknown): RoomServerMessage | null => {
     (value as { type?: unknown }).type === "snapshots"
   ) {
     return parseSnapshotsMessage(value);
+  }
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as { type?: unknown }).type === "comments"
+  ) {
+    return parseCommentsMessage(value);
   }
   const parsed = ServerMessageSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
