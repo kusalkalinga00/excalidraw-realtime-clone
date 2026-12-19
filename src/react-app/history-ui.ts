@@ -105,18 +105,27 @@ const clockFormatter = (options: SnapshotTimeOptions): Intl.DateTimeFormat =>
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
   });
 
-const shortDateTimeFormatter = (
+// ICU builds differ in date/time joiners ("," vs " at ") and in the space
+// before AM/PM (U+202F vs U+0020), so compose date and clock explicitly.
+const normalizeSpaces = (value: string): string =>
+  value.replace(/[\u00a0\u202f]/g, " ");
+
+const formatClock = (date: Date, options: SnapshotTimeOptions): string =>
+  normalizeSpaces(clockFormatter(options).format(date));
+
+const formatDateAtClock = (
+  date: Date,
   options: SnapshotTimeOptions,
   includeYear: boolean
-): Intl.DateTimeFormat =>
-  new Intl.DateTimeFormat(options.locale, {
+): string => {
+  const datePart = new Intl.DateTimeFormat(options.locale, {
     month: "short",
     day: "numeric",
     ...(includeYear ? { year: "numeric" } : {}),
-    hour: "numeric",
-    minute: "2-digit",
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
-  });
+  }).format(date);
+  return `${normalizeSpaces(datePart)} at ${formatClock(date, options)}`;
+};
 
 /** Compact relative label for list entries: Just now / N min ago / ... */
 export const formatSnapshotRelativeTime = (
@@ -150,14 +159,7 @@ export const formatSnapshotAbsoluteTime = (
   if (!isValidTimestamp(createdAt)) {
     return "";
   }
-  return new Intl.DateTimeFormat(options.locale, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    ...(options.timeZone ? { timeZone: options.timeZone } : {}),
-  }).format(new Date(createdAt));
+  return formatDateAtClock(new Date(createdAt), options, true);
 };
 
 const isSameLocalDay = (
@@ -200,7 +202,7 @@ export const formatSnapshotTime = (
   const created = new Date(createdAt);
   const current = new Date(now);
   if (isSameLocalDay(created, current, options.timeZone)) {
-    return clockFormatter(options).format(created);
+    return formatClock(created, options);
   }
   const sameYear =
     new Intl.DateTimeFormat("en-US", {
@@ -211,7 +213,7 @@ export const formatSnapshotTime = (
       year: "numeric",
       ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     }).format(current);
-  return shortDateTimeFormatter(options, !sameYear).format(created);
+  return formatDateAtClock(created, options, !sameYear);
 };
 
 /** Phrase used in the restored-version notice ("from 5 minutes ago"). */
@@ -234,14 +236,9 @@ export const formatSnapshotNoticeTime = (
   const created = new Date(createdAt);
   const current = new Date(now);
   if (isSameLocalDay(created, current, options.timeZone)) {
-    return `today at ${clockFormatter(options).format(created)}`;
+    return `today at ${formatClock(created, options)}`;
   }
-  const dateFormatter = new Intl.DateTimeFormat(options.locale, {
-    month: "short",
-    day: "numeric",
-    ...(options.timeZone ? { timeZone: options.timeZone } : {}),
-  });
-  return `${dateFormatter.format(created)} at ${clockFormatter(options).format(created)}`;
+  return formatDateAtClock(created, options, false);
 };
 
 export interface RestoredVersionNoticeInput {
