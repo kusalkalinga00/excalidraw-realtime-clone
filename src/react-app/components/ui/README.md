@@ -31,8 +31,9 @@ import { cn } from "@/lib/utils";
 Icons come from `lucide-react`. Toasts use `sonner` via
 `@/components/ui/sonner` (`Toaster`), mounted once in
 `src/react-app/routes/__root.tsx` with `position="bottom-center"` and bottom
-offsets (`16px` desktop, `64px` mobile) that clear Excalidraw's zoom, undo and
-toolbar controls. Tooltip requires a `TooltipProvider` above its usage.
+offsets (`16px` desktop, `64px` at ≤1080px including mobile) that clear
+Excalidraw's zoom, undo and toolbar controls. Tooltip requires a
+`TooltipProvider` above its usage.
 
 ## Adding more components
 
@@ -67,7 +68,7 @@ modals (tokens live in `:root` in `src/react-app/index.css`):
 | Excalidraw top/bottom bar UI | 4 | `--zIndex-layerUI` |
 | App loading overlay | 10 | `RoomLoading.tsx` (`z-10`) |
 | App comment placement / pins / presenter banner / HUD | 19–25 | `CommentsPanel.tsx` (`z-[19]`), `CommentPinsLayer.tsx` (`z-[21]`), `PresentationControls.tsx` (`z-[24]`), `ExcalidrawComponent.tsx` (`z-[25]`) |
-| App rename error / side panels / comment popovers | 30–40 | `RoomName.tsx` (`z-[30]`), `SidePanel.tsx` (`z-[35]`), `comments-popover.ts` (`z-40`) |
+| App rename error / side panels / comment popovers | 30–40 | `RoomName.tsx` (`z-[30]`), `SidePanel.tsx` (`z-[35]`, starts below the HUD strip), `comments-popover.ts` (`z-40`) |
 | App presentation control bar | 50 | `PresentationControls.tsx` (`z-50`) |
 | Excalidraw loading | 999 | `LoadingMessage` |
 | Excalidraw modal | 1000 | `--zIndex-modal` (Export image, Help, …) |
