@@ -26,11 +26,13 @@ import {
   formatSnapshotAbsoluteTime,
   formatSnapshotElementCount,
   formatSnapshotTime,
+  getHistoryFocusTarget,
   getSnapshotLabel,
   groupSnapshotsByDay,
   isPinnedSnapshot,
   mapHistoryError,
   validateSnapshotNameInput,
+  type HistoryFocusTarget,
 } from "../history-ui";
 import type { AccessRole } from "../room-access";
 import "./client-feedback.css";
@@ -413,6 +415,7 @@ const VersionHistoryPanel = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
+  const [focusRequestSeq, setFocusRequestSeq] = useState(0);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chipRef = useRef<HTMLButtonElement | null>(null);
@@ -424,8 +427,10 @@ const VersionHistoryPanel = ({
   const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
   const restoreConfirmRef = useRef<HTMLButtonElement | null>(null);
   const deleteConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const listRetryRef = useRef<HTMLButtonElement | null>(null);
 
   const mountedRef = useRef(true);
+  const pendingFocusRef = useRef<HistoryFocusTarget | null>(null);
   const openRef = useRef(open);
   const renamingRef = useRef(renaming);
   const busyActionRef = useRef<BusyAction>(busyAction);
@@ -457,6 +462,11 @@ const VersionHistoryPanel = ({
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  const requestFocus = useCallback((target: HistoryFocusTarget) => {
+    pendingFocusRef.current = target;
+    setFocusRequestSeq((seq) => seq + 1);
   }, []);
 
   const resetActionState = useCallback(() => {
@@ -492,7 +502,7 @@ const VersionHistoryPanel = ({
     setSaveStatus(null);
   }, [canManage, resetActionState]);
 
-  const loadList = useCallback(async () => {
+  const loadList = useCallback(async (): Promise<SnapshotSummary[] | null> => {
     const requestId = listRequestSeqRef.current + 1;
     listRequestSeqRef.current = requestId;
     setListLoading(true);
@@ -501,7 +511,7 @@ const VersionHistoryPanel = ({
         authToken: getCredentialRef.current()?.token ?? null,
       });
       if (requestId !== listRequestSeqRef.current) {
-        return;
+        return null;
       }
       setListLoading(false);
       setListError(null);
@@ -511,15 +521,17 @@ const VersionHistoryPanel = ({
         setSelectedId(null);
         resetActionState();
       }
+      return result;
     } catch (error) {
       if (requestId !== listRequestSeqRef.current) {
-        return;
+        return null;
       }
       if (error instanceof HistoryApiError && error.aborted) {
-        return;
+        return null;
       }
       setListLoading(false);
       setListError(mapHistoryError(error, "load"));
+      return null;
     }
   }, [roomId, resetActionState]);
 
@@ -553,8 +565,26 @@ const VersionHistoryPanel = ({
     setRenameDraft("");
     setRenameNameError(null);
     setRenameApiError(null);
-    requestAnimationFrame(() => renameButtonRef.current?.focus());
-  }, []);
+    requestFocus({ kind: "rename-button" });
+  }, [requestFocus]);
+
+  const handleRetryList = async () => {
+    const result = await loadList();
+    if (!mountedRef.current || !openRef.current) {
+      return;
+    }
+    requestFocus(
+      getHistoryFocusTarget(
+        result
+          ? {
+              action: "list-retry",
+              outcome: "success",
+              resultSnapshotIds: result.map((snapshot) => snapshot.id),
+            }
+          : { action: "list-retry", outcome: "error" }
+      )
+    );
+  };
 
   // Live updates: refetch while open; remember that the cached list is stale
   // when the panel is closed (it is refetched on the next open).
@@ -672,6 +702,75 @@ const VersionHistoryPanel = ({
     return () => cancelAnimationFrame(frame);
   }, [open, confirmingRestore, confirmingDelete, renaming]);
 
+  // Buttons that disable while an action is busy drop keyboard focus to
+  // <body>; after the action settles, move focus to the policy target from
+  // getHistoryFocusTarget, falling back to the name input or the dialog.
+  useEffect(() => {
+    if (!open) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    const target = pendingFocusRef.current;
+    if (!target) {
+      return;
+    }
+    const panel = dialogRef.current;
+    if (!panel) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    let element: HTMLElement | null = null;
+    switch (target.kind) {
+      case "snapshot-entry": {
+        const entries = panel.querySelectorAll<HTMLButtonElement>(
+          "button[data-snapshot-id]"
+        );
+        for (const entry of entries) {
+          if (entry.dataset.snapshotId === target.snapshotId) {
+            element = entry;
+            break;
+          }
+        }
+        break;
+      }
+      case "save-input":
+        element = saveInputRef.current;
+        break;
+      case "rename-input":
+        element = renameInputRef.current;
+        break;
+      case "restore-button":
+        element = restoreButtonRef.current;
+        break;
+      case "rename-button":
+        element = renameButtonRef.current;
+        break;
+      case "delete-button":
+        element = deleteButtonRef.current;
+        break;
+      case "list-retry":
+        element = listRetryRef.current;
+        break;
+    }
+    const destination = element ?? saveInputRef.current ?? panel;
+    if (destination.matches(":disabled")) {
+      // Wait for the busy action to finish re-enabling the control.
+      return;
+    }
+    pendingFocusRef.current = null;
+    destination.focus();
+  }, [
+    open,
+    focusRequestSeq,
+    busyAction,
+    snapshots,
+    confirmingRestore,
+    confirmingDelete,
+    renaming,
+    listLoading,
+    listError,
+  ]);
+
   const beginBusy = (action: Exclude<BusyAction, null>): boolean => {
     if (busyActionRef.current !== null) {
       return false;
@@ -740,11 +839,19 @@ const VersionHistoryPanel = ({
       ]);
       setSaveName("");
       setSaveStatus("Version saved.");
+      requestFocus(
+        getHistoryFocusTarget({
+          action: "save",
+          outcome: "success",
+          createdSnapshotId: created.id,
+        })
+      );
     } catch (error) {
       if (!mountedRef.current) {
         return;
       }
       setSaveError(mapHistoryError(error, "save"));
+      requestFocus(getHistoryFocusTarget({ action: "save", outcome: "error" }));
     } finally {
       endBusy();
     }
@@ -775,7 +882,7 @@ const VersionHistoryPanel = ({
       setRenameDraft("");
       setRenameNameError(null);
       setRenameApiError(null);
-      requestAnimationFrame(() => renameButtonRef.current?.focus());
+      requestFocus({ kind: "rename-button" });
       return;
     }
     if (!beginBusy("rename")) {
@@ -801,12 +908,17 @@ const VersionHistoryPanel = ({
       setRenaming(false);
       setRenameDraft("");
       setActionStatus("Version renamed.");
-      requestAnimationFrame(() => renameButtonRef.current?.focus());
+      requestFocus(
+        getHistoryFocusTarget({ action: "rename", outcome: "success" })
+      );
     } catch (error) {
       if (!mountedRef.current) {
         return;
       }
       setRenameApiError(mapHistoryError(error, "rename"));
+      requestFocus(
+        getHistoryFocusTarget({ action: "rename", outcome: "error" })
+      );
     } finally {
       endBusy();
     }
@@ -833,14 +945,18 @@ const VersionHistoryPanel = ({
         "Version restored. Your previous drawing was saved as a version."
       );
       void loadList();
-      requestAnimationFrame(() => restoreButtonRef.current?.focus());
+      requestFocus(
+        getHistoryFocusTarget({ action: "restore", outcome: "success" })
+      );
     } catch (error) {
       if (!mountedRef.current) {
         return;
       }
       setConfirmingRestore(false);
       setActionError(mapHistoryError(error, "restore"));
-      requestAnimationFrame(() => restoreButtonRef.current?.focus());
+      requestFocus(
+        getHistoryFocusTarget({ action: "restore", outcome: "error" })
+      );
     } finally {
       endBusy();
     }
@@ -850,6 +966,7 @@ const VersionHistoryPanel = ({
     if (!beginBusy("delete")) {
       return;
     }
+    const previousSnapshotIds = snapshots.map((snapshot) => snapshot.id);
     setActionError(null);
     setActionStatus(null);
     try {
@@ -865,13 +982,23 @@ const VersionHistoryPanel = ({
       setSelectedId((current) => (current === snapshotId ? null : current));
       resetActionState();
       setActionStatus("Version deleted.");
+      requestFocus(
+        getHistoryFocusTarget({
+          action: "delete",
+          outcome: "success",
+          previousSnapshotIds,
+          deletedSnapshotId: snapshotId,
+        })
+      );
     } catch (error) {
       if (!mountedRef.current) {
         return;
       }
       setConfirmingDelete(false);
       setActionError(mapHistoryError(error, "delete"));
-      requestAnimationFrame(() => deleteButtonRef.current?.focus());
+      requestFocus(
+        getHistoryFocusTarget({ action: "delete", outcome: "error" })
+      );
     } finally {
       endBusy();
     }
@@ -1043,11 +1170,12 @@ const VersionHistoryPanel = ({
                     {listError}
                   </p>
                   <button
+                    ref={listRetryRef}
                     type="button"
                     className="excal-client-history__button"
                     disabled={listLoading}
                     onClick={() => {
-                      void loadList();
+                      void handleRetryList();
                     }}
                   >
                     {listLoading ? "Loading…" : "Try again"}
@@ -1240,9 +1368,9 @@ const VersionHistoryPanel = ({
                                               disabled={isBusy}
                                               onClick={() => {
                                                 setConfirmingRestore(false);
-                                                requestAnimationFrame(() =>
-                                                  restoreButtonRef.current?.focus()
-                                                );
+                                                requestFocus({
+                                                  kind: "restore-button",
+                                                });
                                               }}
                                             >
                                               Cancel
@@ -1276,9 +1404,9 @@ const VersionHistoryPanel = ({
                                               disabled={isBusy}
                                               onClick={() => {
                                                 setConfirmingDelete(false);
-                                                requestAnimationFrame(() =>
-                                                  deleteButtonRef.current?.focus()
-                                                );
+                                                requestFocus({
+                                                  kind: "delete-button",
+                                                });
                                               }}
                                             >
                                               Cancel
