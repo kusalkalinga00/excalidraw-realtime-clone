@@ -9,6 +9,7 @@ import {
   type RecentRoom,
 } from "../recent-rooms";
 import { parseShareLinkInput, setStoredLinkToken } from "../link-tokens";
+import { roomRouteParams } from "../room-router";
 import BrandMark from "./BrandMark";
 import {
   formatRelativeTime,
@@ -18,15 +19,6 @@ import {
 import "./home.css";
 
 const MINUTE_MS = 60_000;
-
-/**
- * TanStack Router decodes `?`, `#`, and spaces inside built path params before
- * constructing the URL, so pre-encode the id; the router's room URL rewrite
- * (and `decodeRoomIdParam`) then round-trip it to the original room id.
- */
-const roomRouteParams = (roomId: string) => ({
-  drawId: encodeURIComponent(roomId),
-});
 
 const PlusIcon = () => (
   <svg
