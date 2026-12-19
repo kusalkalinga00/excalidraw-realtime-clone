@@ -8,9 +8,13 @@ export const ACCOUNT_ERROR_CODES = [
   "INVALID_LOGIN_TOKEN",
   "RATE_LIMITED",
   "ROOM_ALREADY_OWNED",
+  "ROOM_NOT_FOUND",
   "NOT_ROOM_OWNER",
   "INVALID_ROOM_ID",
   "EMAIL_SEND_FAILED",
+  "ORIGIN_NOT_ALLOWED",
+  "METHOD_NOT_ALLOWED",
+  "PERSISTENCE_FAILED",
 ] as const;
 
 export type AccountErrorCode = (typeof ACCOUNT_ERROR_CODES)[number];
@@ -25,9 +29,13 @@ export const ACCOUNT_ERROR_STATUS: Readonly<
   INVALID_LOGIN_TOKEN: 400,
   RATE_LIMITED: 429,
   ROOM_ALREADY_OWNED: 409,
+  ROOM_NOT_FOUND: 404,
   NOT_ROOM_OWNER: 403,
   INVALID_ROOM_ID: 400,
   EMAIL_SEND_FAILED: 502,
+  ORIGIN_NOT_ALLOWED: 403,
+  METHOD_NOT_ALLOWED: 405,
+  PERSISTENCE_FAILED: 500,
 };
 
 export const ACCOUNT_ERROR_CODE_SCHEMA = z.enum(ACCOUNT_ERROR_CODES);
@@ -54,10 +62,18 @@ export const MAGIC_LINK_IP_RATE_LIMIT = {
 export const AccountUserSchema = z.object({
   id: z.string().min(1),
   email: z.string().email(),
-  displayName: z.string().nullable(),
+  displayName: z.string().max(ACCOUNT_DISPLAY_NAME_MAX_LENGTH).nullable(),
   createdAt: z.number().finite().nonnegative(),
 });
 export type AccountUser = z.infer<typeof AccountUserSchema>;
+
+export const HealthResponseSchema = z.object({
+  status: z.string().min(1),
+  fileStorage: z.boolean().optional(),
+  // Older servers omit the flag; treat missing as "accounts disabled".
+  accounts: z.boolean().default(false),
+});
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
 
 export const DashboardRoomRoleSchema = z.enum(["owner", "member"]);
 export type DashboardRoomRole = z.infer<typeof DashboardRoomRoleSchema>;
@@ -90,7 +106,7 @@ export type MagicLinkRequestBody = z.infer<typeof MagicLinkRequestBodySchema>;
 
 export const MagicLinkResponseSchema = z.object({
   ok: z.literal(true),
-  devLink: z.string().optional(),
+  devLink: z.string().min(1).optional(),
 });
 export type MagicLinkResponse = z.infer<typeof MagicLinkResponseSchema>;
 

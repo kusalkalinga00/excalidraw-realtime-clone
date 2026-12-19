@@ -1,5 +1,22 @@
 import { z } from "zod";
 import {
+  ACCOUNT_ERROR_CODE_SCHEMA,
+  AccountUserSchema,
+  DashboardRoomResponseSchema,
+  DashboardRoomSchema,
+  DashboardRoomsResponseSchema,
+  HealthResponseSchema,
+  MagicLinkResponseSchema,
+  MeResponseSchema,
+  type AccountErrorCode,
+  type AccountUser,
+  type CreateDashboardRoomBody,
+  type DashboardRoom,
+  type HealthResponse,
+  type MagicLinkResponse,
+  type UpdateMeBody,
+} from "../types/account.schema";
+import {
   buildHealthUrl,
   buildLogoutUrl,
   buildMagicLinkUrl,
@@ -11,46 +28,21 @@ import {
 } from "./api-url";
 import { parseRetryAfterMs } from "./file-transfer";
 
-// The server owns the canonical schemas in `src/types/account.schema.ts`;
-// these local mirrors are kept in sync with the M4 accounts contract and will
-// be deduplicated after merge.
-export const AccountUserSchema = z.object({
-  id: z.string().min(1),
-  email: z.string().min(1),
-  displayName: z.string().max(64).nullable(),
-  createdAt: z.number().finite().nonnegative(),
-});
-export type AccountUser = z.infer<typeof AccountUserSchema>;
+// Re-export the canonical contract for existing client imports.
+export {
+  AccountUserSchema,
+  DashboardRoomSchema,
+  HealthResponseSchema,
+  MagicLinkResponseSchema,
+};
+export type { AccountUser, DashboardRoom, HealthResponse, MagicLinkResponse };
 
-export const DashboardRoomSchema = z.object({
-  roomId: z.string().min(1),
-  name: z.string().nullable(),
-  role: z.enum(["owner", "member"]),
-  createdAt: z.number().finite().nonnegative().nullable(),
-  lastOpenedAt: z.number().finite().nonnegative().nullable(),
-  pinned: z.boolean(),
-});
-export type DashboardRoom = z.infer<typeof DashboardRoomSchema>;
-
-export const HealthResponseSchema = z.object({
-  status: z.string().min(1),
-  fileStorage: z.boolean().optional(),
-  // Older servers omit the flag; treat missing as "accounts disabled".
-  accounts: z.boolean().default(false),
-});
-export type HealthResponse = z.infer<typeof HealthResponseSchema>;
-
-export const MagicLinkResponseSchema = z.object({
-  ok: z.literal(true),
-  devLink: z.string().min(1).optional(),
-});
-export type MagicLinkResponse = z.infer<typeof MagicLinkResponseSchema>;
-
-const MeResponseSchema = z.object({ user: AccountUserSchema });
-const DashboardRoomsResponseSchema = z.object({
-  rooms: z.array(DashboardRoomSchema),
-});
-const DashboardRoomResponseSchema = z.object({ room: DashboardRoomSchema });
+export type AccountApiErrorCode =
+  | AccountErrorCode
+  | "NETWORK_ERROR"
+  | "ABORTED"
+  | "INVALID_RESPONSE"
+  | `HTTP_${number}`;
 
 export class AccountApiError extends Error {
   readonly code: string;
@@ -139,10 +131,8 @@ const parseErrorResponse = async (
       : response.status === 401
         ? "UNAUTHENTICATED"
         : `HTTP_${response.status}`;
-  const code =
-    typeof record?.code === "string" && record.code.length > 0
-      ? record.code
-      : fallbackCode;
+  const parsedCode = ACCOUNT_ERROR_CODE_SCHEMA.safeParse(record?.code);
+  const code: string = parsedCode.success ? parsedCode.data : fallbackCode;
   const message =
     typeof record?.message === "string" && record.message.length > 0
       ? record.message
@@ -299,7 +289,7 @@ export const fetchMe = async (
 
 /** `PATCH /api/me` — update or clear the account display name. */
 export const updateMe = async (
-  input: { displayName: string | null },
+  input: UpdateMeBody,
   options: AccountRequestOptions = {}
 ): Promise<AccountUser> => {
   const body = await requestJson(
@@ -331,10 +321,10 @@ export const fetchDashboardRooms = async (
  * or claim an existing room id while signed in.
  */
 export const createDashboardRoom = async (
-  input: { roomId?: string; name?: string | null } = {},
+  input: CreateDashboardRoomBody = {},
   options: AccountRequestOptions = {}
 ): Promise<DashboardRoom> => {
-  const payload: { roomId?: string; name?: string | null } = {};
+  const payload: CreateDashboardRoomBody = {};
   if (typeof input.roomId === "string" && input.roomId.length > 0) {
     payload.roomId = input.roomId;
   }

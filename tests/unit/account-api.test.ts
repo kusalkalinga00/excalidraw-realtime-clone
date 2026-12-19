@@ -17,6 +17,11 @@ import {
   type AccountUser,
   type DashboardRoom,
 } from "../../src/react-app/account-api";
+import {
+  AccountUserSchema as SharedAccountUserSchema,
+  DashboardRoomSchema as SharedDashboardRoomSchema,
+  HealthResponseSchema as SharedHealthResponseSchema,
+} from "../../src/types/account.schema";
 
 const location = { protocol: "https:", host: "app.example.com" };
 
@@ -81,6 +86,12 @@ const catchAccountError = async (
 };
 
 describe("account schemas", () => {
+  test("reuses the shared server contract schemas", () => {
+    expect(AccountUserSchema).toBe(SharedAccountUserSchema);
+    expect(DashboardRoomSchema).toBe(SharedDashboardRoomSchema);
+    expect(HealthResponseSchema).toBe(SharedHealthResponseSchema);
+  });
+
   test("validates users, dashboard rooms, and health responses", () => {
     expect(AccountUserSchema.parse(USER)).toEqual(USER);
     expect(
@@ -436,6 +447,22 @@ describe("dashboard endpoints", () => {
       "Content-Type": "application/json",
     });
     expect(JSON.parse(String(requests[0].init.body))).toEqual({ pinned: false });
+
+    const missing = makeFetch(
+      () =>
+        new Response(
+          JSON.stringify({ code: "ROOM_NOT_FOUND", message: "Room not found" }),
+          { status: 404 }
+        )
+    );
+    const error = await catchAccountError(
+      pinDashboardRoom("room-gone", true, {
+        fetchImpl: missing.fetchImpl,
+        location,
+      })
+    );
+    expect(error.code).toBe("ROOM_NOT_FOUND");
+    expect(error.status).toBe(404);
   });
 
   test("DELETEs dashboard rooms and appends ?release=1 when releasing ownership", async () => {
