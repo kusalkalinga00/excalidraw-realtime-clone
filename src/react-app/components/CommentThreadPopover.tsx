@@ -1,6 +1,26 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import {
+  Check,
+  MoreHorizontal,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import {
   MAX_COMMENT_BODY_LENGTH,
   createCommentReply,
   deleteComment,
@@ -20,6 +40,7 @@ import {
   formatCommentExactTime,
   formatCommentIsoTime,
   formatCommentRelativeTime,
+  getAuthorInitial,
   isOwnComment,
   isThreadAuthor,
   mapCommentsError,
@@ -29,11 +50,11 @@ import {
 } from "../comments-ui";
 import type { AccessRole } from "../room-access";
 import {
+  commentPopoverClassName,
   popoverPositionStyle,
   trapTabKey,
   usePopoverPosition,
 } from "./comments-popover";
-import "./client-feedback.css";
 
 export interface CommentThreadPopoverProps {
   roomId: string;
@@ -120,6 +141,7 @@ const CommentThreadPopover = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const skipMenuFocusRestoreRef = useRef(false);
   const replyRef = useRef<HTMLTextAreaElement | null>(null);
   const editRef = useRef<HTMLTextAreaElement | null>(null);
   const mountedRef = useRef(true);
@@ -245,6 +267,13 @@ const CommentThreadPopover = ({
       ) {
         return;
       }
+      if (
+        target instanceof Element &&
+        (target.closest('[role="menu"]') ||
+          target.closest('[data-slot="dropdown-menu-content"]'))
+      ) {
+        return;
+      }
       if (busyRef.current !== null) {
         return;
       }
@@ -271,7 +300,7 @@ const CommentThreadPopover = ({
     }
   };
 
-  const focusActionButton = (action: string, commentId?: string) => {
+  const focusCommentMenuTrigger = (commentId: string) => {
     requestAnimationFrame(() => {
       if (!mountedRef.current) {
         return;
@@ -280,26 +309,44 @@ const CommentThreadPopover = ({
       if (!root) {
         return;
       }
-      const matches = Array.from(
-        root.querySelectorAll<HTMLElement>("[data-comment-action]")
-      ).filter(
-        (element) =>
-          element.getAttribute("data-comment-action") === action &&
-          (commentId === undefined ||
-            element.getAttribute("data-comment-id") === commentId)
+      const triggers = Array.from(
+        root.querySelectorAll<HTMLElement>("[data-comment-menu-trigger]")
       );
       const target =
-        matches.find(
-          (element) =>
-            !element.matches(":disabled") &&
-            element.getClientRects().length > 0
+        triggers.find(
+          (element) => element.dataset.commentMenuTrigger === commentId
         ) ?? root;
+      target.focus();
+    });
+  };
+
+  const focusThreadMenuTrigger = () => {
+    requestAnimationFrame(() => {
+      if (!mountedRef.current) {
+        return;
+      }
+      const root = popoverRef.current;
+      if (!root) {
+        return;
+      }
+      const target =
+        root.querySelector<HTMLElement>("[data-thread-menu-trigger]") ?? root;
       target.focus();
     });
   };
 
   const authToken = () => getCredentialRef.current()?.token ?? null;
   const isBusy = busyAction !== null;
+
+  // Radix returns focus to the menu trigger after its close animation. When a
+  // menu item opens an inline editor/confirm (or runs an async action whose
+  // effect owns focus), keep focus on that destination instead.
+  const handleMenuCloseAutoFocus = (event: Event) => {
+    if (skipMenuFocusRestoreRef.current) {
+      skipMenuFocusRestoreRef.current = false;
+      event.preventDefault();
+    }
+  };
 
   const submitReply = async () => {
     if (busyRef.current !== null) {
@@ -368,6 +415,7 @@ const CommentThreadPopover = ({
     if (busyRef.current !== null) {
       return;
     }
+    skipMenuFocusRestoreRef.current = true;
     setEditingId(comment.id);
     setEditDraft(comment.body);
     setEditError(null);
@@ -386,7 +434,7 @@ const CommentThreadPopover = ({
     setEditingId(null);
     setEditDraft("");
     setEditError(null);
-    focusActionButton("edit", commentId);
+    focusCommentMenuTrigger(commentId);
   };
 
   const submitEdit = async (comment: Comment) => {
@@ -420,7 +468,7 @@ const CommentThreadPopover = ({
       setEditingId(null);
       setEditDraft("");
       setStatusMessage("Comment updated.");
-      focusActionButton("edit", comment.id);
+      focusCommentMenuTrigger(comment.id);
     } catch (error) {
       if (!mountedRef.current) {
         return;
@@ -443,6 +491,7 @@ const CommentThreadPopover = ({
     if (busyRef.current !== null) {
       return;
     }
+    skipMenuFocusRestoreRef.current = true;
     setEditingId(null);
     setEditError(null);
     setConfirmDeleteThread(false);
@@ -459,7 +508,7 @@ const CommentThreadPopover = ({
     }
     setConfirmDeleteCommentId(null);
     setDeleteCommentError(null);
-    focusActionButton("delete", commentId);
+    focusCommentMenuTrigger(commentId);
   };
 
   const submitDeleteComment = async (comment: Comment) => {
@@ -509,6 +558,7 @@ const CommentThreadPopover = ({
   };
 
   const toggleResolved = async () => {
+    skipMenuFocusRestoreRef.current = true;
     const nextResolved = !thread.resolved;
     const action = nextResolved ? "resolve" : "reopen";
     if (!beginBusy(action)) {
@@ -531,7 +581,7 @@ const CommentThreadPopover = ({
       }
       onThreadUpdated(updated);
       setStatusMessage(nextResolved ? "Thread resolved." : "Thread reopened.");
-      focusActionButton("resolve");
+      focusThreadMenuTrigger();
     } catch (error) {
       if (!mountedRef.current) {
         return;
@@ -546,6 +596,7 @@ const CommentThreadPopover = ({
     if (busyRef.current !== null) {
       return;
     }
+    skipMenuFocusRestoreRef.current = true;
     setEditingId(null);
     setEditError(null);
     setConfirmDeleteCommentId(null);
@@ -562,7 +613,7 @@ const CommentThreadPopover = ({
     }
     setConfirmDeleteThread(false);
     setDeleteThreadError(null);
-    focusActionButton("delete-thread");
+    focusThreadMenuTrigger();
   };
 
   const submitDeleteThread = async () => {
@@ -631,7 +682,7 @@ const CommentThreadPopover = ({
   return (
     <div
       ref={popoverRef}
-      className="excal-client-comments__popover excal-client-comments__thread"
+      className={cn(commentPopoverClassName)}
       role="dialog"
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
@@ -642,21 +693,25 @@ const CommentThreadPopover = ({
       style={popoverPositionStyle(position)}
       onKeyDownCapture={handleKeyDownCapture}
     >
-      <div className="excal-client-comments__popover-head">
-        <div className="excal-client-comments__popover-head-text">
-          <h2 id={titleId} className="excal-client-comments__popover-title">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 id={titleId} className="text-sm leading-tight font-semibold">
             Comment thread
           </h2>
-          <p id={descriptionId} className="excal-client-comments__thread-meta">
-            <span
-              className={`excal-client-comments__badge${
-                thread.resolved
-                  ? " excal-client-comments__badge--resolved"
-                  : " excal-client-comments__badge--open"
-              }`}
+          <p
+            id={descriptionId}
+            className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11.5px] leading-relaxed text-muted-foreground wrap-anywhere"
+          >
+            <Badge
+              variant={thread.resolved ? "secondary" : "outline"}
+              className={cn(
+                "h-5 px-1.5 text-[10px] font-semibold",
+                !thread.resolved &&
+                  "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
+              )}
             >
               {thread.resolved ? "Resolved" : "Open"}
-            </span>
+            </Badge>
             <span>{` · ${formatCommentCount(thread.comments.length)}`}</span>
             {thread.resolved && thread.resolvedBy ? (
               <span>{` · by ${thread.resolvedBy}`}</span>
@@ -671,19 +726,86 @@ const CommentThreadPopover = ({
             ) : null}
           </p>
         </div>
-        <button
-          type="button"
-          className="excal-client-comments__icon-close"
-          aria-label="Close comment thread"
-          title="Close"
-          disabled={isBusy}
-          onClick={() => onClose()}
-        >
-          ×
-        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {allowResolve || allowDeleteThread ? (
+            <DropdownMenu
+              onOpenChange={(nextOpen) => {
+                if (nextOpen) {
+                  skipMenuFocusRestoreRef.current = false;
+                }
+              }}
+            >
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="-mt-1"
+                  data-thread-menu-trigger="true"
+                  aria-label="Thread actions"
+                  title="Thread actions"
+                  disabled={isBusy}
+                >
+                  <MoreHorizontal className="size-4" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="w-48 data-[state=closed]:animate-none"
+                onCloseAutoFocus={handleMenuCloseAutoFocus}
+              >
+                {allowResolve ? (
+                  <DropdownMenuItem
+                    data-comment-action="resolve"
+                    disabled={isBusy}
+                    onSelect={() => {
+                      void toggleResolved();
+                    }}
+                  >
+                    {thread.resolved ? (
+                      <RotateCcw className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Check className="size-4" aria-hidden="true" />
+                    )}
+                    {busyAction === "resolve"
+                      ? "Resolving…"
+                      : busyAction === "reopen"
+                        ? "Reopening…"
+                        : thread.resolved
+                          ? "Reopen thread"
+                          : "Resolve thread"}
+                  </DropdownMenuItem>
+                ) : null}
+                {allowDeleteThread ? (
+                  <DropdownMenuItem
+                    variant="destructive"
+                    data-comment-action="delete-thread"
+                    disabled={isBusy}
+                    onSelect={requestDeleteThread}
+                  >
+                    <Trash2 className="size-4" aria-hidden="true" />
+                    Delete thread
+                  </DropdownMenuItem>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="-mt-1 -mr-1 max-[640px]:size-10"
+            aria-label="Close comment thread"
+            title="Close"
+            disabled={isBusy}
+            onClick={() => onClose()}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
       </div>
 
-      <ul className="excal-client-comments__comment-list">
+      <ul className="flex flex-col gap-2">
         {thread.comments.map((comment, index) => {
           const own = isOwnComment(comment, identity);
           const allowEdit = canEditComment({ role, owner, isAuthor: own });
@@ -695,250 +817,263 @@ const CommentThreadPopover = ({
           return (
             <li
               key={comment.id}
-              className="excal-client-comments__comment"
+              className="rounded-lg border border-border/70 bg-muted/30 p-2.5"
               data-comment-id={comment.id}
             >
-              <div className="excal-client-comments__comment-head">
-                <span className="excal-client-comments__comment-author">
-                  {comment.author.name}
-                </span>
-                <span className="excal-client-comments__comment-time">
-                  <time
-                    dateTime={formatCommentIsoTime(comment.createdAt)}
-                    title={formatCommentExactTime(comment.createdAt)}
-                  >
-                    {formatCommentRelativeTime(comment.createdAt, now)}
-                  </time>
-                  {comment.editedAt !== null ? (
-                    <span
-                      className="excal-client-comments__edited"
-                      title={formatCommentExactTime(comment.editedAt)}
-                    >
-                      {" · edited"}
+              <div className="flex items-start gap-2">
+                <Avatar size="sm" className="mt-0.5">
+                  <AvatarFallback className="text-[10px] font-semibold">
+                    {getAuthorInitial(comment.author.name)}
+                  </AvatarFallback>
+                </Avatar>
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                    <span className="text-xs font-semibold wrap-anywhere">
+                      {comment.author.name}
                     </span>
-                  ) : null}
-                </span>
-              </div>
-
-              {editing ? (
-                <form
-                  className="excal-client-comments__form"
-                  onSubmit={(event) => handleEditSubmit(event, comment)}
-                  noValidate
-                >
-                  <label
-                    htmlFor={editId}
-                    className="excal-client-comments__label"
-                  >
-                    Edit comment
-                  </label>
-                  <textarea
-                    ref={editRef}
-                    id={editId}
-                    className="excal-client-comments__textarea"
-                    rows={3}
-                    value={editDraft}
-                    disabled={isBusy}
-                    aria-invalid={editError ? "true" : undefined}
-                    aria-describedby={`${editHintId}${
-                      editError ? ` ${editErrorId}` : ""
-                    }`}
-                    onChange={(event) => {
-                      setEditDraft(event.target.value);
-                      if (editError) {
-                        setEditError(null);
-                      }
-                    }}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "Enter" &&
-                        (event.metaKey || event.ctrlKey) &&
-                        !event.nativeEvent.isComposing
-                      ) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        void submitEdit(comment);
-                      }
-                    }}
-                  />
-                  <div className="excal-client-comments__field-meta">
-                    <span
-                      id={editHintId}
-                      className="excal-client-comments__hint"
-                    >
-                      Cmd/Ctrl+Enter to save
-                    </span>
-                    <span
-                      className={`excal-client-comments__char-count${
-                        editCount > MAX_COMMENT_BODY_LENGTH
-                          ? " excal-client-comments__char-count--over"
-                          : ""
-                      }`}
-                      aria-hidden="true"
-                    >
-                      {`${editCount} / ${MAX_COMMENT_BODY_LENGTH}`}
-                    </span>
-                  </div>
-                  {editError ? (
-                    <p
-                      id={editErrorId}
-                      className="excal-client-comments__error"
-                      role="alert"
-                    >
-                      {editError}
-                    </p>
-                  ) : null}
-                  <div className="excal-client-comments__actions">
-                    <button
-                      type="submit"
-                      className="excal-client-comments__button excal-client-comments__button--primary"
-                      disabled={isBusy}
-                    >
-                      {busyAction === "edit" ? "Saving…" : "Save"}
-                    </button>
-                    <button
-                      type="button"
-                      className="excal-client-comments__button"
-                      disabled={isBusy}
-                      onClick={() => cancelEdit(comment.id)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <>
-                  <p className="excal-client-comments__comment-body">
-                    {comment.body}
-                  </p>
-                  {allowEdit || allowDelete ? (
-                    <div className="excal-client-comments__comment-actions">
-                      {allowEdit ? (
-                        <button
-                          type="button"
-                          className="excal-client-comments__link-button"
-                          data-comment-action="edit"
-                          data-comment-id={comment.id}
-                          aria-label={`Edit comment by ${comment.author.name}`}
-                          disabled={isBusy}
-                          onClick={() => startEdit(comment)}
-                        >
-                          Edit
-                        </button>
+                    <span className="flex items-center gap-1 text-[11px] whitespace-nowrap text-muted-foreground">
+                      <time
+                        dateTime={formatCommentIsoTime(comment.createdAt)}
+                        title={formatCommentExactTime(comment.createdAt)}
+                      >
+                        {formatCommentRelativeTime(comment.createdAt, now)}
+                      </time>
+                      {comment.editedAt !== null ? (
+                        <span title={formatCommentExactTime(comment.editedAt)}>
+                          {" · edited"}
+                        </span>
                       ) : null}
-                      {allowDelete ? (
-                        <button
-                          type="button"
-                          className="excal-client-comments__link-button excal-client-comments__link-button--danger"
-                          data-comment-action="delete"
-                          data-comment-id={comment.id}
-                          aria-label={`Delete comment by ${comment.author.name}`}
-                          disabled={isBusy}
-                          onClick={() => requestDeleteComment(comment.id)}
-                        >
-                          Delete
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {confirmingDelete ? (
-                    <div className="excal-client-comments__confirm">
-                      <p className="excal-client-comments__confirm-text">
-                        {isFirst
-                          ? "Delete this comment? Deleting the first comment deletes the whole thread. This can't be undone."
-                          : "Delete this comment? This can't be undone."}
-                      </p>
-                      {deleteCommentError ? (
-                        <p
-                          className="excal-client-comments__error"
-                          role="alert"
-                        >
-                          {deleteCommentError}
-                        </p>
-                      ) : null}
-                      <div className="excal-client-comments__actions">
-                        <button
-                          type="button"
-                          className="excal-client-comments__button excal-client-comments__button--danger"
-                          data-comment-confirm-delete={comment.id}
-                          disabled={isBusy}
-                          onClick={() => {
-                            void submitDeleteComment(comment);
+                      {!editing && (allowEdit || allowDelete) ? (
+                        <DropdownMenu
+                          onOpenChange={(nextOpen) => {
+                            if (nextOpen) {
+                              skipMenuFocusRestoreRef.current = false;
+                            }
                           }}
                         >
-                          {busyAction === "delete-comment"
-                            ? "Deleting…"
-                            : isFirst
-                              ? "Delete thread"
-                              : "Delete comment"}
-                        </button>
-                        <button
-                          type="button"
-                          className="excal-client-comments__button"
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              className="-my-1 -mr-1 text-muted-foreground"
+                              data-comment-menu-trigger={comment.id}
+                              aria-label={`Actions for comment by ${comment.author.name}`}
+                              disabled={isBusy}
+                            >
+                              <MoreHorizontal
+                                className="size-3.5"
+                                aria-hidden="true"
+                              />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="w-40 data-[state=closed]:animate-none"
+                            onCloseAutoFocus={handleMenuCloseAutoFocus}
+                          >
+                            {allowEdit ? (
+                              <DropdownMenuItem
+                                data-comment-action="edit"
+                                data-comment-id={comment.id}
+                                aria-label={`Edit comment by ${comment.author.name}`}
+                                disabled={isBusy}
+                                onSelect={() => startEdit(comment)}
+                              >
+                                <Pencil className="size-4" aria-hidden="true" />
+                                Edit
+                              </DropdownMenuItem>
+                            ) : null}
+                            {allowDelete ? (
+                              <DropdownMenuItem
+                                variant="destructive"
+                                data-comment-action="delete"
+                                data-comment-id={comment.id}
+                                aria-label={`Delete comment by ${comment.author.name}`}
+                                disabled={isBusy}
+                                onSelect={() =>
+                                  requestDeleteComment(comment.id)
+                                }
+                              >
+                                <Trash2 className="size-4" aria-hidden="true" />
+                                Delete
+                              </DropdownMenuItem>
+                            ) : null}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      ) : null}
+                    </span>
+                  </div>
+
+                  {editing ? (
+                    <form
+                      className="flex min-w-0 flex-col gap-1.5"
+                      onSubmit={(event) => handleEditSubmit(event, comment)}
+                      noValidate
+                    >
+                      <Label
+                        htmlFor={editId}
+                        className="text-xs font-semibold"
+                      >
+                        Edit comment
+                      </Label>
+                      <Textarea
+                        ref={editRef}
+                        id={editId}
+                        className="min-h-16 resize-y"
+                        rows={3}
+                        value={editDraft}
+                        disabled={isBusy}
+                        aria-invalid={editError ? "true" : undefined}
+                        aria-describedby={`${editHintId}${
+                          editError ? ` ${editErrorId}` : ""
+                        }`}
+                        onChange={(event) => {
+                          setEditDraft(event.target.value);
+                          if (editError) {
+                            setEditError(null);
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (
+                            event.key === "Enter" &&
+                            (event.metaKey || event.ctrlKey) &&
+                            !event.nativeEvent.isComposing
+                          ) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            void submitEdit(comment);
+                          }
+                        }}
+                      />
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span
+                          id={editHintId}
+                          className="text-[11px] leading-snug text-muted-foreground"
+                        >
+                          Cmd/Ctrl+Enter to save
+                        </span>
+                        <span
+                          className={cn(
+                            "text-[11px] whitespace-nowrap",
+                            editCount > MAX_COMMENT_BODY_LENGTH
+                              ? "font-medium text-destructive"
+                              : "text-muted-foreground"
+                          )}
+                          aria-hidden="true"
+                        >
+                          {`${editCount} / ${MAX_COMMENT_BODY_LENGTH}`}
+                        </span>
+                      </div>
+                      {editError ? (
+                        <p
+                          id={editErrorId}
+                          className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                          role="alert"
+                        >
+                          {editError}
+                        </p>
+                      ) : null}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          className="max-[640px]:h-10"
                           disabled={isBusy}
-                          onClick={() => cancelDeleteComment(comment.id)}
+                        >
+                          {busyAction === "edit" ? "Saving…" : "Save"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="max-[640px]:h-10"
+                          disabled={isBusy}
+                          onClick={() => cancelEdit(comment.id)}
                         >
                           Cancel
-                        </button>
+                        </Button>
                       </div>
-                    </div>
-                  ) : null}
-                </>
-              )}
+                    </form>
+                  ) : (
+                    <>
+                      <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-foreground wrap-anywhere">
+                        {comment.body}
+                      </p>
+                      {confirmingDelete ? (
+                        <div className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-2.5">
+                          <p className="text-xs leading-relaxed font-medium text-destructive wrap-anywhere">
+                            {isFirst
+                              ? "Delete this comment? Deleting the first comment deletes the whole thread. This can't be undone."
+                              : "Delete this comment? This can't be undone."}
+                          </p>
+                          {deleteCommentError ? (
+                            <p
+                              className="text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                              role="alert"
+                            >
+                              {deleteCommentError}
+                            </p>
+                          ) : null}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              className="max-[640px]:h-10"
+                              data-comment-confirm-delete={comment.id}
+                              disabled={isBusy}
+                              onClick={() => {
+                                void submitDeleteComment(comment);
+                              }}
+                            >
+                              {busyAction === "delete-comment"
+                                ? "Deleting…"
+                                : isFirst
+                                  ? "Delete thread"
+                                  : "Delete comment"}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="max-[640px]:h-10"
+                              disabled={isBusy}
+                              onClick={() => cancelDeleteComment(comment.id)}
+                            >
+                              Cancel
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              </div>
             </li>
           );
         })}
       </ul>
 
-      {allowResolve || allowDeleteThread ? (
-        <div className="excal-client-comments__thread-actions">
-          {allowResolve ? (
-            <button
-              type="button"
-              className="excal-client-comments__button"
-              data-comment-action="resolve"
-              disabled={isBusy}
-              onClick={() => {
-                void toggleResolved();
-              }}
-            >
-              {busyAction === "resolve"
-                ? "Resolving…"
-                : busyAction === "reopen"
-                  ? "Reopening…"
-                  : thread.resolved
-                    ? "Reopen thread"
-                    : "Resolve thread"}
-            </button>
-          ) : null}
-          {allowDeleteThread ? (
-            <button
-              type="button"
-              className="excal-client-comments__button excal-client-comments__button--danger"
-              data-comment-action="delete-thread"
-              disabled={isBusy}
-              onClick={requestDeleteThread}
-            >
-              Delete thread
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
       {confirmDeleteThread ? (
-        <div className="excal-client-comments__confirm">
-          <p className="excal-client-comments__confirm-text">
+        <div className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-2.5">
+          <p className="text-xs leading-relaxed font-medium text-destructive wrap-anywhere">
             Delete this thread and all its comments? This can't be undone.
           </p>
           {deleteThreadError ? (
-            <p className="excal-client-comments__error" role="alert">
+            <p
+              className="text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+              role="alert"
+            >
               {deleteThreadError}
             </p>
           ) : null}
-          <div className="excal-client-comments__actions">
-            <button
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
               type="button"
-              className="excal-client-comments__button excal-client-comments__button--danger"
+              variant="destructive"
+              size="sm"
+              className="max-[640px]:h-10"
               data-comment-confirm-delete-thread="true"
               disabled={isBusy}
               onClick={() => {
@@ -946,42 +1081,50 @@ const CommentThreadPopover = ({
               }}
             >
               {busyAction === "delete-thread" ? "Deleting…" : "Delete thread"}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="excal-client-comments__button"
+              variant="outline"
+              size="sm"
+              className="max-[640px]:h-10"
               disabled={isBusy}
               onClick={cancelDeleteThread}
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}
 
       {actionError ? (
-        <p className="excal-client-comments__error" role="alert">
+        <p
+          className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+          role="alert"
+        >
           {actionError}
         </p>
       ) : null}
       {statusMessage ? (
-        <p className="excal-client-comments__status" role="status">
+        <p
+          className="text-xs leading-relaxed font-medium text-emerald-600 wrap-anywhere dark:text-emerald-400"
+          role="status"
+        >
           {statusMessage}
         </p>
       ) : null}
 
       <form
-        className="excal-client-comments__reply"
+        className="flex min-w-0 flex-col gap-1.5 border-t border-border pt-2.5"
         onSubmit={handleReplySubmit}
         noValidate
       >
-        <label htmlFor={replyId} className="excal-client-comments__label">
+        <Label htmlFor={replyId} className="text-xs font-semibold">
           Reply
-        </label>
-        <textarea
+        </Label>
+        <Textarea
           ref={replyRef}
           id={replyId}
-          className="excal-client-comments__textarea"
+          className="min-h-16 resize-y"
           rows={2}
           value={replyText}
           placeholder="Write a reply…"
@@ -1008,16 +1151,20 @@ const CommentThreadPopover = ({
             }
           }}
         />
-        <div className="excal-client-comments__field-meta">
-          <span id={replyHintId} className="excal-client-comments__hint">
+        <div className="flex items-baseline justify-between gap-2">
+          <span
+            id={replyHintId}
+            className="text-[11px] leading-snug text-muted-foreground"
+          >
             Cmd/Ctrl+Enter to send
           </span>
           <span
-            className={`excal-client-comments__char-count${
+            className={cn(
+              "text-[11px] whitespace-nowrap",
               countCommentCodePoints(replyText) > MAX_COMMENT_BODY_LENGTH
-                ? " excal-client-comments__char-count--over"
-                : ""
-            }`}
+                ? "font-medium text-destructive"
+                : "text-muted-foreground"
+            )}
             aria-hidden="true"
           >
             {`${countCommentCodePoints(replyText)} / ${MAX_COMMENT_BODY_LENGTH}`}
@@ -1026,20 +1173,21 @@ const CommentThreadPopover = ({
         {replyError ? (
           <p
             id={replyErrorId}
-            className="excal-client-comments__error"
+            className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
             role="alert"
           >
             {replyError}
           </p>
         ) : null}
-        <div className="excal-client-comments__actions">
-          <button
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
             type="submit"
-            className="excal-client-comments__button excal-client-comments__button--primary"
+            size="sm"
+            className="max-[640px]:h-10"
             disabled={isBusy}
           >
             {busyAction === "reply" ? "Replying…" : "Reply"}
-          </button>
+          </Button>
         </div>
       </form>
     </div>

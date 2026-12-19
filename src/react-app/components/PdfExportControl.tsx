@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useState } from "react";
 import { exportToCanvas } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { Button } from "@/components/ui/button";
 import type { PdfExportDialogExportOptions } from "./PdfExportDialog";
 import type { PdfExportProgress } from "../pdf/pdf-export";
 import {
@@ -108,15 +109,17 @@ const PdfExportControl = ({
 
   return (
     <>
-      <button
+      <Button
         type="button"
-        className="excal-client-slides__button excal-client-slides__export-pdf"
+        variant="outline"
+        size="sm"
+        className="max-sm:h-10"
         data-export-pdf="true"
         aria-haspopup="dialog"
         onClick={handleOpen}
       >
         Export PDF
-      </button>
+      </Button>
       {open ? (
         <Suspense fallback={null}>
           <PdfExportDialog
