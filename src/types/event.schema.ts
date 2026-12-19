@@ -12,11 +12,32 @@ export const PROTOCOL_LIMITS = {
 } as const;
 
 export const MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024;
+/** Maximum UTF-8 byte length of the persisted scene JSON (headroom under the 8 MB DO entry limit). */
+export const MAX_SCENE_BYTES = 6 * 1024 * 1024;
 export const MAX_FILE_REFS_PER_MESSAGE = 100;
 export const PASSPHRASE_MIN_LENGTH = 8;
 export const PASSPHRASE_MAX_LENGTH = 128;
 export const MAX_CONNECTIONS_PER_ROOM = 50;
 export const MAX_ROOM_NAME_LENGTH = 80;
+export const SHARE_LINK_TOKEN_BYTES = 32;
+export const WS_ERROR_CODES = [
+  "INVALID_JSON",
+  "INVALID_MESSAGE",
+  "UNKNOWN_MESSAGE_TYPE",
+  "INVALID_PAYLOAD",
+  "MESSAGE_TOO_LARGE",
+  "BINARY_NOT_SUPPORTED",
+  "PERSISTENCE_FAILED",
+  "READ_ONLY",
+  "INVALID_TOKEN",
+  "INVALID_PASSPHRASE",
+  "INVALID_LINK",
+  "LINK_REQUIRED",
+  "RATE_LIMITED",
+  "INVALID_FILE_REF",
+  "SCENE_TOO_LARGE",
+] as const;
+export type WsErrorCode = (typeof WS_ERROR_CODES)[number];
 export const WS_RATE_LIMIT = {
   // Sustained Scene sync throttle is 50ms (~20 elementChange/s = 100 tokens/s)
   // plus pointer throttling (~30/s = 30 tokens/s); 200/s refill leaves
@@ -184,10 +205,16 @@ export const ViewportEventSchema = z.object({
   }),
 });
 
-export const AuthMessageSchema = z.object({
-  type: z.literal("auth"),
-  token: z.string(),
-});
+export const AuthMessageSchema = z.union([
+  z.strictObject({
+    type: z.literal("auth"),
+    token: z.string(),
+  }),
+  z.strictObject({
+    type: z.literal("auth"),
+    linkToken: z.string(),
+  }),
+]);
 
 export type AuthMessage = z.infer<typeof AuthMessageSchema>;
 
@@ -230,6 +257,11 @@ export const ExcalidrawElementChangeSchema = z
     }
   );
 
+/** Error codes sent by the room Durable Object in `{ type: "error" }` frames. */
+export const SOCKET_ERROR_CODES = WS_ERROR_CODES;
+
+export type SocketErrorCode = WsErrorCode;
+
 export const ErrorMessageSchema = z.object({
   type: z.literal("error"),
   code: z.string().min(1),
@@ -237,11 +269,49 @@ export const ErrorMessageSchema = z.object({
   retryAfterMs: z.number().finite().nonnegative().optional(),
 });
 
+export const ShareLinkKindSchema = z.enum(["view", "edit"]);
+export type ShareLinkKind = z.infer<typeof ShareLinkKindSchema>;
+
+export const ViewAccessSchema = z.enum(["public", "link"]);
+export type ViewAccess = z.infer<typeof ViewAccessSchema>;
+
+export const ShareLinkInfoSchema = z.object({
+  active: z.boolean(),
+  createdAt: z.number().nullable(),
+});
+export type ShareLinkInfo = z.infer<typeof ShareLinkInfoSchema>;
+
+export const RoomLinksStateSchema = z.object({
+  viewAccess: ViewAccessSchema,
+  links: z.object({
+    view: ShareLinkInfoSchema,
+    edit: ShareLinkInfoSchema,
+  }),
+});
+export type RoomLinksState = z.infer<typeof RoomLinksStateSchema>;
+
+/** Server -> client room links/access notification. */
+export const RoomLinksMessageSchema = RoomLinksStateSchema.extend({
+  type: z.literal("links"),
+});
+export type RoomLinksMessage = z.infer<typeof RoomLinksMessageSchema>;
+
+export const SocketGrantSchema = z.enum([
+  "passphrase",
+  "edit-link",
+  "view-link",
+  "public",
+]);
+export type SocketGrantName = z.infer<typeof SocketGrantSchema>;
+
 /** Server -> client auth state notification. */
 export const AuthStateMessageSchema = z.object({
   type: z.literal("auth"),
   protected: z.boolean(),
   role: z.enum(["editor", "viewer"]),
+  viewAccess: ViewAccessSchema.optional(),
+  /** How the socket's current access was granted (auth replies/broadcasts). */
+  grant: SocketGrantSchema.optional(),
 });
 
 export type AuthStateMessage = z.infer<typeof AuthStateMessageSchema>;
@@ -285,6 +355,7 @@ export const ServerMessageSchema = z.union([
   ErrorMessageSchema,
   AuthStateMessageSchema,
   RoomMetaMessageSchema,
+  RoomLinksMessageSchema,
 ]);
 
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;

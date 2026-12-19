@@ -330,4 +330,39 @@ describe("socket attachment state", () => {
       })
     ).toBe(false);
   });
+
+  test("validates optional grant, token version, and auth deadline fields", () => {
+    const state = createSocketAttachmentState("editor", 2, 1000, "ip", {
+      grant: "edit-link",
+      grantVersion: 3,
+      authDeadlineAt: null,
+    });
+    expect(state.grant).toBe("edit-link");
+    expect(state.grantVersion).toBe(3);
+    expect(state.authDeadlineAt).toBeNull();
+    expect(isSocketAttachmentState(state)).toBe(true);
+    expect(
+      isSocketAttachmentState(
+        JSON.parse(JSON.stringify(state)) as unknown
+      )
+    ).toBe(true);
+
+    const pending = createSocketAttachmentState("viewer", 0, 1000, "ip", {
+      grant: null,
+      authDeadlineAt: 11_000,
+    });
+    expect(pending.grant).toBeNull();
+    expect(pending.authDeadlineAt).toBe(11_000);
+    expect(isSocketAttachmentState(pending)).toBe(true);
+
+    for (const bad of [
+      { ...state, grant: "owner" },
+      { ...state, grantVersion: -1 },
+      { ...state, grantVersion: "1" },
+      { ...state, authDeadlineAt: "soon" },
+      { ...state, authDeadlineAt: Number.POSITIVE_INFINITY },
+    ]) {
+      expect(isSocketAttachmentState(bad)).toBe(false);
+    }
+  });
 });

@@ -125,3 +125,37 @@ export const buildRoomFileUrl = (
     apiUrl,
     locationLike
   );
+
+export const buildRoomLinksUrl = (
+  roomId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/links`,
+    apiUrl,
+    locationLike
+  );
+
+export const buildRoomLinkKindUrl = (
+  roomId: string,
+  kind: "view" | "edit",
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/links/${encodeURIComponent(kind)}`,
+    apiUrl,
+    locationLike
+  );
+
+export const buildRoomAccessUrl = (
+  roomId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/access`,
+    apiUrl,
+    locationLike
+  );

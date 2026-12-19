@@ -6,7 +6,7 @@ import {
   useHandleLibrary,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
-import { useParams } from "@tanstack/react-router";
+import { useNavigate, useParams } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   BinaryFileData,
@@ -24,6 +24,7 @@ import {
   createAccessSuccessNotice,
   createBlockedFileNotice,
   createDownloadFailedNotice,
+  createSavedLinkInvalidNotice,
   createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
   createShareLinkCopiedNotice,
@@ -67,13 +68,42 @@ import {
   INITIAL_ROOM_ACCESS,
   canEditRoom,
   clearStoredAccessToken,
+  getRoomCredential,
   mapAccessErrorMessage,
   readStoredAccessToken,
   resolveServerAccess,
   validateNewPassphraseInput,
+  validateUnlockPassphraseInput,
   writeStoredAccessToken,
   type RoomAccessState,
 } from "../room-access";
+import {
+  consumeLinkFragment,
+  getCreatedRoomLinks,
+  getStoredLinkKind,
+  getStoredLinkToken,
+  parseLinkFragment,
+  parseShareLinkInput,
+  removeStoredLinkKind,
+  removeStoredLinkToken,
+  setStoredLinkKind,
+  setStoredLinkToken,
+  writeCreatedRoomLinks,
+  type CreatedRoomLinks,
+  type StoredLinkKind,
+} from "../link-tokens";
+import {
+  createRoomLink,
+  deleteRoomLink,
+  fetchRoomLinks,
+  updateRoomAccess,
+  type RoomLinksResponse,
+} from "../links-api";
+import {
+  mapShareLinksError,
+  reconcileCreatedLinkTokens,
+  shouldDropStoredLinkToken,
+} from "../share-links-ui";
 import { decodeRoomIdParam } from "../room-router";
 import { formatRoomTitle } from "../room-title";
 import { fetchRoomMeta, updateRoomMeta } from "../room-meta-api";
@@ -88,31 +118,41 @@ import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
 import DisplayNameControl from "./DisplayNameControl";
 import NoticeToasts from "./NoticeToasts";
+import PrivateRoomCard from "./PrivateRoomCard";
 import RoomLoading from "./RoomLoading";
 import RoomName from "./RoomName";
-import ShareButton from "./ShareButton";
+import ShareDialog, { type ShareActionResult } from "./ShareDialog";
 import {
   PointerEventSchema,
   type BufferEventType,
   type ExcalidrawElementChange,
   type FollowEvent,
   type PointerEvent,
+  type RoomLinksState,
   type RoomMeta,
   type ServerMessage,
+  type ShareLinkKind,
   type StoredFileRef,
   type SyncElement,
   type SyncFile,
+  type ViewAccess,
   type ViewportEvent,
 } from "../../types/event.schema";
 import {
   buildPostApplyBaseMap,
+  collectLiveReferencedFileIds,
+  createEmptyRejectedSceneChange,
   elementSignature,
+  hasRejectedSceneChange,
   isRetryableServerError,
   isSameFile,
   nextPersistenceRetryDelayMs,
   omitElementsReferencingFiles,
+  pruneRejectedSceneChange,
+  recordRejectedSceneChange,
   selectElementsToSend,
   selectFilesToSend,
+  type RejectedSceneChange,
 } from "../../types/scene";
 
 const SYNC_THROTTLE_MS = 50;
@@ -250,6 +290,7 @@ const ExcalidrawComponent = () => {
     from: "/excalidraw/$drawId",
   });
   const drawId = decodeRoomIdParam(drawIdParam);
+  const navigate = useNavigate();
 
   const [userId] = useState<string>(() => getTabUserId());
   const [displayName, setDisplayNameState] = useState<string | null>(() =>
@@ -268,8 +309,59 @@ const ExcalidrawComponent = () => {
   const [metaFetchKey, setMetaFetchKey] = useState(0);
   const [excalidrawAPI, setExcalidrawAPI] =
     useState<ExcalidrawImperativeAPI | null>(null);
+  const [initialLinkToken] = useState<string | null>(() => {
+    try {
+      const fragmentToken = parseLinkFragment(window.location.hash);
+      if (fragmentToken) {
+        return fragmentToken;
+      }
+    } catch {
+      // Ignore environments without window location; storage lookup still works.
+    }
+    return getStoredLinkToken(drawId);
+  });
   const [initialAccessToken] = useState<string | null>(() =>
     readStoredAccessToken(drawId)
+  );
+  const [initialStoredLinkKind] = useState<StoredLinkKind | null>(() =>
+    getStoredLinkKind(drawId)
+  );
+  const storedLinkKindRef = useRef<StoredLinkKind | null>(
+    initialStoredLinkKind
+  );
+  const [linkToken, setLinkTokenState] = useState<string | null>(
+    initialLinkToken
+  );
+  const linkTokenRef = useRef<string | null>(initialLinkToken);
+  const updateLinkToken = useCallback(
+    (token: string | null, kind?: StoredLinkKind) => {
+      linkTokenRef.current = token;
+      setLinkTokenState(token);
+      if (token) {
+        setStoredLinkToken(drawId, token);
+        if (kind) {
+          storedLinkKindRef.current = kind;
+          setStoredLinkKind(drawId, kind);
+        } else {
+          storedLinkKindRef.current = null;
+          removeStoredLinkKind(drawId);
+        }
+      } else {
+        storedLinkKindRef.current = null;
+        removeStoredLinkToken(drawId);
+      }
+    },
+    [drawId]
+  );
+  const rememberStoredLinkKind = useCallback(
+    (kind: StoredLinkKind) => {
+      if (storedLinkKindRef.current === kind) {
+        return;
+      }
+      storedLinkKindRef.current = kind;
+      setStoredLinkKind(drawId, kind);
+    },
+    [drawId]
   );
   const [access, setAccessState] = useState<RoomAccessState>(
     INITIAL_ROOM_ACCESS
@@ -281,6 +373,127 @@ const ExcalidrawComponent = () => {
   const forceReplaceNextSnapshotRef = useRef(false);
   const suppressNextAutoDowngradeRef = useRef(false);
   const requestSetupRef = useRef<() => boolean>(() => false);
+
+  const [linksState, setLinksState] = useState<RoomLinksState | null>(null);
+  const linksStateRef = useRef<RoomLinksState | null>(null);
+  const viewAccessRef = useRef<ViewAccess | null>(null);
+  const [createdLinks, setCreatedLinks] = useState<CreatedRoomLinks>(() =>
+    getCreatedRoomLinks(drawId)
+  );
+  const createdLinksRef = useRef<CreatedRoomLinks>(createdLinks);
+  const [linksLoadError, setLinksLoadError] = useState<string | null>(null);
+  const [linksLoading, setLinksLoading] = useState(false);
+  const linksRequestIdRef = useRef(0);
+
+  const [privateVisible, setPrivateVisible] = useState(false);
+  const [privateError, setPrivateError] = useState<string | null>(null);
+  const [privateBusy, setPrivateBusy] = useState(false);
+  const awaitingPrivateAuthRef = useRef<
+    { kind: "passphrase"; passphrase: string } | { kind: "link" } | null
+  >(null);
+  const lastAutoReconnectTokenRef = useRef<string | null>(null);
+  const stopSocketRef = useRef<((reason?: string) => void) | null>(null);
+  const reconnectSocketRef = useRef<(() => void) | null>(null);
+  const terminalReasonRef = useRef<string | null>(null);
+  const inFlightLinkMutationRef = useRef(false);
+
+  const persistCreatedLinks = useCallback(
+    (next: CreatedRoomLinks) => {
+      createdLinksRef.current = next;
+      setCreatedLinks(next);
+      writeCreatedRoomLinks(drawId, next);
+    },
+    [drawId]
+  );
+
+  const applyAuthViewAccess = useCallback((next: ViewAccess) => {
+    viewAccessRef.current = next;
+    const current = linksStateRef.current;
+    if (current && current.viewAccess !== next) {
+      const updated = { ...current, viewAccess: next };
+      linksStateRef.current = updated;
+      setLinksState(updated);
+    }
+  }, []);
+
+  const getCurrentLinkKind = useCallback((): StoredLinkKind | null => {
+    const token = linkTokenRef.current;
+    if (!token) {
+      return null;
+    }
+    const created = createdLinksRef.current;
+    if (created.view === token) {
+      return "view";
+    }
+    if (created.edit === token) {
+      return "edit";
+    }
+    return storedLinkKindRef.current;
+  }, []);
+
+  const applyLinksState = useCallback(
+    (next: RoomLinksState) => {
+      const previous = linksStateRef.current;
+      if (
+        linkTokenRef.current &&
+        shouldDropStoredLinkToken({
+          kind: getCurrentLinkKind(),
+          previous,
+          next,
+        })
+      ) {
+        updateLinkToken(null);
+      }
+      const reconciled = reconcileCreatedLinkTokens(
+        createdLinksRef.current,
+        previous,
+        next
+      );
+      if (
+        reconciled.view !== createdLinksRef.current.view ||
+        reconciled.edit !== createdLinksRef.current.edit
+      ) {
+        persistCreatedLinks(reconciled);
+      }
+      linksStateRef.current = next;
+      viewAccessRef.current = next.viewAccess;
+      setLinksState(next);
+    },
+    [getCurrentLinkKind, persistCreatedLinks, updateLinkToken]
+  );
+
+  const refreshLinks = useCallback(async (): Promise<RoomLinksState | null> => {
+    const requestId = linksRequestIdRef.current + 1;
+    linksRequestIdRef.current = requestId;
+    setLinksLoading(true);
+    const result = await fetchRoomLinks(drawId);
+    if (requestId !== linksRequestIdRef.current) {
+      return linksStateRef.current;
+    }
+    setLinksLoading(false);
+    if (result.ok) {
+      setLinksLoadError(null);
+      applyLinksState(result.state);
+      return result.state;
+    }
+    if (!result.aborted) {
+      setLinksLoadError(mapShareLinksError(result, "load"));
+    }
+    return null;
+  }, [drawId, applyLinksState]);
+
+  const getCredential = useCallback(
+    () => getRoomCredential(accessTokenRef.current, linkTokenRef.current),
+    []
+  );
+
+  useEffect(() => {
+    try {
+      consumeLinkFragment(drawId, window);
+    } catch {
+      // Ignore environments without window history.
+    }
+  }, [drawId]);
 
   const updateAccessState = useCallback((next: RoomAccessState) => {
     accessRef.current = next;
@@ -334,6 +547,9 @@ const ExcalidrawComponent = () => {
   const sentFileRefsRef = useRef<Map<string, StoredFileRef>>(new Map());
   const sentElementsRef = useRef<Map<string, string>>(new Map());
   const sentFilesRef = useRef<Map<string, SyncFile>>(new Map());
+  const rejectedSceneChangeRef = useRef<RejectedSceneChange>(
+    createEmptyRejectedSceneChange()
+  );
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistenceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -519,16 +735,47 @@ const ExcalidrawComponent = () => {
       validImageElements,
       uploadOmissionIds
     );
+    const liveReferencedFileIds = collectLiveReferencedFileIds(currentElements);
+    const hadRejectedChange = hasRejectedSceneChange(
+      rejectedSceneChangeRef.current
+    );
+    const rejectedChange = pruneRejectedSceneChange({
+      rejected: rejectedSceneChangeRef.current,
+      elements: currentElements,
+      files: rawCurrentFiles,
+      baseElements: baseElementsRef.current,
+      baseFiles: baseFilesRef.current,
+      baseFileRefs: baseFileRefsRef.current,
+    });
+    rejectedSceneChangeRef.current = rejectedChange;
 
     const elements = selectElementsToSend(
       currentElements,
       baseElementsRef.current,
       sentElementsRef.current
+    ).filter(
+      (element) =>
+        rejectedChange.elements.get(element.id) !== elementSignature(element)
     );
+    // Files may only accompany live elements selected in this outgoing change;
+    // this lets a changed/restored image resend its rejected file while a
+    // repeated onChange for an unchanged rejected payload stays blocked.
+    const selectedLiveFileIds = collectLiveReferencedFileIds(elements);
 
     const inlineFilesForSend: Record<string, SyncFile> = {};
     for (const [fileId, file] of Object.entries(partition.inline)) {
       if (baseFileRefsRef.current.has(fileId)) {
+        continue;
+      }
+      // Excalidraw retains image files for deleted elements (for undo);
+      // tombstone-only or orphaned files must not bloat the outgoing scene.
+      if (!liveReferencedFileIds.has(fileId)) {
+        continue;
+      }
+      if (
+        rejectedChange.files.has(fileId) &&
+        !selectedLiveFileIds.has(fileId)
+      ) {
         continue;
       }
       inlineFilesForSend[fileId] = file;
@@ -540,8 +787,16 @@ const ExcalidrawComponent = () => {
     );
     const fileList = Object.values(files);
 
+    const eligibleFileRefs = Array.from(
+      uploadedFileRefsRef.current.values()
+    ).filter(
+      (ref) =>
+        liveReferencedFileIds.has(ref.id) &&
+        (!rejectedChange.fileRefs.has(ref.id) ||
+          selectedLiveFileIds.has(ref.id))
+    );
     const fileRefs = selectFileRefsToSend(
-      uploadedFileRefsRef.current.values(),
+      eligibleFileRefs,
       baseFileRefsRef.current,
       sentFileRefsRef.current
     );
@@ -552,6 +807,11 @@ const ExcalidrawComponent = () => {
       fileList.length === 0 &&
       fileRefList.length === 0
     ) {
+      if (hadRejectedChange && !hasRejectedSceneChange(rejectedChange)) {
+        // The rejected content was removed (for example undoing the paste),
+        // so the local scene matches the server again.
+        clearRecoveredServerNotices();
+      }
       return;
     }
 
@@ -689,9 +949,7 @@ const ExcalidrawComponent = () => {
       task.attempt += 1;
       task.status = task.attempt > 1 ? "retrying" : "uploading";
       updateUploadNotice();
-      const authToken = accessRef.current.protected
-        ? accessTokenRef.current
-        : null;
+      const authToken = getCredential()?.token ?? null;
       const result = await uploadRoomFile(
         drawId,
         {
@@ -849,6 +1107,7 @@ const ExcalidrawComponent = () => {
         }
         const result = await downloadRoomFile(drawId, task.ref.id, {
           signal: task.controller.signal,
+          authToken: getCredential()?.token ?? null,
         });
         if (
           task.cancelled ||
@@ -963,6 +1222,7 @@ const ExcalidrawComponent = () => {
     sentFileRefsRef.current.clear();
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
+    rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
     pushNotice(createViewOnlyNotice());
     if (requestFreshSnapshot) {
       forceReplaceNextSnapshotRef.current = true;
@@ -971,6 +1231,7 @@ const ExcalidrawComponent = () => {
   };
 
   const applyRemoteSnapshot = (event: ExcalidrawElementChange) => {
+    lastAutoReconnectTokenRef.current = null;
     const api = apiRef.current;
     if (!api) {
       pendingSnapshotRef.current = event;
@@ -1043,6 +1304,7 @@ const ExcalidrawComponent = () => {
       sentFileRefsRef.current.clear();
       sentElementsRef.current.clear();
       sentFilesRef.current.clear();
+      rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
     } else {
       baseElementsRef.current = buildPostApplyBaseMap(
         remoteElements,
@@ -1266,8 +1528,40 @@ const ExcalidrawComponent = () => {
     });
   };
 
+  const resetRoomSessionForTerminal = () => {
+    hydratedRef.current = false;
+    setHydrated(false);
+    apiRef.current = null;
+    setExcalidrawAPI(null);
+    pendingSnapshotRef.current = null;
+    baseElementsRef.current = new Map();
+    baseFilesRef.current = new Map();
+    baseFileRefsRef.current = new Map();
+    uploadedFileRefsRef.current.clear();
+    sentFileRefsRef.current.clear();
+    sentElementsRef.current.clear();
+    sentFilesRef.current.clear();
+    rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
+    blockedFileWarningsRef.current.clear();
+    abortAllTransfersRef.current();
+    clearPersistenceRetry();
+    persistenceRetryAttemptRef.current = 0;
+    followersRef.current.clear();
+    followedUserIdRef.current = null;
+    if (viewportTimerRef.current !== null) {
+      clearTimeout(viewportTimerRef.current);
+      viewportTimerRef.current = null;
+    }
+    updateAccessState(INITIAL_ROOM_ACCESS);
+    clearAccessToken();
+    awaitingPrivateAuthRef.current = null;
+    autoAuthPendingRef.current = false;
+    forceReplaceNextSnapshotRef.current = false;
+    suppressNextAutoDowngradeRef.current = false;
+  };
+
   const handleSocketOpen = () => {
-    autoAuthPendingRef.current = Boolean(accessTokenRef.current);
+    autoAuthPendingRef.current = Boolean(getCredential());
     // Re-send any local changes that were not acknowledged before reconnect.
     sentElementsRef.current.clear();
     sentFilesRef.current.clear();
@@ -1296,6 +1590,45 @@ const ExcalidrawComponent = () => {
     } else if (event.type === "elementChange") {
       applyRemoteSnapshot(event);
     } else if (event.type === "auth") {
+      if (
+        event.grant &&
+        accessTokenRef.current === null &&
+        linkTokenRef.current !== null
+      ) {
+        if (event.grant === "view-link") {
+          rememberStoredLinkKind("view");
+        } else if (event.grant === "edit-link") {
+          rememberStoredLinkKind("edit");
+        } else if (
+          event.grant === "public" &&
+          autoAuthPendingRef.current
+        ) {
+          // The stored link was presented for auto-auth and the server fell
+          // back to public access, so the token is no longer accepted.
+          lastAutoReconnectTokenRef.current = null;
+          updateLinkToken(null);
+        }
+      }
+      if (event.viewAccess) {
+        applyAuthViewAccess(event.viewAccess);
+      }
+      const pendingPrivate = awaitingPrivateAuthRef.current;
+      if (pendingPrivate) {
+        awaitingPrivateAuthRef.current = null;
+        if (pendingPrivate.kind === "passphrase") {
+          if (event.protected) {
+            storeAccessToken(pendingPrivate.passphrase);
+          } else {
+            clearAccessToken();
+          }
+        }
+        lastAutoReconnectTokenRef.current = null;
+        setPrivateError(null);
+        setPrivateBusy(false);
+        setPrivateVisible(false);
+      } else {
+        lastAutoReconnectTokenRef.current = null;
+      }
       if (pendingMutationRef.current) {
         // Transient role broadcast during our own set/remove passphrase flow;
         // the mutation handler settles the final access state.
@@ -1313,9 +1646,80 @@ const ExcalidrawComponent = () => {
       } else {
         suppressNextAutoDowngradeRef.current = false;
       }
+    } else if (event.type === "links") {
+      setLinksLoadError(null);
+      applyLinksState({ viewAccess: event.viewAccess, links: event.links });
     } else if (event.type === "meta") {
       applyServerRoomMeta({ name: event.name, updatedAt: event.updatedAt });
     } else if (event.type === "error") {
+      const pendingPrivate = awaitingPrivateAuthRef.current;
+      if (pendingPrivate) {
+        if (
+          pendingPrivate.kind === "passphrase" &&
+          (event.code === "INVALID_TOKEN" ||
+            event.code === "INVALID_PASSPHRASE")
+        ) {
+          awaitingPrivateAuthRef.current = null;
+          accessTokenRef.current = null;
+          setPrivateBusy(false);
+          setPrivateError("That passphrase is incorrect.");
+          stopSocketRef.current?.("LINK_REQUIRED");
+          return;
+        }
+        if (pendingPrivate.kind === "link" && event.code === "INVALID_LINK") {
+          awaitingPrivateAuthRef.current = null;
+          updateLinkToken(null);
+          setPrivateBusy(false);
+          setPrivateError("That link isn't valid or has been reset.");
+          stopSocketRef.current?.("LINK_REQUIRED");
+          return;
+        }
+        if (event.code === "RATE_LIMITED") {
+          awaitingPrivateAuthRef.current = null;
+          if (pendingPrivate.kind === "passphrase") {
+            accessTokenRef.current = null;
+          }
+          autoAuthPendingRef.current = false;
+          setPrivateBusy(false);
+          setPrivateError(
+            mapAccessErrorMessage(
+              { code: event.code, retryAfterMs: event.retryAfterMs, status: 429 },
+              "unlock"
+            )
+          );
+          stopSocketRef.current?.("LINK_REQUIRED");
+          return;
+        }
+      }
+      if (event.code === "LINK_REQUIRED") {
+        if (awaitingPrivateAuthRef.current) {
+          awaitingPrivateAuthRef.current = null;
+          setPrivateBusy(false);
+          setPrivateError(
+            "That credential wasn't accepted. Check it and try again."
+          );
+        }
+        stopSocketRef.current?.("LINK_REQUIRED");
+        return;
+      }
+      if (
+        event.code === "INVALID_LINK" &&
+        autoAuthPendingRef.current &&
+        !pendingMutationRef.current
+      ) {
+        autoAuthPendingRef.current = false;
+        if (linkTokenRef.current) {
+          updateLinkToken(null);
+        }
+        lastAutoReconnectTokenRef.current = null;
+        setPrivateError(
+          "That link is no longer valid. Ask the owner for a new link."
+        );
+        if (viewAccessRef.current === "public") {
+          pushNotice(createSavedLinkInvalidNotice());
+        }
+        return;
+      }
       if (
         (event.code === "INVALID_TOKEN" ||
           event.code === "INVALID_PASSPHRASE") &&
@@ -1323,6 +1727,12 @@ const ExcalidrawComponent = () => {
         !pendingMutationRef.current
       ) {
         autoAuthPendingRef.current = false;
+        if (linkTokenRef.current) {
+          clearAccessToken();
+          lastAutoReconnectTokenRef.current = null;
+          reconnectSocketRef.current?.();
+          return;
+        }
         const wasEditor =
           accessRef.current.ready && accessRef.current.role === "editor";
         clearAccessToken();
@@ -1336,6 +1746,7 @@ const ExcalidrawComponent = () => {
           sentFileRefsRef.current.clear();
           sentElementsRef.current.clear();
           sentFilesRef.current.clear();
+          rejectedSceneChangeRef.current = createEmptyRejectedSceneChange();
         }
         return;
       }
@@ -1346,6 +1757,15 @@ const ExcalidrawComponent = () => {
       ) {
         autoAuthPendingRef.current = false;
         suppressNextAutoDowngradeRef.current = true;
+        // Do not auto-retry a rate-limited stored link in a loop; the gate
+        // keeps the token so a later visit can try again.
+        lastAutoReconnectTokenRef.current = linkTokenRef.current ?? null;
+        setPrivateError(
+          mapAccessErrorMessage(
+            { code: event.code, retryAfterMs: event.retryAfterMs, status: 429 },
+            "unlock"
+          )
+        );
         pushNotice(
           createServerErrorNotice("RATE_LIMITED", {
             retryAfterMs: event.retryAfterMs,
@@ -1359,16 +1779,33 @@ const ExcalidrawComponent = () => {
           retryAfterMs: event.retryAfterMs,
         })
       );
-      // The server rejected the last elementChange without applying it. Clear
-      // optimistic sent markers so changes can be retried instead of staying
-      // silently marked as sent forever. Transient persistence failures get
-      // an automatic backoff retry; validation failures wait for the next
-      // local change/reconnect.
-      sentElementsRef.current.clear();
-      sentFilesRef.current.clear();
-      sentFileRefsRef.current.clear();
-      if (isRetryableServerError(event.code)) {
-        schedulePersistenceRetry();
+      if (event.code === "SCENE_TOO_LARGE") {
+        // Remember the exact rejected payload so repeated onChange/sync
+        // triggers do not re-send it. A genuinely new local change (delete,
+        // edit, undo) has a different signature and is still sent.
+        rejectedSceneChangeRef.current = recordRejectedSceneChange(
+          rejectedSceneChangeRef.current,
+          sentElementsRef.current,
+          sentFilesRef.current,
+          sentFileRefsRef.current
+        );
+        sentElementsRef.current.clear();
+        sentFilesRef.current.clear();
+        sentFileRefsRef.current.clear();
+        clearPersistenceRetry();
+        persistenceRetryAttemptRef.current = 0;
+      } else {
+        // The server rejected the last elementChange without applying it.
+        // Clear optimistic sent markers so changes can be retried instead of
+        // staying silently marked as sent forever. Transient persistence
+        // failures get an automatic backoff retry; validation failures wait
+        // for the next local change/reconnect.
+        sentElementsRef.current.clear();
+        sentFilesRef.current.clear();
+        sentFileRefsRef.current.clear();
+        if (isRetryableServerError(event.code)) {
+          schedulePersistenceRetry();
+        }
       }
     }
   };
@@ -1378,14 +1815,65 @@ const ExcalidrawComponent = () => {
     connectionStatus,
     authenticate,
     requestSetup,
+    terminalReason,
+    reconnect,
+    stop,
   } = useBufferedWebSocket(drawId, handleMessage, {
     onOpen: handleSocketOpen,
     getAuthToken: () => accessTokenRef.current,
+    getLinkToken: () => linkTokenRef.current,
   });
+
+  stopSocketRef.current = stop;
+  reconnectSocketRef.current = reconnect;
+  terminalReasonRef.current = terminalReason;
 
   useEffect(() => {
     requestSetupRef.current = requestSetup;
   }, [requestSetup]);
+
+  useEffect(() => {
+    if (!terminalReason) {
+      return;
+    }
+    if (privateVisible) {
+      setPrivateBusy(false);
+      return;
+    }
+    if (inFlightLinkMutationRef.current) {
+      return;
+    }
+    const storedLink = linkTokenRef.current;
+    if (
+      storedLink &&
+      awaitingPrivateAuthRef.current === null &&
+      lastAutoReconnectTokenRef.current !== storedLink
+    ) {
+      // The socket lost access (for example the owner switched to link-only)
+      // but we already hold a link token for this room: reconnect with it
+      // once before falling back to the private-room gate.
+      lastAutoReconnectTokenRef.current = storedLink;
+      if (accessTokenRef.current) {
+        clearAccessToken();
+      }
+      reconnectSocketRef.current?.();
+      return;
+    }
+    lastAutoReconnectTokenRef.current = null;
+    resetRoomSessionForTerminal();
+    setPrivateVisible(true);
+    setPrivateBusy(false);
+    if (storedLink) {
+      setPrivateError(
+        (current) =>
+          current ??
+          "That link is no longer valid. Ask the owner for a new link."
+      );
+    }
+    // Only terminal transitions should trigger this; helper functions only
+    // touch refs/stable setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminalReason, privateVisible]);
 
   const handleUnlockAccess = async (
     passphrase: string
@@ -1393,12 +1881,23 @@ const ExcalidrawComponent = () => {
     const result = await authenticate(passphrase);
     if (result.ok) {
       autoAuthPendingRef.current = false;
+      if (result.viewAccess) {
+        applyAuthViewAccess(result.viewAccess);
+      }
       if (result.protected) {
         storeAccessToken(passphrase);
-        updateAccessState({ ready: true, protected: true, role: "editor" });
+        updateAccessState({
+          ready: true,
+          protected: true,
+          role: result.role,
+        });
       } else {
         clearAccessToken();
-        updateAccessState({ ready: true, protected: false, role: "editor" });
+        updateAccessState({
+          ready: true,
+          protected: false,
+          role: result.role,
+        });
       }
       scheduleSync();
       return { ok: true };
@@ -1425,7 +1924,7 @@ const ExcalidrawComponent = () => {
       return { ok: false, message: validation.message };
     }
     const wasProtected = accessRef.current.protected;
-    const currentToken = wasProtected ? accessTokenRef.current : null;
+    const currentToken = getCredential()?.token ?? null;
     if (wasProtected && !currentToken) {
       return {
         ok: false,
@@ -1478,9 +1977,16 @@ const ExcalidrawComponent = () => {
           ),
         };
       }
+      if (authResult.viewAccess) {
+        applyAuthViewAccess(authResult.viewAccess);
+      }
       if (authResult.protected) {
         storeAccessToken(validation.value);
-        updateAccessState({ ready: true, protected: true, role: "editor" });
+        updateAccessState({
+          ready: true,
+          protected: true,
+          role: authResult.role,
+        });
         pushNotice(
           createAccessSuccessNotice(
             wasProtected
@@ -1490,7 +1996,11 @@ const ExcalidrawComponent = () => {
         );
       } else {
         clearAccessToken();
-        updateAccessState({ ready: true, protected: false, role: "editor" });
+        updateAccessState({
+          ready: true,
+          protected: false,
+          role: authResult.role,
+        });
         pushNotice(createAccessSuccessNotice("Room is open to edit."));
       }
       return { ok: true };
@@ -1503,9 +2013,7 @@ const ExcalidrawComponent = () => {
   };
 
   const handleRemovePassphrase = async (): Promise<AccessDialogResult> => {
-    const currentToken = accessRef.current.protected
-      ? accessTokenRef.current
-      : null;
+    const currentToken = getCredential()?.token ?? null;
     if (accessRef.current.protected && !currentToken) {
       return {
         ok: false,
@@ -1646,21 +2154,40 @@ const ExcalidrawComponent = () => {
     }
     const controller = new AbortController();
     let active = true;
-    fetchRoomMeta(drawId, controller.signal)
-      .then((meta) => {
+    const load = async () => {
+      // Fetch the open links state first so link-only rooms without a
+      // credential never fire an unauthenticated (401) meta request.
+      const state = await refreshLinks();
+      if (!active) {
+        return;
+      }
+      const credential = getCredential();
+      if (!credential && (state?.viewAccess ?? "link") === "link") {
+        return;
+      }
+      if (!state && !credential) {
+        return;
+      }
+      try {
+        const meta = await fetchRoomMeta(
+          drawId,
+          controller.signal,
+          credential?.token ?? null
+        );
         if (active) {
           applyServerRoomMeta(meta);
         }
-      })
-      .catch(() => {
+      } catch {
         // Best-effort: aborts and network failures keep the current label
         // until a live meta broadcast or the next reconnect.
-      });
+      }
+    };
+    void load();
     return () => {
       active = false;
       controller.abort();
     };
-  }, [drawId, metaFetchKey, applyServerRoomMeta]);
+  }, [drawId, metaFetchKey, applyServerRoomMeta, getCredential, refreshLinks]);
 
   const roomName =
     pendingRoomName !== null ? pendingRoomName.name : roomMeta?.name ?? null;
@@ -1790,7 +2317,7 @@ const ExcalidrawComponent = () => {
     roomRenameIdRef.current = renameId;
     setPendingRoomName({ name: nextName });
     try {
-      const token = accessRef.current.protected ? accessTokenRef.current : null;
+      const token = getCredential()?.token ?? null;
       const saved = await updateRoomMeta(drawId, nextName, token);
       applyServerRoomMeta(saved);
       if (roomRenameIdRef.current === renameId) {
@@ -1805,7 +2332,251 @@ const ExcalidrawComponent = () => {
     }
   };
 
+  const handleCreateLink = async (
+    kind: ShareLinkKind
+  ): Promise<ShareActionResult> => {
+    const credential = getCredential();
+    const result = await createRoomLink(
+      drawId,
+      kind,
+      credential?.token ?? null
+    );
+    if (!result.ok) {
+      return { ok: false, message: mapShareLinksError(result, "create") };
+    }
+    applyLinksState(result.state);
+    persistCreatedLinks({ ...createdLinksRef.current, [kind]: result.token });
+    if (credential === null && linkTokenRef.current === null) {
+      // Creating an edit link makes management require an editor credential;
+      // keep the token as this browser's own credential so the owner can
+      // continue managing the room.
+      updateLinkToken(result.token, kind);
+    }
+    return { ok: true };
+  };
+
+  const handleRotateLink = async (
+    kind: ShareLinkKind
+  ): Promise<ShareActionResult> => {
+    const previousCached = createdLinksRef.current[kind] ?? null;
+    const credential = getCredential();
+    const ownTokenBefore =
+      previousCached !== null && linkTokenRef.current === previousCached;
+    const hadNoCredential =
+      credential === null && linkTokenRef.current === null;
+    inFlightLinkMutationRef.current = true;
+    let result: Awaited<ReturnType<typeof createRoomLink>>;
+    try {
+      result = await createRoomLink(
+        drawId,
+        kind,
+        credential?.token ?? null
+      );
+    } finally {
+      inFlightLinkMutationRef.current = false;
+    }
+    const terminalPending = terminalReasonRef.current !== null;
+    if (!result.ok) {
+      if (terminalPending) {
+        reconnectSocketRef.current?.();
+      }
+      return { ok: false, message: mapShareLinksError(result, "rotate") };
+    }
+    applyLinksState(result.state);
+    persistCreatedLinks({ ...createdLinksRef.current, [kind]: result.token });
+    if (ownTokenBefore) {
+      updateLinkToken(result.token, kind);
+    } else if (hadNoCredential) {
+      updateLinkToken(result.token, kind);
+    }
+    if (terminalPending || (ownTokenBefore && !accessTokenRef.current)) {
+      reconnectSocketRef.current?.();
+    }
+    return { ok: true };
+  };
+
+  const handleRevokeLink = async (
+    kind: ShareLinkKind
+  ): Promise<ShareActionResult> => {
+    const previousCached = createdLinksRef.current[kind] ?? null;
+    const credential = getCredential();
+    const ownTokenBefore =
+      previousCached !== null && linkTokenRef.current === previousCached;
+    inFlightLinkMutationRef.current = true;
+    let result: RoomLinksResponse;
+    try {
+      result = await deleteRoomLink(
+        drawId,
+        kind,
+        credential?.token ?? null
+      );
+    } finally {
+      inFlightLinkMutationRef.current = false;
+    }
+    const terminalPending = terminalReasonRef.current !== null;
+    if (!result.ok) {
+      if (terminalPending) {
+        reconnectSocketRef.current?.();
+      }
+      return { ok: false, message: mapShareLinksError(result, "revoke") };
+    }
+    applyLinksState(result.state);
+    const nextCreated = { ...createdLinksRef.current };
+    delete nextCreated[kind];
+    persistCreatedLinks(nextCreated);
+    if (ownTokenBefore) {
+      updateLinkToken(null);
+    }
+    if (terminalPending) {
+      reconnectSocketRef.current?.();
+    }
+    return { ok: true };
+  };
+
+  const handleSetViewAccess = async (
+    nextViewAccess: ViewAccess
+  ): Promise<ShareActionResult> => {
+    if (nextViewAccess === "public") {
+      const credential = getCredential();
+      inFlightLinkMutationRef.current = true;
+      let result: RoomLinksResponse;
+      try {
+        result = await updateRoomAccess(
+          drawId,
+          "public",
+          credential?.token ?? null
+        );
+      } finally {
+        inFlightLinkMutationRef.current = false;
+      }
+      const terminalPending = terminalReasonRef.current !== null;
+      if (!result.ok) {
+        if (terminalPending) {
+          reconnectSocketRef.current?.();
+        }
+        return { ok: false, message: mapShareLinksError(result, "access") };
+      }
+      applyLinksState(result.state);
+      if (terminalPending) {
+        reconnectSocketRef.current?.();
+      }
+      return { ok: true };
+    }
+
+    const credentialBefore = getCredential();
+    const needsOwnCredential = credentialBefore === null;
+    const currentLinks = linksStateRef.current;
+    let credentialToken = credentialBefore?.token ?? null;
+    inFlightLinkMutationRef.current = true;
+    let accessResult: RoomLinksResponse | null = null;
+    try {
+      let viewToken = createdLinksRef.current.view ?? null;
+      const shouldCreateViewLink =
+        !currentLinks?.links.view.active || (needsOwnCredential && !viewToken);
+      if (shouldCreateViewLink) {
+        const createResult = await createRoomLink(
+          drawId,
+          "view",
+          credentialToken
+        );
+        if (!createResult.ok) {
+          return {
+            ok: false,
+            message: mapShareLinksError(createResult, "create"),
+          };
+        }
+        viewToken = createResult.token;
+        applyLinksState(createResult.state);
+        persistCreatedLinks({
+          ...createdLinksRef.current,
+          view: createResult.token,
+        });
+        if (needsOwnCredential) {
+          updateLinkToken(createResult.token, "view");
+          credentialToken = createResult.token;
+        }
+      } else if (needsOwnCredential && viewToken) {
+        updateLinkToken(viewToken, "view");
+        credentialToken = viewToken;
+      }
+      accessResult = await updateRoomAccess(
+        drawId,
+        "link",
+        credentialToken
+      );
+    } finally {
+      inFlightLinkMutationRef.current = false;
+    }
+    const terminalPending = terminalReasonRef.current !== null;
+    if (!accessResult || !accessResult.ok) {
+      if (terminalPending) {
+        reconnectSocketRef.current?.();
+      }
+      return accessResult
+        ? { ok: false, message: mapShareLinksError(accessResult, "access") }
+        : { ok: false, message: "Couldn't update sharing settings. Try again." };
+    }
+    applyLinksState(accessResult.state);
+    if (terminalPending) {
+      reconnectSocketRef.current?.();
+    }
+    return { ok: true };
+  };
+
+  const handlePrivateSubmit = (rawInput: string) => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
+      setPrivateError("Enter a share link or passphrase.");
+      return;
+    }
+    setPrivateError(null);
+    const parsedLink = parseShareLinkInput(trimmed);
+    if (parsedLink) {
+      if (parsedLink.roomId && parsedLink.roomId !== drawId) {
+        setStoredLinkToken(parsedLink.roomId, parsedLink.token);
+        void navigate({
+          to: "/excalidraw/$drawId",
+          params: { drawId: encodeURIComponent(parsedLink.roomId) },
+        });
+        return;
+      }
+      if (accessTokenRef.current) {
+        clearAccessToken();
+      }
+      updateLinkToken(parsedLink.token);
+      awaitingPrivateAuthRef.current = { kind: "link" };
+      lastAutoReconnectTokenRef.current = parsedLink.token;
+      setPrivateBusy(true);
+      reconnectSocketRef.current?.();
+      return;
+    }
+    const validation = validateUnlockPassphraseInput(trimmed);
+    if (!validation.ok) {
+      setPrivateError(validation.message);
+      return;
+    }
+    accessTokenRef.current = validation.value;
+    awaitingPrivateAuthRef.current = {
+      kind: "passphrase",
+      passphrase: validation.value,
+    };
+    setPrivateBusy(true);
+    reconnectSocketRef.current?.();
+  };
+
   const canEdit = canEditRoom(access);
+  const hasCredential = Boolean(accessTokenRef.current || linkToken);
+
+  if (privateVisible) {
+    return (
+      <PrivateRoomCard
+        error={privateError}
+        busy={privateBusy}
+        onSubmit={handlePrivateSubmit}
+        onClearError={() => setPrivateError(null)}
+      />
+    );
+  }
 
   return (
     <div style={{ height: "100vh", width: "100%" }}>
@@ -1823,7 +2594,22 @@ const ExcalidrawComponent = () => {
           onRemovePassphrase={handleRemovePassphrase}
         />
         <DisplayNameControl userId={userId} displayName={displayName} />
-        <ShareButton
+        <ShareDialog
+          roomId={drawId}
+          access={access}
+          hasCredential={hasCredential}
+          ownLinkToken={linkToken}
+          linksState={linksState}
+          createdLinks={createdLinks}
+          linksLoading={linksLoading}
+          linksLoadError={linksLoadError}
+          onRefreshLinks={() => {
+            void refreshLinks();
+          }}
+          onCreateLink={handleCreateLink}
+          onRotateLink={handleRotateLink}
+          onRevokeLink={handleRevokeLink}
+          onSetViewAccess={handleSetViewAccess}
           onCopied={() => pushNotice(createShareLinkCopiedNotice())}
         />
       </div>

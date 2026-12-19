@@ -143,6 +143,13 @@ export const createSavedPassphraseInvalidNotice = (): ClientNotice => ({
   autoDismissMs: NOTICE_LIMITS.accessNoticeAutoDismissMs,
 });
 
+export const createSavedLinkInvalidNotice = (): ClientNotice => ({
+  id: "room-access:saved-link-invalid",
+  tone: "warning",
+  message: "Saved link is no longer valid. You are viewing as a guest.",
+  autoDismissMs: NOTICE_LIMITS.accessNoticeAutoDismissMs,
+});
+
 export const createViewOnlyNotice = (): ClientNotice => ({
   id: "room-access:view-only",
   tone: "warning",
@@ -187,6 +194,14 @@ export const createServerErrorNotice = (
       id: "server:persistence",
       tone: "warning",
       message: "Couldn't save your latest changes. Retrying automatically…",
+    };
+  }
+  if (code === "SCENE_TOO_LARGE") {
+    return {
+      id: "server:SCENE_TOO_LARGE",
+      tone: "warning",
+      message:
+        "This room is full (scene too large). Remove images or elements to keep syncing — your latest changes aren't saved.",
     };
   }
   if (code === "READ_ONLY") {

@@ -7,6 +7,7 @@ import {
   createBlockedFileNotice,
   createDownloadFailedNotice,
   createOversizedFileNotice,
+  createSavedLinkInvalidNotice,
   createSavedPassphraseInvalidNotice,
   createServerErrorNotice,
   createViewOnlyNotice,
@@ -74,6 +75,11 @@ describe("notice helpers", () => {
       tone: "warning",
       message: "You now have view-only access.",
     });
+    expect(createSavedLinkInvalidNotice()).toMatchObject({
+      id: "room-access:saved-link-invalid",
+      tone: "warning",
+    });
+    expect(createSavedLinkInvalidNotice().message).toContain("no longer valid");
     expect(createAccessSuccessNotice("Passphrase saved.")).toMatchObject({
       id: "room-access:success",
       tone: "success",
@@ -141,6 +147,18 @@ describe("notice helpers", () => {
     expect(first.message).toContain("Retrying");
     expect(first.autoDismissMs).toBeUndefined();
     expect(second).toEqual(first);
+  });
+
+  test("maps SCENE_TOO_LARGE to a persistent room-full warning", () => {
+    const notice = createServerErrorNotice("SCENE_TOO_LARGE");
+    expect(notice).toEqual({
+      id: "server:SCENE_TOO_LARGE",
+      tone: "warning",
+      message:
+        "This room is full (scene too large). Remove images or elements to keep syncing — your latest changes aren't saved.",
+    });
+    expect(notice.autoDismissMs).toBeUndefined();
+    expect(clearServerNotices([notice])).toEqual([]);
   });
 
   test("creates a concise alert for rejection errors", () => {

@@ -125,6 +125,18 @@ describe("updateRoomMeta", () => {
     await updateRoomMeta("room-1", "Board", null, controller.signal);
     expect(requests[0].init.signal).toBe(controller.signal);
   });
+
+  test("GET meta sends an optional bearer credential", async () => {
+    const requests = mockFetch(
+      () => new Response(JSON.stringify({ name: "Room", updatedAt: 3 }))
+    );
+    await fetchRoomMeta("room-1", undefined, "link-token");
+    expect(requests[0].init.headers).toEqual({
+      Authorization: "Bearer link-token",
+    });
+    await fetchRoomMeta("room-1", undefined, null);
+    expect(requests[1].init.headers).toBeUndefined();
+  });
 });
 
 describe("RoomMetaApiError mapping", () => {

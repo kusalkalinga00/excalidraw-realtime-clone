@@ -331,6 +331,19 @@ describe("room file HTTP client", () => {
     expect(success.requests[0].url).toBe(
       "https://app.example.com/api/rooms/r/files/file%2F1"
     );
+    expect(success.requests[0].init.headers).toBeUndefined();
+
+    const withCredential = makeFetch(
+      () => new Response(new Uint8Array([1]), { status: 200 })
+    );
+    await downloadRoomFile("r", "file-1", {
+      fetchImpl: withCredential.fetchImpl,
+      location,
+      authToken: "link-token",
+    });
+    expect(withCredential.requests[0].init.headers).toEqual({
+      Authorization: "Bearer link-token",
+    });
 
     const missing = makeFetch(
       () =>

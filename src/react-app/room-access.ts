@@ -24,6 +24,28 @@ export const INITIAL_ROOM_ACCESS: RoomAccessState = {
   role: "viewer",
 };
 
+export type RoomCredential = {
+  kind: "passphrase" | "link";
+  token: string;
+};
+
+/**
+ * Single credential resolver shared by WS auth and HTTP Bearer calls. A
+ * stored passphrase takes precedence over a stored share-link token.
+ */
+export const getRoomCredential = (
+  passphrase: string | null | undefined,
+  linkToken: string | null | undefined
+): RoomCredential | null => {
+  if (typeof passphrase === "string" && passphrase.length > 0) {
+    return { kind: "passphrase", token: passphrase };
+  }
+  if (typeof linkToken === "string" && linkToken.length > 0) {
+    return { kind: "link", token: linkToken };
+  }
+  return null;
+};
+
 export const canEditRoom = (state: RoomAccessState): boolean =>
   state.ready && state.role === "editor";
 

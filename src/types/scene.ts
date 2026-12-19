@@ -1,6 +1,8 @@
 import {
   BinaryFileSchema,
   ExcalidrawElementSchema,
+  getUtf8ByteLength,
+  MAX_SCENE_BYTES,
   PROTOCOL_LIMITS,
   StoredFileRefSchema,
   type StoredFileRef,
@@ -115,6 +117,24 @@ export const toPersistedScene = (snapshot: SceneSnapshot): PersistedScene => ({
   files: snapshot.files,
   fileRefs: snapshot.fileRefs ?? {},
 });
+
+/**
+ * UTF-8 byte length of the persisted scene JSON, matching what is written
+ * under the `"scene"` storage key.
+ */
+export const measurePersistedSceneBytes = (scene: SceneSnapshot): number =>
+  getUtf8ByteLength(JSON.stringify(toPersistedScene(scene)));
+
+/**
+ * Reject scene growth that would exceed the cap, but keep accepting changes
+ * that shrink or keep the size of an already over-cap room so users can
+ * recover by removing content.
+ */
+export const shouldRejectSceneGrowth = (
+  currentBytes: number,
+  nextBytes: number,
+  maxBytes: number = MAX_SCENE_BYTES
+): boolean => nextBytes > maxBytes && nextBytes > currentBytes;
 
 /**
  * Element conflict rule matching @excalidraw/excalidraw's reconcileElements:
@@ -444,6 +464,159 @@ export const selectElementsToSend = (
   }
 
   return result;
+};
+
+const getImageFileId = (element: SyncElement): string | null => {
+  const candidate = element as { type?: unknown; fileId?: unknown };
+  if (
+    candidate.type === "image" &&
+    typeof candidate.fileId === "string" &&
+    candidate.fileId.length > 0
+  ) {
+    return candidate.fileId;
+  }
+  return null;
+};
+
+/**
+ * File ids referenced by at least one live (non-deleted) image element.
+ * Excalidraw keeps files around for deleted elements (undo), so outgoing
+ * changes must not re-attach file payloads that are only used by tombstones.
+ */
+export const collectLiveReferencedFileIds = (
+  elements: readonly SyncElement[]
+): Set<string> => {
+  const ids = new Set<string>();
+  for (const element of elements) {
+    if (element.isDeleted) {
+      continue;
+    }
+    const fileId = getImageFileId(element);
+    if (fileId) {
+      ids.add(fileId);
+    }
+  }
+  return ids;
+};
+
+export interface RejectedSceneChange {
+  /** Element id -> signature of the rejected element payload. */
+  elements: Map<string, string>;
+  files: Map<string, SyncFile>;
+  fileRefs: Map<string, StoredFileRef>;
+}
+
+export const createEmptyRejectedSceneChange = (): RejectedSceneChange => ({
+  elements: new Map(),
+  files: new Map(),
+  fileRefs: new Map(),
+});
+
+export const hasRejectedSceneChange = (
+  rejected: RejectedSceneChange
+): boolean =>
+  rejected.elements.size > 0 ||
+  rejected.files.size > 0 ||
+  rejected.fileRefs.size > 0;
+
+/**
+ * Remember a payload the server rejected with SCENE_TOO_LARGE so the same
+ * local state is not re-sent automatically. Entries are accumulated because
+ * multiple in-flight frames may be rejected before a snapshot arrives.
+ */
+export const recordRejectedSceneChange = (
+  rejected: RejectedSceneChange,
+  sentElements: ReadonlyMap<string, string>,
+  sentFiles: ReadonlyMap<string, SyncFile>,
+  sentFileRefs: ReadonlyMap<string, StoredFileRef>
+): RejectedSceneChange => {
+  const next: RejectedSceneChange = {
+    elements: new Map(rejected.elements),
+    files: new Map(rejected.files),
+    fileRefs: new Map(rejected.fileRefs),
+  };
+  for (const [id, signature] of sentElements) {
+    next.elements.set(id, signature);
+  }
+  for (const [id, file] of sentFiles) {
+    next.files.set(id, file);
+  }
+  for (const [id, ref] of sentFileRefs) {
+    next.fileRefs.set(id, ref);
+  }
+  return next;
+};
+
+export interface PruneRejectedSceneChangeInput {
+  rejected: RejectedSceneChange;
+  elements: readonly SyncElement[];
+  files: Record<string, SyncFile> | readonly SyncFile[];
+  baseElements: ReadonlyMap<string, SyncElement>;
+  baseFiles: ReadonlyMap<string, SyncFile>;
+  baseFileRefs: ReadonlyMap<string, StoredFileRef>;
+}
+
+/**
+ * Keep only rejected entries that still match the local scene and are not
+ * confirmed by a canonical snapshot. Changed/deleted elements and files with
+ * no live element reference are released so a genuinely new local change can
+ * be sent.
+ */
+export const pruneRejectedSceneChange = ({
+  rejected,
+  elements,
+  files,
+  baseElements,
+  baseFiles,
+  baseFileRefs,
+}: PruneRejectedSceneChangeInput): RejectedSceneChange => {
+  const localElementsById = new Map(
+    elements.map((element) => [element.id, element])
+  );
+  const fileList = Array.isArray(files) ? files : Object.values(files);
+  const localFilesById = new Map(fileList.map((file) => [file.id, file]));
+  const liveReferencedFileIds = collectLiveReferencedFileIds(elements);
+  const next = createEmptyRejectedSceneChange();
+
+  for (const [id, signature] of rejected.elements) {
+    const local = localElementsById.get(id);
+    if (!local || elementSignature(local) !== signature) {
+      continue;
+    }
+    const base = baseElements.get(id);
+    if (base && elementSignature(base) === signature) {
+      continue;
+    }
+    next.elements.set(id, signature);
+  }
+
+  for (const [id, file] of rejected.files) {
+    if (!liveReferencedFileIds.has(id)) {
+      continue;
+    }
+    const local = localFilesById.get(id);
+    if (!local || !isSameFile(local, file)) {
+      continue;
+    }
+    const base = baseFiles.get(id);
+    if (base && isSameFile(base, file)) {
+      continue;
+    }
+    next.files.set(id, file);
+  }
+
+  for (const [id, ref] of rejected.fileRefs) {
+    if (!liveReferencedFileIds.has(id)) {
+      continue;
+    }
+    const base = baseFileRefs.get(id);
+    if (base && isSameFileRef(base, ref)) {
+      continue;
+    }
+    next.fileRefs.set(id, ref);
+  }
+
+  return next;
 };
 
 /**

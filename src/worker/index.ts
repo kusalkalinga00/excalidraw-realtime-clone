@@ -1,4 +1,9 @@
 import { Hono, type Context } from "hono";
+import {
+  buildCorsHeaders,
+  isOriginAllowed,
+  parseAllowedOrigins,
+} from "./cors";
 import { discardRequestBody, errorResponse, jsonResponse } from "./http";
 import { validateRoomId } from "./room-id";
 export { ExcalidrawWebSocketServer } from "./durable-object";
@@ -10,25 +15,52 @@ const getClientIp = (c: Context<{ Bindings: Env }>): string => {
   return headerIp && headerIp.length > 0 ? headerIp : "local";
 };
 
-const buildCorsHeaders = (origin: string | undefined): Record<string, string> => {
-  const allowOrigin = origin && origin !== "null" ? origin : "*";
-  return {
-    "Access-Control-Allow-Origin": allowOrigin,
-    "Access-Control-Allow-Methods": "GET,PUT,DELETE,HEAD,OPTIONS",
-    "Access-Control-Allow-Headers":
-      "Authorization, Content-Type, X-File-Created, X-File-Version",
-    "Access-Control-Max-Age": "86400",
-    ...(origin && origin !== "null" ? { Vary: "Origin" } : {}),
-  };
+const isWebSocketUpgrade = (c: Context<{ Bindings: Env }>): boolean =>
+  c.req.header("Upgrade")?.trim().toLowerCase() === "websocket";
+
+// The dev WebSocket bridge forwards upgrades with a placeholder URL host
+// (`http://localhost`), so use the Host header for the target origin there.
+const getRequestUrl = (
+  c: Context<{ Bindings: Env }>,
+  isUpgrade: boolean
+): string => {
+  if (!isUpgrade) {
+    return c.req.url;
+  }
+  const host = c.req.header("Host")?.trim();
+  if (!host) {
+    return c.req.url;
+  }
+  try {
+    const url = new URL(c.req.url);
+    if (url.host !== host) {
+      url.host = host;
+      return url.toString();
+    }
+  } catch {
+    // Fall back to the request URL if Host is malformed.
+  }
+  return c.req.url;
 };
 
 app.use("/api/*", async (c, next) => {
-  const corsHeaders = buildCorsHeaders(c.req.header("Origin"));
+  const origin = c.req.header("Origin");
+  const allowed = parseAllowedOrigins(c.env.ALLOWED_ORIGINS);
+  const isUpgrade = isWebSocketUpgrade(c);
+  const requestUrl = getRequestUrl(c, isUpgrade);
+  const originAllowed = isOriginAllowed(origin, requestUrl, allowed);
+  const corsHeaders = buildCorsHeaders(origin, requestUrl, allowed);
   if (c.req.method === "OPTIONS") {
+    if (!originAllowed) {
+      return errorResponse("ORIGIN_NOT_ALLOWED", "Origin not allowed", 403);
+    }
     return new Response(null, { status: 204, headers: corsHeaders });
   }
+  if (!originAllowed && isUpgrade) {
+    return errorResponse("ORIGIN_NOT_ALLOWED", "Origin not allowed", 403);
+  }
   await next();
-  if (c.res.status !== 101) {
+  if (c.res.status !== 101 && Object.keys(corsHeaders).length > 0) {
     const headers = new Headers(c.res.headers);
     for (const [key, value] of Object.entries(corsHeaders)) {
       headers.set(key, value);
@@ -98,6 +130,54 @@ app.all("/api/rooms/:roomId/meta", async (c) => {
     await discardRequestBody(c.req.raw);
     return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
       headers: { Allow: "GET, PUT" },
+    });
+  }
+  return forwardRequestToRoom(c, roomId.roomId);
+});
+
+app.all("/api/rooms/:roomId/links", async (c) => {
+  const roomId = validateRoomId(c.req.param("roomId"));
+  if (!roomId.ok) {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
+  }
+  const method = c.req.method.toUpperCase();
+  if (method !== "GET") {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+      headers: { Allow: "GET" },
+    });
+  }
+  return forwardRequestToRoom(c, roomId.roomId);
+});
+
+app.all("/api/rooms/:roomId/links/:kind", async (c) => {
+  const roomId = validateRoomId(c.req.param("roomId"));
+  if (!roomId.ok) {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
+  }
+  const method = c.req.method.toUpperCase();
+  if (method !== "POST" && method !== "DELETE") {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+      headers: { Allow: "POST, DELETE" },
+    });
+  }
+  return forwardRequestToRoom(c, roomId.roomId);
+});
+
+app.all("/api/rooms/:roomId/access", async (c) => {
+  const roomId = validateRoomId(c.req.param("roomId"));
+  if (!roomId.ok) {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("INVALID_ROOM_ID", roomId.error, 400);
+  }
+  const method = c.req.method.toUpperCase();
+  if (method !== "PUT") {
+    await discardRequestBody(c.req.raw);
+    return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+      headers: { Allow: "PUT" },
     });
   }
   return forwardRequestToRoom(c, roomId.roomId);
