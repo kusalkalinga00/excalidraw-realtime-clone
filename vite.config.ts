@@ -1,7 +1,12 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // Both optional features are opt-in and can be combined:
 // - ENABLE_R2=1 selects wrangler.r2.json (ROOM_FILES bucket binding).
@@ -22,6 +27,11 @@ const configPath =
         : undefined;
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "./src/react-app"),
+    },
+  },
   server: {
     // Let the Worker own /api/* CORS (including OPTIONS preflight) in dev.
     cors: false,
@@ -34,6 +44,7 @@ export default defineConfig({
       generatedRouteTree: "src/react-app/routeTree.gen.ts",
     }),
     react(),
+    tailwindcss(),
     cloudflare(configPath ? { configPath } : {}),
   ],
 });

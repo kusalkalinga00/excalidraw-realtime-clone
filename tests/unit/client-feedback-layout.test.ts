@@ -232,16 +232,28 @@ describe("client feedback overlay layout", () => {
     );
   });
 
-  test("private room gate card and input are touch-friendly", () => {
-    expect(ruleBody(".excal-private-room")).toContain(
-      "width: min(440px, 100%)"
+  test("private room gate uses a shadcn card, input and touch-friendly controls", () => {
+    const source = readFileSync(
+      new URL(
+        "../../src/react-app/components/PrivateRoomCard.tsx",
+        import.meta.url
+      ),
+      "utf8"
     );
-    const input = ruleBody(".excal-private-room__input");
-    expect(input).toContain("width: 100%");
-    expect(input).toContain("min-height: 44px");
-    expect(input).toContain("font: 400 16px");
-    expect(ruleBody(".excal-private-room__error")).toContain("border-radius");
-    expect(ruleBody(".excal-route-card__action:disabled")).toContain("opacity");
+    expect(source).toContain('from "@/components/ui/card"');
+    expect(source).toContain('from "@/components/ui/input"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain("max-w-[440px]");
+    expect(source).toContain("h-11 text-base md:text-sm");
+    expect(source).toContain("min-h-dvh items-center justify-center");
+    expect(source).toContain('role="alert"');
+    expect(source).toContain("This room is private");
+    expect(source).toContain("Paste a link that includes #link=… or enter the room passphrase.");
+    expect(source).toContain("disabled={busy}");
+    expect(source).toContain("Checking…");
+    expect(source).toContain("Open room");
+    expect(source).not.toContain("excal-private-room");
+    expect(source).not.toContain("client-feedback.css");
   });
 
   test("room name chip truncates, edits inline, and adapts on narrow viewports", () => {
@@ -536,40 +548,59 @@ describe("client feedback overlay layout", () => {
   });
 
   test("loading indicator is non-blocking, centered, and respects reduced motion", () => {
-    const overlay = ruleBody(".excal-client-loading");
-    expect(overlay).toContain("position: fixed");
-    expect(overlay).toContain("inset: 0");
-    expect(overlay).toContain("pointer-events: none");
-    expect(overlay).toContain("display: flex");
-    expect(overlay).toContain("align-items: center");
-    expect(overlay).toContain("justify-content: center");
-    expect(overlay).toContain("animation: excal-client-loading-in");
-    expect(overlay).not.toContain("pointer-events: auto");
-
-    const leaving = ruleBody(".excal-client-loading--leaving");
-    expect(leaving).toContain("animation: excal-client-loading-out");
-
-    expect(reducedMotionBlock).toContain(".excal-client-loading {");
-    expect(reducedMotionBlock).toContain(".excal-client-loading--leaving {");
-    expect(reducedMotionBlock).toContain(".excal-client-loading__spinner {");
+    const source = readFileSync(
+      new URL("../../src/react-app/components/RoomLoading.tsx", import.meta.url),
+      "utf8"
+    );
+    expect(source).toContain('role="status"');
+    expect(source).toContain('aria-live="polite"');
+    expect(source).toContain(
+      "pointer-events-none fixed inset-0 z-10 flex items-center justify-center"
+    );
+    expect(source).not.toContain("pointer-events-auto");
+    expect(source).toContain("animate-in fade-in-0");
+    expect(source).toContain("animate-out fade-out-0 fill-mode-forwards");
+    expect(source).toContain("duration-[180ms]");
+    expect(source).toContain("animate-spin");
+    expect(source).toContain("motion-reduce:animate-none");
+    expect(source).toContain(
+      'window.matchMedia("(prefers-reduced-motion: reduce)")'
+    );
+    expect(source).toContain("Loading room…");
+    expect(source).not.toContain("excal-client-loading");
+    expect(source).not.toContain("client-feedback.css");
   });
 
-  test("route message pages center a readable card with touch-friendly actions", () => {
-    const page = ruleBody(".excal-route-page");
-    expect(page).toContain("display: flex");
-    expect(page).toContain("align-items: center");
-    expect(page).toContain("justify-content: center");
-    expect(page).toContain("min-height: 100dvh");
-
-    const card = ruleBody(".excal-route-card");
-    expect(card).toContain("width: min(440px, 100%)");
-
-    const action = ruleBody(".excal-route-card__action");
-    expect(action).toContain("min-height: 40px");
-    expect(action).toContain("touch-action: manipulation");
-    expect(ruleBody(".excal-route-card__action:focus-visible")).toContain(
-      "outline"
+  test("route message pages center a shadcn card with touch-friendly actions", () => {
+    const message = readFileSync(
+      new URL("../../src/react-app/components/RouteMessage.tsx", import.meta.url),
+      "utf8"
     );
+    expect(message).toContain('from "@/components/ui/card"');
+    expect(message).toContain("flex min-h-dvh items-center justify-center");
+    expect(message).toContain("max-w-[440px]");
+    expect(message).not.toContain("excal-route-card");
+
+    const root = readFileSync(
+      new URL("../../src/react-app/routes/__root.tsx", import.meta.url),
+      "utf8"
+    );
+    expect(root).toContain('title="Page not found"');
+    expect(root).toContain('title="Something went wrong"');
+    expect(root).toContain('role="alert"');
+    expect(root).toContain("window.location.reload()");
+    expect(root).toContain("<Button");
+
+    const roomRoute = readFileSync(
+      new URL(
+        "../../src/react-app/routes/excalidraw/$drawId.tsx",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    expect(roomRoute).toContain('title="Invalid room link"');
+    expect(roomRoute).toContain("ROOM_ID_MAX_LENGTH");
+    expect(roomRoute).toContain("<Button");
   });
 
   test("hides the orphan Generate heading in the extra-tools menu", () => {

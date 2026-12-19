@@ -6,6 +6,10 @@
 		{ "path": "./tsconfig.worker.json" }
 	],
 	"compilerOptions": {
+		"baseUrl": ".",
+		"paths": {
+			"@/*": ["./src/react-app/*"]
+		},
 		"types": [
 			"./worker-configuration.d.ts",
 			"node"

@@ -1,7 +1,16 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
-import "./client-feedback.css";
+import { LockKeyhole } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 export interface PrivateRoomCardProps {
   error: string | null;
@@ -46,59 +55,77 @@ const PrivateRoomCard = ({
   };
 
   return (
-    <main className="excal-route-page">
-      <div className="excal-route-card excal-private-room">
-        <h1 className="excal-route-card__title">This room is private</h1>
-        <p className="excal-route-card__description">
-          Ask the owner for a link to open it.
-        </p>
-        <form className="excal-private-room__form" onSubmit={handleSubmit} noValidate>
-          <label className="excal-private-room__label" htmlFor={inputId}>
-            Share link or passphrase
-          </label>
-          <input
-            ref={inputRef}
-            id={inputId}
-            className="excal-private-room__input"
-            type="text"
-            value={value}
-            onChange={(event) => {
-              setValue(event.target.value);
-              if (error) {
-                onClearError?.();
-              }
-            }}
-            placeholder="Paste a share link or passphrase"
-            autoComplete="off"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            disabled={busy}
-            aria-invalid={error ? "true" : undefined}
-            aria-describedby={`${hintId}${error ? ` ${errorId}` : ""}`}
-          />
-          <p id={hintId} className="excal-private-room__hint">
-            Paste a link that includes #link=… or enter the room passphrase.
-          </p>
-          {error ? (
-            <p id={errorId} className="excal-private-room__error" role="alert">
-              {error}
-            </p>
-          ) : null}
-          <div className="excal-route-card__actions">
-            <button
-              type="submit"
-              className="excal-route-card__action excal-route-card__action--primary"
-              disabled={busy}
-            >
-              {busy ? "Checking…" : "Open room"}
-            </button>
-            <Link to="/" className="excal-route-card__action">
-              Go home
-            </Link>
+    <main className="flex min-h-dvh items-center justify-center bg-gradient-to-b from-muted/50 via-background to-background p-4 sm:p-6">
+      <Card className="w-full max-w-[440px]">
+        <CardHeader className="gap-2">
+          <div className="flex items-center gap-2">
+            <LockKeyhole
+              className="size-5 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">
+              This room is private
+            </h1>
           </div>
-        </form>
-      </div>
+          <CardDescription className="text-sm leading-relaxed">
+            Ask the owner for a link to open it.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            className="flex flex-col gap-2"
+            onSubmit={handleSubmit}
+            noValidate
+          >
+            <Label htmlFor={inputId}>Share link or passphrase</Label>
+            <Input
+              ref={inputRef}
+              id={inputId}
+              className="h-11 text-base md:text-sm"
+              type="text"
+              value={value}
+              onChange={(event) => {
+                setValue(event.target.value);
+                if (error) {
+                  onClearError?.();
+                }
+              }}
+              placeholder="Paste a share link or passphrase"
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              disabled={busy}
+              aria-invalid={error ? "true" : undefined}
+              aria-describedby={`${hintId}${error ? ` ${errorId}` : ""}`}
+            />
+            <p id={hintId} className="text-xs leading-relaxed text-muted-foreground">
+              Paste a link that includes #link=… or enter the room passphrase.
+            </p>
+            {error ? (
+              <p
+                id={errorId}
+                className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive"
+                role="alert"
+              >
+                {error}
+              </p>
+            ) : null}
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button
+                type="submit"
+                className="h-10 flex-1 sm:flex-none"
+                disabled={busy}
+              >
+                {busy ? "Checking…" : "Open room"}
+              </Button>
+              <Button asChild variant="outline" className="h-10 flex-1 sm:flex-none">
+                <Link to="/">Go home</Link>
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
     </main>
   );
 };

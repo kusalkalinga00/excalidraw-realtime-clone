@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
+import { ArrowLeft } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useAccount } from "../account-context";
 import { AccountApiError, requestMagicLink } from "../account-api";
 import {
@@ -10,8 +21,6 @@ import {
   validateEmailInput,
 } from "../account-ui";
 import BrandMark from "./BrandMark";
-import "./home.css";
-import "./account.css";
 
 export interface LoginPageProps {
   /** Sanitized same-origin path to continue to after sign-in. */
@@ -22,7 +31,7 @@ export interface LoginPageProps {
 
 const GoogleMark = () => (
   <svg
-    className="account-google-mark"
+    className="size-5 shrink-0"
     viewBox="0 0 48 48"
     width="20"
     height="20"
@@ -191,205 +200,274 @@ const LoginPage = ({ next, error = null }: LoginPageProps) => {
       : submitError;
 
   return (
-    <main className="home-page">
-      <div className="account-auth-shell">
-        <header className="home-topbar">
-          <Link to="/" className="account-brand-link">
+    <main className="min-h-dvh bg-gradient-to-b from-muted/50 via-background to-background px-4 py-6 sm:px-6 sm:py-10">
+      <div className="mx-auto flex w-full max-w-md flex-col gap-6">
+        <header className="flex items-center">
+          <Link
+            to="/"
+            className="flex min-w-0 items-center gap-2.5 font-semibold tracking-tight"
+          >
             <BrandMark />
-            <span className="home-brand-name">Realtime whiteboard</span>
+            <span className="truncate text-[15px]">Realtime whiteboard</span>
           </Link>
         </header>
 
         {status === "loading" ? (
-          <section
-            className="home-panel account-auth-card"
-            aria-busy="true"
-            aria-label="Checking your session"
-          >
-            <p className="account-inline-hint">Checking your session…</p>
+          <section aria-busy="true" aria-label="Checking your session">
+            <Card>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">
+                  Checking your session…
+                </p>
+              </CardContent>
+            </Card>
           </section>
         ) : !enabled ? (
-          <section
-            className="home-panel account-auth-card"
-            aria-labelledby="login-disabled-title"
-          >
-            <h1 id="login-disabled-title" className="account-auth-title">
-              Accounts aren&apos;t enabled on this server
-            </h1>
-            <p className="account-auth-copy">
-              This server is running in anonymous mode. You can still create
-              and join rooms without an account.
-            </p>
-            <div className="account-actions-row">
-              <Link to="/" className="home-button home-button--primary">
-                Go to home
-              </Link>
-            </div>
+          <section aria-labelledby="login-disabled-title">
+            <Card>
+              <CardHeader className="gap-2">
+                <h1
+                  id="login-disabled-title"
+                  className="text-2xl font-semibold tracking-tight"
+                >
+                  Accounts aren&apos;t enabled on this server
+                </h1>
+                <CardDescription className="text-[15px] leading-relaxed">
+                  This server is running in anonymous mode. You can still create
+                  and join rooms without an account.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Button asChild className="h-11 w-full">
+                  <Link to="/">Go to home</Link>
+                </Button>
+              </CardContent>
+            </Card>
           </section>
         ) : status === "signed-in" ? (
-          <section
-            className="home-panel account-auth-card"
-            aria-busy="true"
-            aria-label="Redirecting"
-          >
-            <p className="account-inline-hint">Taking you to your rooms…</p>
+          <section aria-busy="true" aria-label="Redirecting">
+            <Card>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">
+                  Taking you to your rooms…
+                </p>
+              </CardContent>
+            </Card>
           </section>
         ) : sentTo !== null ? (
-          <section
-            className="home-panel account-auth-card"
-            aria-labelledby="login-sent-title"
-          >
-            <h1 id="login-sent-title" className="account-auth-title">
-              Check your email
-            </h1>
-            <p className="account-auth-copy" role="status">
-              Check your email — we sent a sign-in link to{" "}
-              <strong>{sentTo}</strong>.
-            </p>
-            <p className="account-inline-hint">
-              The link expires in 15 minutes and can only be used once.
-            </p>
-            {devLink ? (
-              <p className="account-devlink">
-                Dev server:{" "}
-                <a href={devLink}>Open sign-in link</a>
-              </p>
-            ) : null}
-            <div className="account-actions-row">
-              <button
-                type="button"
-                className="home-button home-button--secondary"
-                onClick={handleUseDifferentEmail}
-              >
-                Use a different email
-              </button>
-            </div>
-            <Link to="/" className="account-back-link">
-              <span aria-hidden="true">←</span> Back to home
-            </Link>
+          <section aria-labelledby="login-sent-title">
+            <Card>
+              <CardHeader className="gap-2">
+                <h1
+                  id="login-sent-title"
+                  className="text-2xl font-semibold tracking-tight"
+                >
+                  Check your email
+                </h1>
+                <p
+                  className="text-[15px] leading-relaxed text-muted-foreground"
+                  role="status"
+                >
+                  Check your email — we sent a sign-in link to{" "}
+                  <strong className="font-semibold text-foreground wrap-anywhere">
+                    {sentTo}
+                  </strong>
+                  .
+                </p>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <p className="text-sm text-muted-foreground">
+                  The link expires in 15 minutes and can only be used once.
+                </p>
+                {devLink ? (
+                  <p className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2.5 text-sm text-muted-foreground">
+                    Dev server:{" "}
+                    <a
+                      href={devLink}
+                      className="font-semibold text-primary underline-offset-4 wrap-anywhere hover:underline"
+                    >
+                      Open sign-in link
+                    </a>
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="h-10"
+                    onClick={handleUseDifferentEmail}
+                  >
+                    Use a different email
+                  </Button>
+                </div>
+                <Button
+                  asChild
+                  variant="link"
+                  className="h-auto self-start p-0 text-sm font-medium text-muted-foreground hover:text-foreground"
+                >
+                  <Link to="/">
+                    <ArrowLeft className="size-4" aria-hidden="true" />
+                    Back to home
+                  </Link>
+                </Button>
+              </CardContent>
+            </Card>
           </section>
         ) : unconfigured ? (
-          <section
-            className="home-panel account-auth-card"
-            aria-labelledby="login-unconfigured-title"
-          >
-            <h1 id="login-unconfigured-title" className="account-auth-title">
-              Sign-in isn&apos;t configured on this server
-            </h1>
-            <p className="account-auth-copy">
-              Accounts are enabled, but no sign-in method is set up yet. Ask
-              the server owner to configure Google sign-in or email magic
-              links.
-            </p>
-            <div className="account-actions-row">
-              <Link to="/" className="home-button home-button--secondary">
-                Go to home
-              </Link>
-            </div>
+          <section aria-labelledby="login-unconfigured-title">
+            <Card>
+              <CardHeader className="gap-2">
+                <h1
+                  id="login-unconfigured-title"
+                  className="text-2xl font-semibold tracking-tight"
+                >
+                  Sign-in isn&apos;t configured on this server
+                </h1>
+                <CardDescription className="text-[15px] leading-relaxed">
+                  Accounts are enabled, but no sign-in method is set up yet. Ask
+                  the server owner to configure Google sign-in or email magic
+                  links.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Button asChild variant="secondary" className="h-10">
+                  <Link to="/">Go to home</Link>
+                </Button>
+              </CardContent>
+            </Card>
           </section>
         ) : (
-          <section
-            className="home-panel account-auth-card"
-            aria-labelledby="login-title"
-          >
-            <div>
-              <h1 id="login-title" className="account-auth-title">
-                Sign in
-              </h1>
-              <p className="account-auth-copy">
-                {showGoogle && showMagicLink
-                  ? "Continue with your Google account, or get a magic link by email. No password needed."
-                  : showGoogle
-                    ? "Continue with your Google account. No password needed."
-                    : "Enter your email and we'll send you a magic link. No password needed."}
-              </p>
-            </div>
-
-            {alertMessage ? (
-              <p className="home-error" role="alert">
-                {alertMessage}
-              </p>
-            ) : null}
-
-            {showGoogle ? (
-              <a
-                className="home-button account-button--block account-google-button"
-                href={`/api/auth/google/start?next=${encodeURIComponent(next)}`}
-              >
-                <GoogleMark />
-                Continue with Google
-              </a>
-            ) : null}
-
-            {showDivider ? (
-              <div
-                className="account-auth-divider"
-                role="separator"
-                aria-label="or"
-              >
-                <span>or</span>
-              </div>
-            ) : null}
-
-            {showMagicLink ? (
-              <form className="account-form" onSubmit={handleSubmit} noValidate>
-                <label className="account-field-label" htmlFor={emailId}>
-                  Email
-                </label>
-                <input
-                  ref={inputRef}
-                  id={emailId}
-                  className="home-input"
-                  type="email"
-                  name="email"
-                  value={email}
-                  onChange={(event) => {
-                    setEmail(event.target.value);
-                    if (emailError) {
-                      setEmailError(null);
-                    }
-                    if (submitError) {
-                      setSubmitError(null);
-                    }
-                  }}
-                  placeholder="you@example.com"
-                  autoComplete="email"
-                  inputMode="email"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  disabled={submitting}
-                  aria-invalid={emailError ? true : undefined}
-                  aria-describedby={emailError ? errorId : undefined}
-                />
-                {emailError ? (
-                  <p id={errorId} className="home-error" role="alert">
-                    {emailError}
-                  </p>
-                ) : null}
-                {rateLimitedMessage ? (
-                  <p className="home-error" role="alert">
-                    {rateLimitedMessage}
-                  </p>
-                ) : null}
-                <button
-                  type="submit"
-                  className="home-button home-button--primary account-button--block"
-                  disabled={submitting || rateRemaining > 0}
-                  aria-busy={submitting || undefined}
+          <section aria-labelledby="login-title">
+            <Card>
+              <CardHeader className="gap-2">
+                <h1
+                  id="login-title"
+                  className="text-2xl font-semibold tracking-tight"
                 >
-                  {submitting
-                    ? "Sending…"
-                    : rateRemaining > 0
-                      ? `Try again in ${rateRemaining}s`
-                      : "Send sign-in link"}
-                </button>
-              </form>
-            ) : null}
+                  Sign in
+                </h1>
+                <CardDescription className="text-[15px] leading-relaxed">
+                  {showGoogle && showMagicLink
+                    ? "Continue with your Google account, or get a magic link by email. No password needed."
+                    : showGoogle
+                      ? "Continue with your Google account. No password needed."
+                      : "Enter your email and we'll send you a magic link. No password needed."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                {alertMessage ? (
+                  <Alert
+                    variant="destructive"
+                    className="border-destructive/30 bg-destructive/5"
+                  >
+                    <AlertDescription>{alertMessage}</AlertDescription>
+                  </Alert>
+                ) : null}
 
-            <Link to="/" className="account-back-link">
-              <span aria-hidden="true">←</span> Back to home
-            </Link>
+                {showGoogle ? (
+                  <Button
+                    asChild
+                    variant="outline"
+                    className="h-12 w-full gap-2.5 text-base font-semibold"
+                  >
+                    <a
+                      href={`/api/auth/google/start?next=${encodeURIComponent(next)}`}
+                    >
+                      <GoogleMark />
+                      Continue with Google
+                    </a>
+                  </Button>
+                ) : null}
+
+                {showDivider ? (
+                  <div
+                    className="flex items-center gap-3 text-xs font-medium text-muted-foreground"
+                    role="separator"
+                    aria-label="or"
+                  >
+                    <span aria-hidden="true" className="h-px flex-1 bg-border" />
+                    <span>or</span>
+                    <span aria-hidden="true" className="h-px flex-1 bg-border" />
+                  </div>
+                ) : null}
+
+                {showMagicLink ? (
+                  <form
+                    className="flex flex-col gap-2"
+                    onSubmit={handleSubmit}
+                    noValidate
+                  >
+                    <Label htmlFor={emailId}>Email</Label>
+                    <Input
+                      ref={inputRef}
+                      id={emailId}
+                      className="h-11 text-base md:text-sm"
+                      type="email"
+                      name="email"
+                      value={email}
+                      onChange={(event) => {
+                        setEmail(event.target.value);
+                        if (emailError) {
+                          setEmailError(null);
+                        }
+                        if (submitError) {
+                          setSubmitError(null);
+                        }
+                      }}
+                      placeholder="you@example.com"
+                      autoComplete="email"
+                      inputMode="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      disabled={submitting}
+                      aria-invalid={emailError ? true : undefined}
+                      aria-describedby={emailError ? errorId : undefined}
+                    />
+                    {emailError ? (
+                      <p
+                        id={errorId}
+                        className="text-sm font-medium text-destructive"
+                        role="alert"
+                      >
+                        {emailError}
+                      </p>
+                    ) : null}
+                    {rateLimitedMessage ? (
+                      <p
+                        className="text-sm font-medium text-destructive"
+                        role="alert"
+                      >
+                        {rateLimitedMessage}
+                      </p>
+                    ) : null}
+                    <Button
+                      type="submit"
+                      className="mt-2 h-11 w-full"
+                      disabled={submitting || rateRemaining > 0}
+                      aria-busy={submitting || undefined}
+                    >
+                      {submitting
+                        ? "Sending…"
+                        : rateRemaining > 0
+                          ? `Try again in ${rateRemaining}s`
+                          : "Send sign-in link"}
+                    </Button>
+                  </form>
+                ) : null}
+
+                <Button
+                  asChild
+                  variant="link"
+                  className="h-auto self-start p-0 text-sm font-medium text-muted-foreground hover:text-foreground"
+                >
+                  <Link to="/">
+                    <ArrowLeft className="size-4" aria-hidden="true" />
+                    Back to home
+                  </Link>
+                </Button>
+              </CardContent>
+            </Card>
           </section>
         )}
       </div>

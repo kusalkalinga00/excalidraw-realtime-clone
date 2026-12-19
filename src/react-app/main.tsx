@@ -1,6 +1,8 @@
 import ReactDOM from "react-dom/client";
 import { RouterProvider, createRouter } from "@tanstack/react-router";
 
+import "./index.css";
+import ThemeProvider from "./components/ThemeProvider";
 import { routeTree } from "./routeTree.gen";
 import { roomRouterRewrite } from "./room-router";
 
@@ -17,5 +19,9 @@ declare module "@tanstack/react-router" {
 const rootElement = document.getElementById("root")!;
 if (!rootElement.innerHTML) {
   const root = ReactDOM.createRoot(rootElement);
-  root.render(<RouterProvider router={router} />);
+  root.render(
+    <ThemeProvider>
+      <RouterProvider router={router} />
+    </ThemeProvider>
+  );
 }
