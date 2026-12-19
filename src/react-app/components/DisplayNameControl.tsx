@@ -327,14 +327,18 @@ const DisplayNameControl = ({
             </Alert>
           ) : null}
           <div className="flex flex-wrap gap-2 pt-1">
-            <Button type="submit" className="h-10 sm:h-9" disabled={busy}>
+            <Button
+              type="submit"
+              className="h-10 px-3 sm:h-9"
+              disabled={busy}
+            >
               {saving ? "Saving…" : "Save"}
             </Button>
             {customName !== null ? (
               <Button
                 type="button"
                 variant="outline"
-                className="h-10 sm:h-9"
+                className="h-10 px-3 sm:h-9"
                 onClick={handleClear}
                 disabled={busy}
               >
@@ -344,7 +348,7 @@ const DisplayNameControl = ({
             <Button
               type="button"
               variant="outline"
-              className="h-10 sm:h-9"
+              className="h-10 px-3 sm:h-9"
               onClick={() => closeDialog()}
               disabled={busy}
             >
