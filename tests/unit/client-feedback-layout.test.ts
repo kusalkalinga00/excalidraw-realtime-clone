@@ -788,6 +788,7 @@ describe("client feedback overlay layout", () => {
     expect(popoverSource).toContain("updateComment");
     expect(popoverSource).toContain("deleteCommentThread");
     expect(popoverSource).toContain("updateCommentThread");
+    expect(popoverSource).toContain("resolvedBy: authorName");
     expect(popoverSource).toContain("metaKey");
     expect(popoverSource).toContain('role="alert"');
     expect(popoverSource).toContain("canEditComment");

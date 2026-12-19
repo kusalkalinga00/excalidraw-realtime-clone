@@ -349,6 +349,21 @@ describe("comment mutations", () => {
       resolved: true,
     });
 
+    const withResolver = makeFetch(() =>
+      jsonResponse({ thread: thread({ resolved: true, resolvedBy: "Alice" }) })
+    );
+    const resolvedWithName = await updateCommentThread(
+      "room 1",
+      "t1",
+      { resolved: true, resolvedBy: "Alice" },
+      { fetchImpl: withResolver.fetchImpl, location, commentKey: KEY }
+    );
+    expect(resolvedWithName.resolvedBy).toBe("Alice");
+    expect(JSON.parse(String(withResolver.requests[0].init.body))).toEqual({
+      resolved: true,
+      resolvedBy: "Alice",
+    });
+
     const move = makeFetch(() => jsonResponse({ thread: thread() }));
     await updateCommentThread(
       "room 1",

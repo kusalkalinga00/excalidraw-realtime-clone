@@ -359,15 +359,27 @@ export const createCommentReply = async (
 export const updateCommentThread = async (
   roomId: string,
   threadId: string,
-  input: { resolved?: boolean; anchor?: CommentAnchor },
+  input: {
+    resolved?: boolean;
+    anchor?: CommentAnchor;
+    /** Display name recorded as `resolvedBy` when resolving. */
+    resolvedBy?: string | null;
+  },
   options: CommentsRequestOptions = {}
 ): Promise<CommentThread> => {
-  const payload: { resolved?: boolean; anchor?: CommentAnchor } = {};
+  const payload: {
+    resolved?: boolean;
+    anchor?: CommentAnchor;
+    resolvedBy?: string | null;
+  } = {};
   if (input.resolved !== undefined) {
     payload.resolved = input.resolved;
   }
   if (input.anchor !== undefined) {
     payload.anchor = input.anchor;
+  }
+  if (input.resolvedBy !== undefined) {
+    payload.resolvedBy = input.resolvedBy;
   }
   const body = await requestJson(
     buildRoomCommentThreadUrl(
