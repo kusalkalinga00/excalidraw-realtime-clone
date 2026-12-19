@@ -1103,6 +1103,7 @@ const CommentsPanel = ({
           getCredential={getCredential}
           onThreadUpdated={handleThreadUpdated}
           onThreadRemoved={handleThreadRemoved}
+          onAuthoredComment={(commentId) => rememberOwn([commentId])}
           onClose={(restoreFocus = true) => closePopover(restoreFocus)}
         />
       ) : null}

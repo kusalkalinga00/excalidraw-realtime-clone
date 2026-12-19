@@ -47,6 +47,8 @@ export interface CommentThreadPopoverProps {
   getCredential: () => { token: string } | null;
   onThreadUpdated: (thread: CommentThread) => void;
   onThreadRemoved: (threadId: string) => void;
+  /** Called with the id of a comment this browser just created (e.g. a reply). */
+  onAuthoredComment?: (commentId: string) => void;
   onClose: (restoreFocus?: boolean) => void;
 }
 
@@ -94,6 +96,7 @@ const CommentThreadPopover = ({
   getCredential,
   onThreadUpdated,
   onThreadRemoved,
+  onAuthoredComment,
   onClose,
 }: CommentThreadPopoverProps) => {
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
@@ -325,6 +328,20 @@ const CommentThreadPopover = ({
         return;
       }
       onThreadUpdated(updated);
+      const previousIds = new Set(
+        thread.comments.map((comment) => comment.id)
+      );
+      const createdComment = [...updated.comments]
+        .reverse()
+        .find(
+          (comment) =>
+            !previousIds.has(comment.id) &&
+            comment.body === validation.value &&
+            comment.author.name === authorName
+        );
+      if (createdComment) {
+        onAuthoredComment?.(createdComment.id);
+      }
       setReplyText("");
       setStatusMessage("Reply added.");
       requestAnimationFrame(() => {
