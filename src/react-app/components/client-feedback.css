@@ -3559,8 +3559,7 @@
   }
 
   .excal-client-share__chip,
-  .excal-client-history__chip,
-  .excal-client-slides__chip {
+  .excal-client-history__chip {
     padding: 2px 6px;
   }
 
