@@ -4,6 +4,7 @@ import {
 } from "../../types/account.schema";
 import { getErrorMessage } from "../http";
 import { logError, logEvent } from "../log";
+import { GOOGLE_START_IP_RATE_LIMIT } from "./google";
 import type { AccountDb } from "./store";
 
 /** Used or expired login tokens are kept this long for diagnosis. */
@@ -12,7 +13,8 @@ export const LOGIN_TOKEN_CLEANUP_GRACE_MS = 24 * 60 * 60 * 1000;
 /** Derive the longest fixed window in use so active limits never reset. */
 export const LONGEST_RATE_LIMIT_WINDOW_MS = Math.max(
   MAGIC_LINK_EMAIL_RATE_LIMIT.windowMs,
-  MAGIC_LINK_IP_RATE_LIMIT.windowMs
+  MAGIC_LINK_IP_RATE_LIMIT.windowMs,
+  GOOGLE_START_IP_RATE_LIMIT.windowMs
 );
 
 /** Extra safety margin beyond the longest rate-limit window. */
