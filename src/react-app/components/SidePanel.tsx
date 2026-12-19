@@ -47,7 +47,7 @@ const SidePanel = ({
     tabIndex={-1}
     data-slot="side-panel"
     className={cn(
-      "pointer-events-auto fixed inset-y-0 right-0 z-[35] flex w-full max-w-full flex-col overflow-hidden border-l border-border bg-background text-foreground shadow-2xl outline-none animate-in fade-in slide-in-from-right-4 duration-200 motion-reduce:animate-none sm:w-[390px]",
+      "pointer-events-auto fixed inset-y-0 right-0 z-[35] flex w-full max-w-full flex-col overflow-hidden border-l border-border bg-background text-foreground shadow-2xl outline-none animate-in fade-in slide-in-from-right-4 duration-200 motion-reduce:animate-none max-[640px]:border-l-0 sm:w-[390px]",
       className
     )}
     {...props}

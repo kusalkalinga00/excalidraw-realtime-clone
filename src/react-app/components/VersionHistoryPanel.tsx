@@ -1023,7 +1023,7 @@ const VersionHistoryPanel = ({
         variant="outline"
         size="sm"
         data-active={open ? "true" : undefined}
-        className="min-h-6 gap-1.5 rounded-full border-border bg-background/85 px-2.5 py-1 text-xs leading-tight font-medium shadow-xs backdrop-blur-md hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 max-[1080px]:min-h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5"
+        className="h-auto min-h-6 gap-1.5 rounded-full border-border bg-background/85 px-2.5 py-1 text-xs leading-tight font-medium shadow-xs backdrop-blur-md hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 max-[1080px]:min-h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:py-0.5 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5"
         aria-label="Version history"
         title="Version history"
         aria-haspopup="dialog"
