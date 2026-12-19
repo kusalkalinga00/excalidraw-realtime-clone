@@ -156,7 +156,7 @@ export const PresenterBanner = ({
     safeCount > 0 ? Math.min(Math.max(0, Math.trunc(slideIndex)), safeCount - 1) : 0;
   return (
     <div
-      className="fixed top-[52px] right-3 z-[24] flex max-w-[min(360px,calc(100vw-24px))] flex-wrap items-center justify-center gap-2 rounded-full border border-primary/40 bg-popover/95 px-3 py-2 text-[12.5px] leading-snug font-medium text-popover-foreground shadow-lg backdrop-blur-md max-[480px]:inset-x-2 max-[480px]:top-10 max-[480px]:max-w-none max-[480px]:rounded-xl"
+      className="fixed top-[116px] right-3 z-[24] flex max-w-[min(360px,calc(100vw-24px))] flex-wrap items-center justify-center gap-2 rounded-full border border-primary/40 bg-popover/95 px-3 py-2 text-[12.5px] leading-snug font-medium text-popover-foreground shadow-lg backdrop-blur-md max-[1080px]:top-[92px] max-[480px]:inset-x-2 max-[480px]:max-w-none max-[480px]:rounded-xl"
       role="status"
       aria-live="polite"
       data-presenter-banner="true"

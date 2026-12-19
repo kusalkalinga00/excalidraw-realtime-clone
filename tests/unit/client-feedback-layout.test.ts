@@ -556,8 +556,11 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain("max-[480px]:bottom-3");
     expect(source).toContain("max-[480px]:h-7");
 
-    expect(source).toContain("fixed top-[52px] right-3 z-[24]");
+    expect(source).toContain(
+      "fixed top-[116px] right-3 z-[24] flex max-w-[min(360px,calc(100vw-24px))]"
+    );
     expect(source).toContain("flex-wrap items-center justify-center");
+    expect(source).toContain("max-[1080px]:top-[92px]");
     expect(source).toContain("max-[480px]:inset-x-2");
     expect(source).toContain("max-[480px]:rounded-xl");
     expect(source).toContain("max-w-[min(360px,calc(100vw-24px))]");
