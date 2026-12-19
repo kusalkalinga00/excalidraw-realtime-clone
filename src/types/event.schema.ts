@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CommentsMessageSchema } from "./comment.schema";
 
 export const PROTOCOL_LIMITS = {
   /** Maximum UTF-8 byte length of a single WebSocket text message. */
@@ -45,6 +46,12 @@ export const WS_ERROR_CODES = [
   "SNAPSHOT_NOT_FOUND",
   "SNAPSHOT_LIMIT",
   "INVALID_SNAPSHOT_ID",
+  "COMMENT_NOT_FOUND",
+  "THREAD_NOT_FOUND",
+  "COMMENT_LIMIT",
+  "INVALID_COMMENT",
+  "NOT_COMMENT_AUTHOR",
+  "INVALID_BODY",
 ] as const;
 export type WsErrorCode = (typeof WS_ERROR_CODES)[number];
 export const WS_RATE_LIMIT = {
@@ -392,6 +399,7 @@ export const ServerMessageSchema = z.union([
   RoomMetaMessageSchema,
   RoomLinksMessageSchema,
   SnapshotsMessageSchema,
+  CommentsMessageSchema,
 ]);
 
 export type ServerMessage = z.infer<typeof ServerMessageSchema>;
