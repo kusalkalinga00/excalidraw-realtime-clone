@@ -159,3 +159,38 @@ export const buildRoomAccessUrl = (
     apiUrl,
     locationLike
   );
+
+export const buildRoomSnapshotsUrl = (
+  roomId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/snapshots`,
+    apiUrl,
+    locationLike
+  );
+
+export const buildRoomSnapshotUrl = (
+  roomId: string,
+  snapshotId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/snapshots/${encodeURIComponent(snapshotId)}`,
+    apiUrl,
+    locationLike
+  );
+
+export const buildRoomSnapshotRestoreUrl = (
+  roomId: string,
+  snapshotId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+    apiUrl,
+    locationLike
+  );
