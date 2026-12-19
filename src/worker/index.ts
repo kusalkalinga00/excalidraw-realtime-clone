@@ -1,4 +1,6 @@
 import { Hono, type Context } from "hono";
+import { isDevLinksEnabled, isEmailConfigured } from "./accounts/email";
+import { isGoogleConfigured } from "./accounts/google";
 import { mountAccountRoutes } from "./accounts/routes";
 import { resolveRequestUserId } from "./accounts/room-sync";
 import {
@@ -98,13 +100,18 @@ const forwardRequestToRoom = async (
   return stub.fetch(forwarded);
 };
 
-app.get("/api/health", (c) =>
-  jsonResponse({
+app.get("/api/health", (c) => {
+  const accounts = Boolean(c.env.DB);
+  return jsonResponse({
     status: "ok",
     fileStorage: Boolean(c.env.ROOM_FILES),
-    accounts: Boolean(c.env.DB),
-  })
-);
+    accounts,
+    google: accounts && isGoogleConfigured(c.env),
+    magicLink:
+      accounts &&
+      (isEmailConfigured(c.env) || isDevLinksEnabled(c.env)),
+  });
+});
 
 mountAccountRoutes(app);
 

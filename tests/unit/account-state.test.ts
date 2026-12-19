@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { AccountApiError, type AccountUser } from "../../src/react-app/account-api";
 import {
+  DEFAULT_SIGN_IN_METHODS,
   INITIAL_ACCOUNT_STATE,
   accountReducer,
   isSignOutNetworkFailure,
@@ -16,12 +17,15 @@ const USER: AccountUser = {
   createdAt: 1_700_000_000_000,
 };
 
+const BOTH_METHODS = { google: true, magicLink: true };
+
 describe("accountReducer", () => {
-  test("starts in loading with accounts hidden", () => {
+  test("starts in loading with accounts hidden and no sign-in methods", () => {
     expect(INITIAL_ACCOUNT_STATE).toEqual({
       enabled: false,
       status: "loading",
       user: null,
+      signIn: DEFAULT_SIGN_IN_METHODS,
     });
   });
 
@@ -31,36 +35,60 @@ describe("accountReducer", () => {
         type: "resolved",
         enabled: true,
         user: USER,
+        signIn: BOTH_METHODS,
       })
-    ).toEqual({ enabled: true, status: "signed-in", user: USER });
+    ).toEqual({
+      enabled: true,
+      status: "signed-in",
+      user: USER,
+      signIn: BOTH_METHODS,
+    });
     expect(
       accountReducer(INITIAL_ACCOUNT_STATE, {
         type: "resolved",
         enabled: true,
         user: null,
+        signIn: { google: true, magicLink: false },
       })
-    ).toEqual({ enabled: true, status: "signed-out", user: null });
+    ).toEqual({
+      enabled: true,
+      status: "signed-out",
+      user: null,
+      signIn: { google: true, magicLink: false },
+    });
   });
 
-  test("disabled accounts discard any user and stay signed-out", () => {
+  test("disabled accounts discard any user and sign-in methods", () => {
     expect(
       accountReducer(
-        { enabled: true, status: "signed-in", user: USER },
-        { type: "resolved", enabled: false, user: USER }
+        {
+          enabled: true,
+          status: "signed-in",
+          user: USER,
+          signIn: BOTH_METHODS,
+        },
+        { type: "resolved", enabled: false, user: USER, signIn: BOTH_METHODS }
       )
-    ).toEqual({ enabled: false, status: "signed-out", user: null });
+    ).toEqual({
+      enabled: false,
+      status: "signed-out",
+      user: null,
+      signIn: DEFAULT_SIGN_IN_METHODS,
+    });
   });
 
-  test("signs out while keeping the enabled flag", () => {
+  test("signs out while keeping the enabled flag and sign-in methods", () => {
     const signedIn: AccountState = {
       enabled: true,
       status: "signed-in",
       user: USER,
+      signIn: BOTH_METHODS,
     };
     expect(accountReducer(signedIn, { type: "signed-out" })).toEqual({
       enabled: true,
       status: "signed-out",
       user: null,
+      signIn: BOTH_METHODS,
     });
   });
 
@@ -69,9 +97,15 @@ describe("accountReducer", () => {
       enabled: false,
       status: "signed-out",
       user: null,
+      signIn: DEFAULT_SIGN_IN_METHODS,
     };
     const signedIn = accountReducer(disabled, { type: "signed-in", user: USER });
-    expect(signedIn).toEqual({ enabled: true, status: "signed-in", user: USER });
+    expect(signedIn).toEqual({
+      enabled: true,
+      status: "signed-in",
+      user: USER,
+      signIn: DEFAULT_SIGN_IN_METHODS,
+    });
     expect(
       accountReducer(signedIn, {
         type: "user-updated",
@@ -81,13 +115,20 @@ describe("accountReducer", () => {
       enabled: true,
       status: "signed-in",
       user: { ...USER, displayName: null },
+      signIn: DEFAULT_SIGN_IN_METHODS,
+    });
+    const signedOut = accountReducer(disabled, {
+      type: "resolved",
+      enabled: true,
+      user: null,
+      signIn: BOTH_METHODS,
     });
     expect(
-      accountReducer(disabled, {
+      accountReducer(signedOut, {
         type: "user-updated",
         user: { ...USER, displayName: "Ignored" },
       })
-    ).toBe(disabled);
+    ).toBe(signedOut);
   });
 });
 
@@ -101,21 +142,53 @@ describe("resolveAccountBootstrap", () => {
         return USER;
       },
     });
-    expect(result).toEqual({ enabled: false, user: null });
+    expect(result).toEqual({
+      enabled: false,
+      user: null,
+      signIn: DEFAULT_SIGN_IN_METHODS,
+    });
     expect(meCalls).toBe(0);
   });
 
-  test("returns the signed-in user when health and me succeed", async () => {
+  test("returns the signed-in user and sign-in method flags from health", async () => {
     const result = await resolveAccountBootstrap({
+      fetchHealth: async () => ({
+        accounts: true,
+        google: true,
+        magicLink: true,
+      }),
+      fetchMe: async () => USER,
+    });
+    expect(result).toEqual({
+      enabled: true,
+      user: USER,
+      signIn: { google: true, magicLink: true },
+    });
+
+    const googleOnly = await resolveAccountBootstrap({
+      fetchHealth: async () => ({
+        accounts: true,
+        google: true,
+        magicLink: false,
+      }),
+      fetchMe: async () => USER,
+    });
+    expect(googleOnly.signIn).toEqual({ google: true, magicLink: false });
+
+    const missingFlags = await resolveAccountBootstrap({
       fetchHealth: async () => ({ accounts: true }),
       fetchMe: async () => USER,
     });
-    expect(result).toEqual({ enabled: true, user: USER });
+    expect(missingFlags.signIn).toEqual(DEFAULT_SIGN_IN_METHODS);
   });
 
   test("treats a 401 from /api/me as signed-out with accounts enabled", async () => {
     const result = await resolveAccountBootstrap({
-      fetchHealth: async () => ({ accounts: true }),
+      fetchHealth: async () => ({
+        accounts: true,
+        google: true,
+        magicLink: false,
+      }),
       fetchMe: async () => {
         throw new AccountApiError("Sign in required", {
           code: "UNAUTHENTICATED",
@@ -123,7 +196,11 @@ describe("resolveAccountBootstrap", () => {
         });
       },
     });
-    expect(result).toEqual({ enabled: true, user: null });
+    expect(result).toEqual({
+      enabled: true,
+      user: null,
+      signIn: { google: true, magicLink: false },
+    });
   });
 
   test("falls back to accounts disabled when health fails or reports ACCOUNTS_DISABLED", async () => {
@@ -134,11 +211,19 @@ describe("resolveAccountBootstrap", () => {
         },
         fetchMe: async () => USER,
       })
-    ).toEqual({ enabled: false, user: null });
+    ).toEqual({
+      enabled: false,
+      user: null,
+      signIn: DEFAULT_SIGN_IN_METHODS,
+    });
 
     expect(
       await resolveAccountBootstrap({
-        fetchHealth: async () => ({ accounts: true }),
+        fetchHealth: async () => ({
+          accounts: true,
+          google: true,
+          magicLink: true,
+        }),
         fetchMe: async () => {
           throw new AccountApiError("Disabled", {
             code: "ACCOUNTS_DISABLED",
@@ -146,7 +231,11 @@ describe("resolveAccountBootstrap", () => {
           });
         },
       })
-    ).toEqual({ enabled: false, user: null });
+    ).toEqual({
+      enabled: false,
+      user: null,
+      signIn: DEFAULT_SIGN_IN_METHODS,
+    });
   });
 });
 
@@ -179,15 +268,20 @@ describe("sign-out failure policy", () => {
 });
 
 describe("resolvePresenceDisplayName", () => {
-  const signedInState = (displayName: string | null): AccountState => ({
+  const state = (
+    overrides: Partial<AccountState>,
+    displayName: string | null = null
+  ): AccountState => ({
     enabled: true,
     status: "signed-in",
     user: { ...USER, displayName },
+    signIn: BOTH_METHODS,
+    ...overrides,
   });
 
   test("uses the account display name when signed in, ignoring the local fallback", () => {
-    expect(resolvePresenceDisplayName(signedInState("Ada"), "Local")).toBe("Ada");
-    expect(resolvePresenceDisplayName(signedInState(null), "Local")).toBeNull();
+    expect(resolvePresenceDisplayName(state({}, "Ada"), "Local")).toBe("Ada");
+    expect(resolvePresenceDisplayName(state({}, null), "Local")).toBeNull();
   });
 
   test("keeps the local display name for signed-out and disabled accounts", () => {

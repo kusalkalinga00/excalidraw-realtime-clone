@@ -355,6 +355,46 @@ a.home-button {
   width: 100%;
 }
 
+.account-google-button {
+  min-height: 50px;
+  gap: 10px;
+  padding: 12px 20px;
+  border-color: var(--home-border-strong);
+  background: var(--home-surface);
+  color: var(--home-text);
+  font-size: 16px;
+  font-weight: 650;
+  box-shadow: 0 10px 22px -18px rgba(28, 27, 24, 0.55);
+}
+
+.account-google-button:hover {
+  border-color: var(--home-accent);
+  background: var(--home-item-hover);
+}
+
+.account-google-mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.account-auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--home-text-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.account-auth-divider::before,
+.account-auth-divider::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--home-border);
+}
+
 .account-actions-row {
   display: flex;
   flex-wrap: wrap;
@@ -867,6 +907,10 @@ a.home-button {
     min-height: 34px;
     padding: 6px 11px;
     font-size: 12px;
+  }
+
+  .account-google-button {
+    padding: 12px 14px;
   }
 
   .account-menu__button {

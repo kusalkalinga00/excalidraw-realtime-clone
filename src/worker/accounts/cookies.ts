@@ -4,7 +4,7 @@ import {
 } from "../../types/account.schema";
 import { isAccountTokenFormat } from "./tokens";
 
-const CLEARED_COOKIE_EXPIRES = "Thu, 01 Jan 1970 00:00:00 GMT";
+export const CLEARED_COOKIE_EXPIRES = "Thu, 01 Jan 1970 00:00:00 GMT";
 
 /**
  * Cookies are Secure everywhere except plain http on localhost / 127.0.0.1
@@ -27,10 +27,13 @@ const parseRequestUrl = (requestUrl: string | URL): URL | null => {
   }
 };
 
-const secureAttribute = (requestUrl: string | URL): string => {
-  const parsed = parseRequestUrl(requestUrl);
+export const secureCookieAttribute = (requestUrl: string | URL): string => {
+  const parsed =
+    requestUrl instanceof URL ? requestUrl : parseRequestUrl(requestUrl);
   return parsed && isSecureCookieUrl(parsed) ? "; Secure" : "";
 };
+
+const secureAttribute = secureCookieAttribute;
 
 export const buildSessionCookie = (
   token: string,

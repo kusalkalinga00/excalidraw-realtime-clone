@@ -2,20 +2,37 @@ import { AccountApiError, type AccountUser } from "./account-api";
 
 export type AccountStatus = "loading" | "signed-out" | "signed-in";
 
+export interface SignInMethods {
+  google: boolean;
+  magicLink: boolean;
+}
+
+export const DEFAULT_SIGN_IN_METHODS: SignInMethods = {
+  google: false,
+  magicLink: false,
+};
+
 export interface AccountState {
   enabled: boolean;
   status: AccountStatus;
   user: AccountUser | null;
+  signIn: SignInMethods;
 }
 
 export const INITIAL_ACCOUNT_STATE: AccountState = {
   enabled: false,
   status: "loading",
   user: null,
+  signIn: DEFAULT_SIGN_IN_METHODS,
 };
 
 export type AccountAction =
-  | { type: "resolved"; enabled: boolean; user: AccountUser | null }
+  | {
+      type: "resolved";
+      enabled: boolean;
+      user: AccountUser | null;
+      signIn?: SignInMethods;
+    }
   | { type: "signed-out" }
   | { type: "signed-in"; user: AccountUser }
   | { type: "user-updated"; user: AccountUser };
@@ -31,12 +48,15 @@ export const accountReducer = (
         enabled: action.enabled,
         status: user ? "signed-in" : "signed-out",
         user,
+        signIn: action.enabled
+          ? (action.signIn ?? DEFAULT_SIGN_IN_METHODS)
+          : DEFAULT_SIGN_IN_METHODS,
       };
     }
     case "signed-out":
       return { ...state, status: "signed-out", user: null };
     case "signed-in":
-      return { enabled: true, status: "signed-in", user: action.user };
+      return { ...state, enabled: true, status: "signed-in", user: action.user };
     case "user-updated":
       if (state.status !== "signed-in") {
         return state;
@@ -50,10 +70,15 @@ export const accountReducer = (
 export interface AccountBootstrapResult {
   enabled: boolean;
   user: AccountUser | null;
+  signIn: SignInMethods;
 }
 
 export interface AccountBootstrapDeps {
-  fetchHealth: () => Promise<{ accounts: boolean }>;
+  fetchHealth: () => Promise<{
+    accounts: boolean;
+    google?: boolean;
+    magicLink?: boolean;
+  }>;
   fetchMe: () => Promise<AccountUser>;
 }
 
@@ -65,24 +90,36 @@ export interface AccountBootstrapDeps {
 export const resolveAccountBootstrap = async (
   deps: AccountBootstrapDeps
 ): Promise<AccountBootstrapResult> => {
+  const disabled = (): AccountBootstrapResult => ({
+    enabled: false,
+    user: null,
+    signIn: DEFAULT_SIGN_IN_METHODS,
+  });
   let enabled = false;
+  let signIn: SignInMethods = DEFAULT_SIGN_IN_METHODS;
   try {
     const health = await deps.fetchHealth();
     enabled = health.accounts === true;
+    if (enabled) {
+      signIn = {
+        google: health.google === true,
+        magicLink: health.magicLink === true,
+      };
+    }
   } catch {
-    return { enabled: false, user: null };
+    return disabled();
   }
   if (!enabled) {
-    return { enabled: false, user: null };
+    return disabled();
   }
   try {
     const user = await deps.fetchMe();
-    return { enabled: true, user };
+    return { enabled: true, user, signIn };
   } catch (error) {
     if (error instanceof AccountApiError && error.code === "ACCOUNTS_DISABLED") {
-      return { enabled: false, user: null };
+      return disabled();
     }
-    return { enabled: true, user: null };
+    return { enabled: true, user: null, signIn };
   }
 };
 

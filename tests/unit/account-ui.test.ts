@@ -6,6 +6,7 @@ import {
   formatRetrySeconds,
   groupDashboardRooms,
   isSafeDevLink,
+  loginErrorMessage,
   mapAccountErrorMessage,
   mapMagicLinkError,
   remainingRetrySeconds,
@@ -95,6 +96,23 @@ describe("isSafeDevLink", () => {
       "ftp://example.com/x",
     ]) {
       expect(isSafeDevLink(bad)).toBe(false);
+    }
+  });
+});
+
+describe("login page error alerts", () => {
+  test("maps known ?error= values to friendly copy and ignores others", () => {
+    expect(loginErrorMessage("link_expired")).toBe(
+      "That sign-in link has expired or was already used. Request a new one below."
+    );
+    expect(loginErrorMessage("google_failed")).toBe(
+      "Google sign-in didn't complete. Please try again."
+    );
+    expect(loginErrorMessage("google_cancelled")).toBe(
+      "Google sign-in was cancelled. Please try again."
+    );
+    for (const unknown of [undefined, null, "", "nope", 42]) {
+      expect(loginErrorMessage(unknown)).toBeNull();
     }
   });
 });

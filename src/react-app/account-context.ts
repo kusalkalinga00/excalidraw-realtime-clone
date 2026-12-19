@@ -1,11 +1,16 @@
 import { createContext, useContext } from "react";
 import { AccountApiError, type AccountUser } from "./account-api";
-import type { AccountStatus } from "./account-state";
+import {
+  DEFAULT_SIGN_IN_METHODS,
+  type AccountStatus,
+  type SignInMethods,
+} from "./account-state";
 
 export interface AccountContextValue {
   enabled: boolean;
   status: AccountStatus;
   user: AccountUser | null;
+  signIn: SignInMethods;
   refresh: () => Promise<void>;
   signOut: () => Promise<void>;
   updateDisplayName: (displayName: string | null) => Promise<AccountUser>;
@@ -19,6 +24,7 @@ export const DEFAULT_ACCOUNT_CONTEXT: AccountContextValue = {
   enabled: false,
   status: "signed-out",
   user: null,
+  signIn: DEFAULT_SIGN_IN_METHODS,
   refresh: async () => {},
   signOut: async () => {},
   updateDisplayName: async () => {

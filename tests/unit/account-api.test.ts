@@ -118,10 +118,34 @@ describe("account schemas", () => {
     }
     expect(
       HealthResponseSchema.parse({ status: "ok", accounts: true })
-    ).toEqual({ status: "ok", accounts: true });
+    ).toEqual({
+      status: "ok",
+      accounts: true,
+      google: false,
+      magicLink: false,
+    });
     expect(
       HealthResponseSchema.parse({ status: "ok", fileStorage: true })
-    ).toEqual({ status: "ok", fileStorage: true, accounts: false });
+    ).toEqual({
+      status: "ok",
+      fileStorage: true,
+      accounts: false,
+      google: false,
+      magicLink: false,
+    });
+    expect(
+      HealthResponseSchema.parse({
+        status: "ok",
+        accounts: true,
+        google: true,
+        magicLink: true,
+      })
+    ).toEqual({
+      status: "ok",
+      accounts: true,
+      google: true,
+      magicLink: true,
+    });
     expect(
       HealthResponseSchema.safeParse({ status: "ok", accounts: "yes" }).success
     ).toBe(false);
@@ -142,6 +166,8 @@ describe("fetchHealth", () => {
       status: "ok",
       fileStorage: true,
       accounts: true,
+      google: false,
+      magicLink: false,
     });
     expect(requests[0].url).toBe("https://app.example.com/api/health");
     expect(requests[0].init.method).toBe("GET");
@@ -152,7 +178,12 @@ describe("fetchHealth", () => {
     const legacy = makeFetch(
       () => new Response(JSON.stringify({ status: "ok" }), { status: 200 })
     );
-    expect(await fetchHealth(legacy)).toEqual({ status: "ok", accounts: false });
+    expect(await fetchHealth(legacy)).toEqual({
+      status: "ok",
+      accounts: false,
+      google: false,
+      magicLink: false,
+    });
 
     const invalid = makeFetch(
       () => new Response(JSON.stringify({ nope: true }), { status: 200 })
