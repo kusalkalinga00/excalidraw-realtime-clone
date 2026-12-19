@@ -20,6 +20,7 @@ import {
   type AccountsEnv,
   type EmailFetch,
 } from "./email";
+import { GOOGLE_PROVIDER, type GoogleIdentityClaims } from "./google";
 import {
   clearRoomOwner,
   consumeAuthRateLimit,
@@ -34,9 +35,11 @@ import {
   getSession,
   getUserByEmail,
   getUserById,
+  getUserIdentity,
   insertLoginToken,
   insertRoomIfAbsent,
   insertSession,
+  insertUserIdentityIfAbsent,
   insertUserIfAbsent,
   listDashboardRooms,
   setRoomMemberPinned,
@@ -48,6 +51,7 @@ import {
   upsertRoomForVisit,
   upsertVisitMembership,
   type AccountDb,
+  type UserRecord,
 } from "./store";
 import {
   generateAccountToken,
@@ -236,15 +240,7 @@ export const verifyMagicLinkToken = async (
     throw new Error("Failed to load user after magic link verification");
   }
 
-  const sessionToken = generateAccountToken(options.randomBytes);
-  const sessionHash = await hashAccountToken(sessionToken);
-  await insertSession(db, {
-    tokenHash: sessionHash,
-    userId: user.id,
-    createdAt: now,
-    expiresAt: now + SESSION_TTL_MS,
-    lastSeenAt: now,
-  });
+  const sessionToken = await startSession(db, user.id, now, options.randomBytes);
 
   const nextPath = isValidNextPath(queryNext)
     ? queryNext
@@ -254,6 +250,134 @@ export const verifyMagicLinkToken = async (
   return {
     ok: true,
     user: toAccountUser(user),
+    sessionToken,
+    nextPath,
+  };
+};
+
+const startSession = async (
+  db: AccountDb,
+  userId: string,
+  now: number,
+  randomBytes?: RandomBytes
+): Promise<string> => {
+  const sessionToken = generateAccountToken(randomBytes);
+  const sessionHash = await hashAccountToken(sessionToken);
+  await insertSession(db, {
+    tokenHash: sessionHash,
+    userId,
+    createdAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+    lastSeenAt: now,
+  });
+  return sessionToken;
+};
+
+// --- Google sign-in ---------------------------------------------------------
+
+export interface GoogleSignInUserResult {
+  user: UserRecord;
+  /** True when this call created a new account. */
+  created: boolean;
+  /** True when an existing account with the same email was linked. */
+  linked: boolean;
+}
+
+/**
+ * Resolve the account for a verified Google identity:
+ * 1. known (provider, subject) identity wins;
+ * 2. otherwise the same normalized email links to an existing account
+ *    (carrying over magic-link accounts);
+ * 3. otherwise create a user with the Google name as display name.
+ */
+export const findOrLinkOrCreateGoogleUser = async (
+  db: AccountDb,
+  identity: GoogleIdentityClaims,
+  options: { now?: number; randomBytes?: RandomBytes } = {}
+): Promise<GoogleSignInUserResult> => {
+  const now = options.now ?? Date.now();
+  const existingIdentity = await getUserIdentity(
+    db,
+    GOOGLE_PROVIDER,
+    identity.subject
+  );
+  if (existingIdentity) {
+    const existingUser = await getUserById(db, existingIdentity.userId);
+    if (existingUser) {
+      return { user: existingUser, created: false, linked: false };
+    }
+  }
+
+  let user = await getUserByEmail(db, identity.email);
+  let created = false;
+  let linked = false;
+  if (user) {
+    linked = true;
+  } else {
+    const candidateId = generateUserId(options.randomBytes);
+    await insertUserIfAbsent(db, {
+      id: candidateId,
+      email: identity.email,
+      displayName: identity.displayName,
+      createdAt: now,
+    });
+    user = await getUserByEmail(db, identity.email);
+    if (!user) {
+      throw new Error("Failed to load user after Google sign-in");
+    }
+    created = user.id === candidateId;
+  }
+
+  const inserted = await insertUserIdentityIfAbsent(db, {
+    provider: GOOGLE_PROVIDER,
+    subject: identity.subject,
+    userId: user.id,
+    email: identity.email,
+    createdAt: now,
+  });
+  if (!inserted) {
+    const linkedIdentity = await getUserIdentity(
+      db,
+      GOOGLE_PROVIDER,
+      identity.subject
+    );
+    if (linkedIdentity && linkedIdentity.userId !== user.id) {
+      const linkedUser = await getUserById(db, linkedIdentity.userId);
+      if (linkedUser) {
+        return { user: linkedUser, created: false, linked: false };
+      }
+    }
+  }
+  return { user, created, linked };
+};
+
+export interface GoogleSignInResult {
+  user: AccountUser;
+  sessionToken: string;
+  nextPath: string;
+}
+
+/** Complete Google sign-in: find/link/create the user and start a session. */
+export const signInWithGoogle = async (
+  db: AccountDb,
+  claims: GoogleIdentityClaims,
+  options: { next?: unknown; now?: number; randomBytes?: RandomBytes } = {}
+): Promise<GoogleSignInResult> => {
+  const now = options.now ?? Date.now();
+  const resolved = await findOrLinkOrCreateGoogleUser(db, claims, {
+    now,
+    randomBytes: options.randomBytes,
+  });
+  const sessionToken = await startSession(
+    db,
+    resolved.user.id,
+    now,
+    options.randomBytes
+  );
+  const nextPath = sanitizeNextPath(options.next, DEFAULT_LOGIN_NEXT_PATH);
+  logEvent("auth.login", { userId: resolved.user.id, provider: GOOGLE_PROVIDER });
+  return {
+    user: toAccountUser(resolved.user),
     sessionToken,
     nextPath,
   };
