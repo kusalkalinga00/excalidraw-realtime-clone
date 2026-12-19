@@ -427,7 +427,11 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain("signatures.get(notice.id) === signature");
     expect(source).toContain("pointer-events-auto");
     expect(source).toContain("wrap-anywhere");
-    expect(readComponent("../routes/__root.tsx")).toContain("<Toaster />");
+    const rootSource = readComponent("../routes/__root.tsx");
+    expect(rootSource).toContain("<Toaster");
+    expect(rootSource).toContain('position="bottom-center"');
+    expect(rootSource).toContain("offset={{ bottom: 16 }}");
+    expect(rootSource).toContain("mobileOffset={{ bottom: 64 }}");
   });
 
   test("comments chip uses shadcn styling, fits 375px, and has an active state", () => {
