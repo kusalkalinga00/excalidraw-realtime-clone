@@ -98,15 +98,15 @@ export const validateCommentBody = (
   if (typeof value !== "string") {
     return { ok: false, message: "Comment body must be a string" };
   }
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return { ok: false, message: "Comment body must not be empty" };
-  }
-  if (hasDisallowedCommentBodyControlCharacter(trimmed)) {
+  if (hasDisallowedCommentBodyControlCharacter(value)) {
     return {
       ok: false,
       message: "Comment body must not contain control characters",
     };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, message: "Comment body must not be empty" };
   }
   if (countCommentCodePoints(trimmed) > MAX_COMMENT_BODY_LENGTH) {
     return {
@@ -124,15 +124,15 @@ export const validateCommentAuthorName = (
   if (typeof value !== "string") {
     return { ok: false, message: "Author name must be a string" };
   }
-  const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    return { ok: false, message: "Author name must not be empty" };
-  }
-  if (hasCommentControlCharacter(trimmed)) {
+  if (hasCommentControlCharacter(value)) {
     return {
       ok: false,
       message: "Author name must not contain control characters",
     };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, message: "Author name must not be empty" };
   }
   if (trimmed.length > MAX_COMMENT_AUTHOR_NAME_LENGTH) {
     return {
