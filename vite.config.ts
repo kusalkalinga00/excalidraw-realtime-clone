@@ -3,18 +3,23 @@ import react from "@vitejs/plugin-react";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 
-// Both optional features are opt-in:
+// Both optional features are opt-in and can be combined:
 // - ENABLE_R2=1 selects wrangler.r2.json (ROOM_FILES bucket binding).
 // - ENABLE_ACCOUNTS=1 selects wrangler.accounts.json (DB D1 binding).
+// - Both flags select wrangler.accounts.r2.json (D1 + R2).
 // The installed Cloudflare Vite plugin only accepts a configPath (no inline
-// programmatic config merge), so each feature has its own wrangler config.
+// programmatic config merge), so each feature combination has its own wrangler
+// config.
 const enableR2 = process.env.ENABLE_R2 === "1";
 const enableAccounts = process.env.ENABLE_ACCOUNTS === "1";
-const configPath = enableAccounts
-  ? "./wrangler.accounts.json"
-  : enableR2
-    ? "./wrangler.r2.json"
-    : undefined;
+const configPath =
+  enableAccounts && enableR2
+    ? "./wrangler.accounts.r2.json"
+    : enableAccounts
+      ? "./wrangler.accounts.json"
+      : enableR2
+        ? "./wrangler.r2.json"
+        : undefined;
 
 export default defineConfig({
   server: {
