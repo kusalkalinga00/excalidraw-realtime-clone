@@ -23,6 +23,8 @@ export const SHARE_LINK_TOKEN_BYTES = 32;
 export const MAX_AUTO_SNAPSHOTS = 50;
 export const MAX_MANUAL_SNAPSHOTS = 50;
 export const AUTO_SNAPSHOT_INTERVAL_MS = 10 * 60 * 1000;
+/** Edits must be quiet this long before an auto snapshot captures a scene. */
+export const AUTO_SNAPSHOT_QUIET_MS = 3_000;
 export const MAX_SNAPSHOT_NAME_LENGTH = 80;
 export const WS_ERROR_CODES = [
   "INVALID_JSON",

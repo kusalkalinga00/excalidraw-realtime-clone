@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   AUTO_SNAPSHOT_INTERVAL_MS,
+  AUTO_SNAPSHOT_QUIET_MS,
   MAX_AUTO_SNAPSHOTS,
   MAX_MANUAL_SNAPSHOTS,
   MAX_SNAPSHOT_NAME_LENGTH,
@@ -20,11 +21,13 @@ import {
   createSnapshotSummary,
   generateSnapshotId,
   getLatestSnapshot,
+  isAutoSnapshotQuiet,
   isValidSnapshotId,
   loadSnapshotIndexFromStorage,
   pruneSnapshotIndex,
   sanitizeSnapshotIndex,
   shouldCaptureAutoSnapshot,
+  shouldCaptureSettledAutoSnapshot,
   snapshotSceneStorageKey,
   validateSnapshotCreateBody,
   validateSnapshotName,
@@ -111,6 +114,7 @@ describe("snapshot schema additions", () => {
     expect(MAX_AUTO_SNAPSHOTS).toBe(50);
     expect(MAX_MANUAL_SNAPSHOTS).toBe(50);
     expect(AUTO_SNAPSHOT_INTERVAL_MS).toBe(10 * 60 * 1000);
+    expect(AUTO_SNAPSHOT_QUIET_MS).toBe(3_000);
     expect(MAX_SNAPSHOT_NAME_LENGTH).toBe(80);
     expect(WS_ERROR_CODES).toContain("SNAPSHOT_NOT_FOUND");
     expect(WS_ERROR_CODES).toContain("SNAPSHOT_LIMIT");
@@ -427,6 +431,122 @@ describe("shouldCaptureAutoSnapshot decision matrix", () => {
         liveElementCount: 1,
         now,
         trigger: "disconnect",
+      })
+    ).toBe(false);
+  });
+});
+
+describe("settled auto-snapshot decision", () => {
+  const now = 1_000_000_000;
+
+  test("quiet period elapses after AUTO_SNAPSHOT_QUIET_MS or with no accepted change yet", () => {
+    expect(isAutoSnapshotQuiet(null, now)).toBe(true);
+    expect(isAutoSnapshotQuiet(undefined, now)).toBe(true);
+    expect(isAutoSnapshotQuiet(now - AUTO_SNAPSHOT_QUIET_MS, now)).toBe(true);
+    expect(isAutoSnapshotQuiet(now - AUTO_SNAPSHOT_QUIET_MS - 1, now)).toBe(
+      true
+    );
+    expect(isAutoSnapshotQuiet(now - AUTO_SNAPSHOT_QUIET_MS + 1, now)).toBe(
+      false
+    );
+    expect(isAutoSnapshotQuiet(now, now)).toBe(false);
+    expect(isAutoSnapshotQuiet(now + 10, now)).toBe(false);
+  });
+
+  test("waits for quiet even when the first auto snapshot is pending", () => {
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [],
+        revision: 1,
+        liveElementCount: 1,
+        lastAcceptedChangeAt: now - 100,
+        now,
+      })
+    ).toBe(false);
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [],
+        revision: 1,
+        liveElementCount: 1,
+        lastAcceptedChangeAt: now - AUTO_SNAPSHOT_QUIET_MS,
+        now,
+      })
+    ).toBe(true);
+  });
+
+  test("captures a pending settled scene with no prior accepted change timestamp", () => {
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [],
+        revision: 1,
+        liveElementCount: 1,
+        lastAcceptedChangeAt: null,
+        now,
+      })
+    ).toBe(true);
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [],
+        revision: 1,
+        liveElementCount: 0,
+        lastAcceptedChangeAt: null,
+        now,
+      })
+    ).toBe(false);
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [],
+        revision: 0,
+        liveElementCount: 1,
+        lastAcceptedChangeAt: null,
+        now,
+      })
+    ).toBe(false);
+  });
+
+  test("requires a revision change since the latest snapshot and an elapsed interval for later captures", () => {
+    const recentAuto = summary("auto-recent", now - 1000, "auto", 2);
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [recentAuto],
+        revision: 3,
+        liveElementCount: 2,
+        lastAcceptedChangeAt: now - AUTO_SNAPSHOT_QUIET_MS,
+        now,
+      })
+    ).toBe(false);
+
+    const oldAuto = summary(
+      "auto-old",
+      now - AUTO_SNAPSHOT_INTERVAL_MS,
+      "auto",
+      2
+    );
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [oldAuto],
+        revision: 3,
+        liveElementCount: 2,
+        lastAcceptedChangeAt: now - AUTO_SNAPSHOT_QUIET_MS,
+        now,
+      })
+    ).toBe(true);
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [oldAuto],
+        revision: 2,
+        liveElementCount: 2,
+        lastAcceptedChangeAt: now - AUTO_SNAPSHOT_QUIET_MS,
+        now,
+      })
+    ).toBe(false);
+    expect(
+      shouldCaptureSettledAutoSnapshot({
+        index: [summary("manual", now - 1000, "manual", 2)],
+        revision: 3,
+        liveElementCount: 1,
+        lastAcceptedChangeAt: now - AUTO_SNAPSHOT_QUIET_MS + 1,
+        now,
       })
     ).toBe(false);
   });

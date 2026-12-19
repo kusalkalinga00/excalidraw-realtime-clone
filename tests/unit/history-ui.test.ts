@@ -18,6 +18,8 @@ import {
   formatSnapshotNoticeTime,
   formatSnapshotRelativeTime,
   formatSnapshotTime,
+  getAdjacentSnapshotId,
+  getHistoryFocusTarget,
   getSnapshotLabel,
   groupSnapshotsByDay,
   isPinnedSnapshot,
@@ -394,5 +396,92 @@ describe("flow copy and error mapping", () => {
       "Couldn't restore this version. Try again."
     );
     expect(mapHistoryError({ code: "ABORTED" })).toBe("Request was cancelled.");
+  });
+});
+
+describe("history focus restoration policy", () => {
+  test("picks the adjacent remaining entry after deleting a snapshot", () => {
+    expect(getAdjacentSnapshotId(["newest", "middle", "oldest"], "newest")).toBe(
+      "middle"
+    );
+    expect(getAdjacentSnapshotId(["newest", "middle", "oldest"], "middle")).toBe(
+      "oldest"
+    );
+    expect(getAdjacentSnapshotId(["newest", "middle", "oldest"], "oldest")).toBe(
+      "middle"
+    );
+    expect(getAdjacentSnapshotId(["only"], "only")).toBeNull();
+    expect(getAdjacentSnapshotId([], "gone")).toBeNull();
+    expect(getAdjacentSnapshotId(["a", "b"], "missing")).toBe("a");
+  });
+
+  test("save success focuses the created entry; failure returns to the name input", () => {
+    expect(
+      getHistoryFocusTarget({
+        action: "save",
+        outcome: "success",
+        createdSnapshotId: "snap-new",
+      })
+    ).toEqual({ kind: "snapshot-entry", snapshotId: "snap-new" });
+    expect(
+      getHistoryFocusTarget({ action: "save", outcome: "error" })
+    ).toEqual({ kind: "save-input" });
+  });
+
+  test("restore returns to its action button and rename returns to input on failure", () => {
+    expect(
+      getHistoryFocusTarget({ action: "restore", outcome: "success" })
+    ).toEqual({ kind: "restore-button" });
+    expect(
+      getHistoryFocusTarget({ action: "restore", outcome: "error" })
+    ).toEqual({ kind: "restore-button" });
+    expect(
+      getHistoryFocusTarget({ action: "rename", outcome: "success" })
+    ).toEqual({ kind: "rename-button" });
+    expect(
+      getHistoryFocusTarget({ action: "rename", outcome: "error" })
+    ).toEqual({ kind: "rename-input" });
+  });
+
+  test("delete focuses a neighbor entry, falls back to the name input, and returns to Delete on failure", () => {
+    expect(
+      getHistoryFocusTarget({
+        action: "delete",
+        outcome: "success",
+        previousSnapshotIds: ["a", "b", "c"],
+        deletedSnapshotId: "b",
+      })
+    ).toEqual({ kind: "snapshot-entry", snapshotId: "c" });
+    expect(
+      getHistoryFocusTarget({
+        action: "delete",
+        outcome: "success",
+        previousSnapshotIds: ["only"],
+        deletedSnapshotId: "only",
+      })
+    ).toEqual({ kind: "save-input" });
+    expect(
+      getHistoryFocusTarget({ action: "delete", outcome: "error" })
+    ).toEqual({ kind: "delete-button" });
+  });
+
+  test("list retry focuses the first loaded entry or falls back to the name input", () => {
+    expect(
+      getHistoryFocusTarget({
+        action: "list-retry",
+        outcome: "success",
+        resultSnapshotIds: ["first", "second"],
+      })
+    ).toEqual({ kind: "snapshot-entry", snapshotId: "first" });
+    expect(
+      getHistoryFocusTarget({
+        action: "list-retry",
+        outcome: "success",
+        resultSnapshotIds: [],
+      })
+    ).toEqual({ kind: "save-input" });
+    expect(
+      getHistoryFocusTarget({ action: "list-retry", outcome: "error" })
+    ).toEqual({ kind: "list-retry" });
   });
 });
