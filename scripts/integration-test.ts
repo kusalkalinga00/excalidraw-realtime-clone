@@ -17,6 +17,7 @@ import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
+  AUTO_SNAPSHOT_QUIET_MS,
   MAX_CONNECTIONS_PER_ROOM,
   MAX_ROOM_NAME_LENGTH,
   MAX_UPLOAD_FILE_BYTES,
@@ -67,6 +68,10 @@ const restoreDevVars = (): void => {
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+
+// Wait a little past the settled auto-snapshot quiet window for tests that
+// open History (GET /snapshots) after editing.
+const AUTO_SNAPSHOT_SETTLE_WAIT_MS = AUTO_SNAPSHOT_QUIET_MS + 150;
 
 const getFreePort = (): Promise<number> =>
   new Promise((resolvePort, rejectPort) => {
@@ -4519,8 +4524,8 @@ const tests: TestDefinition[] = [
         "INVALID_ROOM_ID"
       );
 
-      // Auto snapshot after the first edit: no auto exists yet and the scene
-      // has a live element.
+      // Auto snapshot only after the edit goes quiet: the first edit is not
+      // captured immediately while a drag burst may still be in progress.
       a.sendJson({
         type: "elementChange",
         data: [makeElement("auto-el", { version: 1 })],
@@ -4531,6 +4536,14 @@ const tests: TestDefinition[] = [
           message.data.some((element) => element.id === "auto-el")
       );
       assert.ok(autoChange.type === "elementChange");
+      const beforeQuietList = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      assert.equal(
+        beforeQuietList.snapshots.some((snapshot) => snapshot.kind === "auto"),
+        false
+      );
+      await sleep(AUTO_SNAPSHOT_SETTLE_WAIT_MS);
       const autoList = await readJson<SnapshotListBody>(
         await listSnapshots(room)
       );
@@ -4607,6 +4620,109 @@ const tests: TestDefinition[] = [
 
       assert.ok(server.output().includes('"event":"snapshot.create"'));
       assert.ok(server.output().includes('"event":"snapshot.delete"'));
+    },
+  },
+  {
+    name: "auto snapshot captures settled resized scene after a 0x0 drag burst and pre-change state on later edits",
+    run: async () => {
+      const room = uniqueRoom("snap-settled");
+      const a = track(await connect(port, room));
+      await requestSetup(a);
+
+      const hasShape = (
+        version: number,
+        message: WireServerMessage
+      ): boolean =>
+        message.type === "elementChange" &&
+        message.revision === version &&
+        message.data.some((element) => element.id === "drag-shape");
+
+      // Excalidraw emits a newly created shape at 0x0, then resizes it on the
+      // next sync within a drag burst (< 100 ms).
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("drag-shape", {
+            version: 1,
+            width: 0,
+            height: 0,
+          }),
+        ],
+      });
+      await a.nextMessage((message) => hasShape(1, message));
+      await sleep(40);
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("drag-shape", {
+            version: 2,
+            versionNonce: 101,
+            width: 160,
+            height: 90,
+          }),
+        ],
+      });
+      await a.nextMessage((message) => hasShape(2, message));
+
+      // Mid-burst GET does not capture the in-progress 0x0 shape.
+      const midBurst = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      assert.equal(
+        midBurst.snapshots.some((snapshot) => snapshot.kind === "auto"),
+        false
+      );
+
+      // Once quiet, opening History captures the settled resized scene.
+      await sleep(AUTO_SNAPSHOT_SETTLE_WAIT_MS);
+      const settled = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      const settledAutos = settled.snapshots.filter(
+        (snapshot) => snapshot.kind === "auto"
+      );
+      assert.equal(settledAutos.length, 1);
+      const settledDetail = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, settledAutos[0].id)
+      );
+      assert.equal(settledDetail.scene.elements.length, 1);
+      assert.equal(settledDetail.scene.elements[0].id, "drag-shape");
+      assert.equal(settledDetail.scene.elements[0].version, 2);
+      assert.equal(settledDetail.scene.elements[0].width, 160);
+      assert.equal(settledDetail.scene.elements[0].height, 90);
+
+      // With no auto snapshot present and edits quiet again, the next change
+      // captures the settled pre-change scene before applying itself.
+      const cleared = await deleteSnapshot(room, settledAutos[0].id);
+      assert.equal(cleared.status, 204);
+      a.sendJson({
+        type: "elementChange",
+        data: [
+          makeElement("drag-shape", {
+            version: 3,
+            versionNonce: 102,
+            width: 320,
+            height: 200,
+          }),
+        ],
+      });
+      await a.nextMessage((message) => hasShape(3, message));
+      const preChangeList = await readJson<SnapshotListBody>(
+        await listSnapshots(room)
+      );
+      const preChangeAuto = preChangeList.snapshots.find(
+        (snapshot) => snapshot.kind === "auto"
+      );
+      assert.ok(preChangeAuto);
+      assert.equal(preChangeAuto.revision, 2);
+      const preChangeDetail = await readJson<SnapshotDetailBody>(
+        await getSnapshot(room, preChangeAuto.id)
+      );
+      assert.equal(preChangeDetail.scene.elements.length, 1);
+      assert.equal(preChangeDetail.scene.elements[0].version, 2);
+      assert.equal(preChangeDetail.scene.elements[0].width, 160);
+      assert.equal(preChangeDetail.scene.elements[0].height, 90);
+      a.close();
     },
   },
   {
@@ -4930,6 +5046,7 @@ const tests: TestDefinition[] = [
       );
       assert.equal(change.type, "elementChange");
 
+      await sleep(AUTO_SNAPSHOT_SETTLE_WAIT_MS);
       const afterEdit = await readJson<SnapshotListBody>(
         await listSnapshots(limitRoom, { clientIp: "10.20.9.11" })
       );
@@ -5009,6 +5126,7 @@ const tests: TestDefinition[] = [
           message.data.some((element) => element.id === "cap-a")
       );
       assert.equal(first.type, "elementChange");
+      await sleep(AUTO_SNAPSHOT_SETTLE_WAIT_MS);
       const capList = await readJson<SnapshotListBody>(
         await listSnapshots(room)
       );

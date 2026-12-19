@@ -131,6 +131,7 @@ import {
   loadSnapshotIndexFromStorage,
   loadSnapshotSceneFromStorage,
   shouldCaptureAutoSnapshot,
+  shouldCaptureSettledAutoSnapshot,
   SNAPSHOT_BODY_MAX_BYTES,
   SNAPSHOT_INDEX_STORAGE_KEY,
   SNAPSHOT_IP_RATE_LIMIT,
@@ -248,6 +249,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   private meta: StoredRoomMeta = createEmptyRoomMetaState();
   private links: StoredRoomLinks = createDefaultRoomLinksState();
   private snapshots: SnapshotSummary[] = [];
+  /** Wall-clock time of the last accepted elementChange (in-memory). */
+  private lastAcceptedChangeAt: number | null = null;
   private roomHash: string | undefined;
   private ipAuthFailures = new Map<string, FixedWindowState>();
   private ipUploads = new Map<string, FixedWindowState>();
@@ -1156,6 +1159,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     event: ExcalidrawElementChange,
     roomHash: string | undefined
   ): Promise<void> {
+    const now = Date.now();
     if (event.fileRefs && Object.keys(event.fileRefs).length > 0) {
       if (!roomHash) {
         logEvent("invalid_message", {
@@ -1251,10 +1255,14 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       return;
     }
 
+    // If edits were quiet long enough and an auto snapshot is pending for
+    // the current scene, capture that settled pre-change state before
+    // applying the incoming change. Never captures mid-burst states.
+    await this.maybeCaptureAutoSnapshot(roomHash, "settled", now);
     this.scene = next;
     this.sceneBytes = nextBytes;
+    this.lastAcceptedChangeAt = now;
     this.broadcastSceneChange();
-    await this.maybeCaptureAutoSnapshot(roomHash, "edit");
   }
 
   private async authorizeHttpCredential(
@@ -1628,23 +1636,32 @@ export class ExcalidrawWebSocketServer extends DurableObject {
    */
   private async maybeCaptureAutoSnapshot(
     roomHash: string | undefined,
-    trigger: AutoSnapshotTrigger
+    trigger: AutoSnapshotTrigger | "settled",
+    now: number = Date.now()
   ): Promise<void> {
     try {
-      const now = Date.now();
       let liveElementCount = 0;
       for (const element of this.scene.elements) {
         if (!element.isDeleted) {
           liveElementCount += 1;
         }
       }
-      const shouldCapture = shouldCaptureAutoSnapshot({
-        index: this.snapshots,
-        revision: this.scene.revision,
-        liveElementCount,
-        now,
-        trigger,
-      });
+      const shouldCapture =
+        trigger === "settled"
+          ? shouldCaptureSettledAutoSnapshot({
+              index: this.snapshots,
+              revision: this.scene.revision,
+              liveElementCount,
+              lastAcceptedChangeAt: this.lastAcceptedChangeAt,
+              now,
+            })
+          : shouldCaptureAutoSnapshot({
+              index: this.snapshots,
+              revision: this.scene.revision,
+              liveElementCount,
+              now,
+              trigger,
+            });
       if (!shouldCapture) {
         return;
       }
@@ -1692,6 +1709,9 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       await discardRequestBody(request);
       return denied;
     }
+    // Opening History after edits have gone quiet should show the settled
+    // scene; capture the pending auto snapshot before listing.
+    await this.maybeCaptureAutoSnapshot(roomHash, "settled");
     return jsonResponse({ snapshots: this.snapshots });
   }
 
@@ -3057,6 +3077,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       this.meta = createEmptyRoomMetaState();
       this.links = createDefaultRoomLinksState();
       this.snapshots = [];
+      this.lastAcceptedChangeAt = null;
       this.roomHash = undefined;
       this.ipAuthFailures.clear();
       this.ipUploads.clear();
