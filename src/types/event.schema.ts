@@ -221,6 +221,22 @@ export const ViewportEventSchema = z.object({
   }),
 });
 
+export const PresentationEventSchema = z.object({
+  type: z.literal("presentation"),
+  data: z.object({
+    userId: z.string().min(1).max(PROTOCOL_LIMITS.maxIdLength),
+    action: z.enum(["start", "slide", "stop"]),
+    slideId: z
+      .string()
+      .min(1)
+      .max(PROTOCOL_LIMITS.maxIdLength)
+      .nullable(),
+    slideIndex: z.number().int().nonnegative(),
+    slideCount: z.number().int().nonnegative(),
+    username: UsernameSchema.optional(),
+  }),
+});
+
 export const AuthMessageSchema = z.union([
   z.strictObject({
     type: z.literal("auth"),
@@ -375,6 +391,7 @@ export type SnapshotsMessage = z.infer<typeof SnapshotsMessageSchema>;
 export type PointerEvent = z.infer<typeof PointerEventSchema>;
 export type FollowEvent = z.infer<typeof FollowEventSchema>;
 export type ViewportEvent = z.infer<typeof ViewportEventSchema>;
+export type PresentationEvent = z.infer<typeof PresentationEventSchema>;
 export type ExcalidrawElementChange = z.infer<
   typeof ExcalidrawElementChangeSchema
 >;
@@ -384,6 +401,7 @@ export const BufferEvent = z.union([
   PointerEventSchema,
   FollowEventSchema,
   ViewportEventSchema,
+  PresentationEventSchema,
   ExcalidrawElementChangeSchema,
 ]);
 
@@ -393,6 +411,7 @@ export const ServerMessageSchema = z.union([
   PointerEventSchema,
   FollowEventSchema,
   ViewportEventSchema,
+  PresentationEventSchema,
   ExcalidrawElementChangeSchema,
   ErrorMessageSchema,
   AuthStateMessageSchema,
@@ -409,6 +428,7 @@ export type ClientMessage =
   | PointerEvent
   | FollowEvent
   | ViewportEvent
+  | PresentationEvent
   | ExcalidrawElementChange
   | AuthMessage;
 
@@ -518,6 +538,18 @@ export const parseClientMessage = (
 
   if (type === "viewport") {
     const result = ViewportEventSchema.safeParse(parsed);
+    if (!result.success) {
+      return {
+        ok: false,
+        code: "INVALID_PAYLOAD",
+        error: formatZodError(result.error),
+      };
+    }
+    return { ok: true, message: result.data };
+  }
+
+  if (type === "presentation") {
+    const result = PresentationEventSchema.safeParse(parsed);
     if (!result.success) {
       return {
         ok: false,

@@ -1608,6 +1608,198 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "presentation relay to peers only, validates payloads, allows viewers, skips link-only outsiders, and is never persisted",
+    run: async () => {
+      const room = uniqueRoom("presentation-relay");
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+
+      const startFrame = {
+        type: "presentation",
+        data: {
+          userId: "user-a",
+          action: "start",
+          slideId: "frame-1",
+          slideIndex: 0,
+          slideCount: 3,
+          username: "Alice",
+        },
+      };
+      a.sendJson(startFrame);
+      const bStart = await b.nextMessage(
+        (message) => message.type === "presentation"
+      );
+      assert.deepEqual(bStart, startFrame);
+      await a.expectNoMessage();
+
+      const slideFrame = {
+        type: "presentation",
+        data: {
+          userId: "user-a",
+          action: "slide",
+          slideId: "frame-2",
+          slideIndex: 1,
+          slideCount: 3,
+        },
+      };
+      a.sendJson(slideFrame);
+      const bSlide = await b.nextMessage(
+        (message) => message.type === "presentation"
+      );
+      assert.deepEqual(bSlide, slideFrame);
+      await a.expectNoMessage();
+
+      // Invalid presentation payloads get sender-only errors.
+      const badFrames = [
+        {
+          type: "presentation",
+          data: { ...slideFrame.data, action: "pause" },
+        },
+        {
+          type: "presentation",
+          data: { ...slideFrame.data, slideIndex: -1 },
+        },
+        {
+          type: "presentation",
+          data: { ...slideFrame.data, slideIndex: 1.5 },
+        },
+        {
+          type: "presentation",
+          data: { ...slideFrame.data, slideCount: -1 },
+        },
+        {
+          type: "presentation",
+          data: { ...slideFrame.data, slideId: 42 },
+        },
+        {
+          type: "presentation",
+          data: { ...slideFrame.data, username: "Bad\u0007Name" },
+        },
+        {
+          type: "presentation",
+          data: { userId: "user-a", action: "stop", slideId: null },
+        },
+      ];
+      for (const frame of badFrames) {
+        a.sendJson(frame);
+        await expectErrorCode(a, "INVALID_PAYLOAD");
+      }
+      await b.expectNoMessage(
+        (message) => message.type === "presentation"
+      );
+
+      const stopFrame = {
+        type: "presentation",
+        data: {
+          userId: "user-a",
+          action: "stop",
+          slideId: null,
+          slideIndex: 1,
+          slideCount: 3,
+        },
+      };
+      a.sendJson(stopFrame);
+      const bStop = await b.nextMessage(
+        (message) => message.type === "presentation"
+      );
+      assert.deepEqual(bStop, stopFrame);
+      await a.expectNoMessage();
+
+      // Ephemeral: never persisted in room state.
+      const c = track(await connect(port, room));
+      const snapshot = await requestSetup(c);
+      assert.deepEqual(snapshot.data, []);
+      assert.deepEqual(snapshot.files, {});
+      assert.equal(snapshot.revision, 0);
+
+      // Viewers on a protected room can present and receive presentation frames.
+      const viewerRoom = uniqueRoom("presentation-viewer");
+      assert.equal((await setAuth(viewerRoom, "viewer passphrase")).status, 200);
+      const v1 = track(await connect(port, viewerRoom));
+      const v2 = track(await connect(port, viewerRoom));
+      const v1Snapshot = await requestSetup(v1);
+      const v2Snapshot = await requestSetup(v2);
+      assert.equal(v1Snapshot.auth?.role, "viewer");
+      assert.equal(v2Snapshot.auth?.role, "viewer");
+
+      v1.sendJson(startFrame);
+      const viewerStart = await v2.nextMessage(
+        (message) => message.type === "presentation"
+      );
+      assert.deepEqual(viewerStart, startFrame);
+      await v1.expectNoMessage();
+
+      v2.sendJson({ ...slideFrame, data: { ...slideFrame.data, userId: "user-b" } });
+      const viewerSlide = await v1.nextMessage(
+        (message) => message.type === "presentation"
+      );
+      assert.equal(viewerSlide.type, "presentation");
+      if (viewerSlide.type === "presentation") {
+        assert.equal(viewerSlide.data.userId, "user-b");
+      }
+      await v2.expectNoMessage();
+
+      // Link-only room: unauthorized link-only sockets never receive or relay.
+      const linkRoom = uniqueRoom("presentation-link-only");
+      const passphrase = "presentation link passphrase";
+      assert.equal((await setAuth(linkRoom, passphrase)).status, 200);
+      const viewCreate = await createLink(linkRoom, "view", passphrase);
+      assert.equal(viewCreate.status, 200);
+      const viewToken = (await readJson<{ token: string }>(viewCreate)).token;
+      assert.equal((await setViewAccess(linkRoom, "link", passphrase)).status, 200);
+
+      const insider = track(await connect(port, linkRoom));
+      await requestSetup(insider);
+      insider.sendJson({ type: "auth", linkToken: viewToken });
+      await nextAuthState(insider, { protected: true, role: "viewer" });
+      const peer = track(await connect(port, linkRoom));
+      await requestSetup(peer);
+      peer.sendJson({ type: "auth", token: passphrase });
+      await nextAuthState(peer, { protected: true, role: "editor" });
+
+      const outsider = track(await connect(port, linkRoom));
+      outsider.sendRaw("setup");
+      await expectErrorCode(outsider, "LINK_REQUIRED");
+
+      insider.sendJson(startFrame);
+      const peerPresentation = await peer.nextMessage(
+        (message) => message.type === "presentation"
+      );
+      assert.deepEqual(peerPresentation, startFrame);
+      await outsider.expectNoMessage(
+        (message) => message.type === "presentation",
+        350
+      );
+
+      outsider.sendJson({
+        type: "presentation",
+        data: {
+          userId: "outsider",
+          action: "start",
+          slideId: "frame-1",
+          slideIndex: 0,
+          slideCount: 1,
+        },
+      });
+      await Promise.all([
+        insider.expectNoMessage(
+          (message) =>
+            message.type === "presentation" &&
+            message.data.userId === "outsider",
+          350
+        ),
+        peer.expectNoMessage(
+          (message) =>
+            message.type === "presentation" &&
+            message.data.userId === "outsider",
+          350
+        ),
+      ]);
+    },
+  },
+  {
     name: "no-op updates produce no broadcast or revision change; files sync and persist",
     run: async () => {
       const room = uniqueRoom("noop");

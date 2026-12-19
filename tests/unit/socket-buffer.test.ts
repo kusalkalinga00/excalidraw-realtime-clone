@@ -11,6 +11,7 @@ import type {
   ExcalidrawElementChange,
   FollowEvent,
   PointerEvent,
+  PresentationEvent,
   ViewportEvent,
 } from "../../src/types/event.schema";
 
@@ -290,5 +291,60 @@ describe("outgoing viewport and follow buffering", () => {
       data: { userId: "u1", targetUserId: "u2", action: "unfollow" },
     });
     expect(buffered.elementChange).toBeUndefined();
+  });
+});
+
+describe("presentation buffering and throttling", () => {
+  const presentation = (
+    userId: string,
+    action: "start" | "slide" | "stop",
+    slideIndex: number,
+    slideId: string | null = "frame-1"
+  ): PresentationEvent => ({
+    type: "presentation",
+    data: {
+      userId,
+      action,
+      slideId,
+      slideIndex,
+      slideCount: 3,
+    },
+  });
+
+  test("keeps the latest presentation frame per user", () => {
+    const buffered: BufferedEvents = {};
+    bufferOutgoingEvent(buffered, presentation("u1", "start", 0));
+    bufferOutgoingEvent(buffered, presentation("u1", "slide", 1, "frame-2"));
+    bufferOutgoingEvent(buffered, presentation("u2", "start", 0));
+    expect(Object.keys(buffered).sort()).toEqual([
+      "presentation:u1",
+      "presentation:u2",
+    ]);
+    expect(buffered["presentation:u1"]).toMatchObject({
+      data: { action: "slide", slideIndex: 1, slideId: "frame-2" },
+    });
+  });
+
+  test("throttles presentation frames like pointer frames with trailing slide", () => {
+    const buffered: BufferedEvents = {
+      "presentation:u1": presentation("u1", "slide", 2, "frame-3"),
+    };
+    const lastSent = new Map<string, number>([["presentation:u1", 1000]]);
+    const early = collectFlushableBufferedEvents(buffered, 1010, lastSent);
+    expect(early.ready).toEqual([]);
+    expect(early.remaining["presentation:u1"]).toMatchObject({
+      data: { slideIndex: 2 },
+    });
+
+    const due = collectFlushableBufferedEvents(
+      early.remaining,
+      1000 + POINTER_MIN_SEND_INTERVAL_MS,
+      lastSent
+    );
+    expect(due.remaining).toEqual({});
+    expect(due.ready.map((item) => item.key)).toEqual(["presentation:u1"]);
+    expect(due.ready[0]?.event).toMatchObject({
+      data: { action: "slide", slideIndex: 2 },
+    });
   });
 });
