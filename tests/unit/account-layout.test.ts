@@ -68,6 +68,16 @@ describe("account and dashboard layout", () => {
     expect(ruleBody(".account-actions-row")).toContain("flex-wrap: wrap");
     expect(ruleBody(".account-devlink a")).toContain("overflow-wrap: anywhere");
     expect(ruleBody("a.home-button")).toContain("text-decoration: none");
+    const googleButton = ruleBody(".account-google-button");
+    expect(googleButton).toContain("min-height: 50px");
+    expect(googleButton).toContain("background: var(--home-surface)");
+    expect(googleButton).toContain("color: var(--home-text)");
+    expect(ruleBody(".account-google-mark")).toContain("width: 20px");
+    const divider = ruleBody(".account-auth-divider");
+    expect(divider).toContain("display: flex");
+    expect(ruleBody(".account-auth-divider::before,\n.account-auth-divider::after")).toContain(
+      "background: var(--home-border)"
+    );
   });
 
   test("dashboard rooms wrap actions, truncate names, and fit 375px", () => {

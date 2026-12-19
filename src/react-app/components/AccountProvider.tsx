@@ -34,7 +34,12 @@ const AccountProvider = ({ children }: AccountProviderProps) => {
     if (requestRef.current !== requestId) {
       return;
     }
-    dispatch({ type: "resolved", enabled: result.enabled, user: result.user });
+    dispatch({
+      type: "resolved",
+      enabled: result.enabled,
+      user: result.user,
+      signIn: result.signIn,
+    });
   }, []);
 
   useEffect(() => {
@@ -83,6 +88,7 @@ const AccountProvider = ({ children }: AccountProviderProps) => {
       enabled: state.enabled,
       status: state.status,
       user: state.user,
+      signIn: state.signIn,
       refresh,
       signOut,
       updateDisplayName,
