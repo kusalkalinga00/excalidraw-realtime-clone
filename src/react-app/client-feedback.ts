@@ -54,6 +54,7 @@ export const NOTICE_LIMITS = {
   accessSuccessAutoDismissMs: 5000,
   shareLinkAutoDismissMs: 3000,
   historyRestoredAutoDismissMs: 6000,
+  commentAutoDismissMs: 4000,
 } as const;
 
 export const noticeRole = (tone: NoticeTone): "status" | "alert" =>
@@ -180,6 +181,24 @@ export const createVersionRestoredNotice = (message: string): ClientNotice => ({
   message,
   autoDismissMs: NOTICE_LIMITS.historyRestoredAutoDismissMs,
 });
+
+/** Toast shown to others when a new comment thread is created in the room. */
+export const createCommentNotice = (
+  authorName: string,
+  threadId: string
+): ClientNotice => {
+  const trimmed = typeof authorName === "string" ? authorName.trim() : "";
+  const safeName = (trimmed || "Someone").slice(0, 64);
+  const safeThreadId =
+    (typeof threadId === "string" ? threadId.trim().slice(0, 64) : "") ||
+    "unknown";
+  return {
+    id: `comments:created:${safeThreadId}`,
+    tone: "success",
+    message: `${safeName} commented`,
+    autoDismissMs: NOTICE_LIMITS.commentAutoDismissMs,
+  };
+};
 
 export const createDownloadFailedNotice = (fileId?: string): ClientNotice => ({
   id: fileId ? `file-download:${fileId}` : "file-download",
