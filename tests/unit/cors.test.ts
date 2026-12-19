@@ -138,7 +138,7 @@ describe("isOriginAllowed", () => {
 });
 
 describe("buildCorsHeaders", () => {
-  const expectedMethods = "GET,POST,PUT,DELETE,HEAD,OPTIONS";
+  const expectedMethods = "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS";
   const expectedAllowHeaders =
     "Authorization, Content-Type, X-File-Created, X-File-Version";
 
