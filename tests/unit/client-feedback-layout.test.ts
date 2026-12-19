@@ -815,8 +815,8 @@ describe("client feedback overlay layout", () => {
       "utf8"
     );
     expect(canvasSource).toContain("<CommentsPanel");
-    expect(canvasSource).toContain("setCommentsEvent({ ...event, seq })");
+    expect(canvasSource).toContain("setCommentsEvents((current) => [");
     expect(canvasSource).toContain("setCommentsSyncKey((key) => key + 1)");
-    expect(canvasSource).toContain("commentsEvent={commentsEvent}");
+    expect(canvasSource).toContain("commentsEvents={commentsEvents}");
   });
 });

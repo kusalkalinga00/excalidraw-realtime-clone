@@ -77,8 +77,8 @@ export interface CommentsPanelProps {
   accountUserId: string | null;
   excalidrawAPI: ExcalidrawImperativeAPI | null;
   getCredential: () => { token: string } | null;
-  /** Latest `comments` WS broadcast forwarded by the room component. */
-  commentsEvent?: CommentsFeedEvent | null;
+  /** Latest `comments` WS broadcasts forwarded by the room component. */
+  commentsEvents?: readonly CommentsFeedEvent[];
   /** Bumped on socket (re)open so comments missed while offline refetch. */
   syncKey?: number;
   onNotice?: (notice: ClientNotice) => void;
@@ -94,6 +94,8 @@ interface PendingCreate {
   body: string;
   authorName: string;
 }
+
+const EMPTY_COMMENTS_EVENTS: readonly CommentsFeedEvent[] = [];
 
 const anchorKeyOf = (anchor: CommentAnchor): string =>
   `${anchor.x}|${anchor.y}|${anchor.elementId ?? ""}`;
@@ -160,7 +162,7 @@ const CommentsPanel = ({
   accountUserId,
   excalidrawAPI,
   getCredential,
-  commentsEvent = null,
+  commentsEvents = EMPTY_COMMENTS_EVENTS,
   syncKey = 0,
   onNotice,
 }: CommentsPanelProps) => {
@@ -406,62 +408,63 @@ const CommentsPanel = ({
   }, [excalidrawAPI]);
 
   // Live `comments` WS updates + "<name> commented" toasts for others' threads.
+  // Every event newer than the last processed sequence is applied in order so
+  // frames batched into one React render are never skipped.
   useEffect(() => {
-    if (!commentsEvent) {
+    const newEvents = commentsEvents
+      .filter((item) => item.seq > lastEventSeqRef.current)
+      .sort((a, b) => a.seq - b.seq);
+    if (newEvents.length === 0) {
       return;
     }
-    if (commentsEvent.seq === lastEventSeqRef.current) {
-      return;
-    }
-    lastEventSeqRef.current = commentsEvent.seq;
-    const event = commentsEvent;
-    const eventThread = event.thread;
-    let autoOwnThread = false;
-    if (event.reason === "created" && eventThread) {
-      const first = eventThread.comments[0];
-      if (first) {
-        const pending = pendingCreatesRef.current;
-        const matchIndex = pending.findIndex(
-          (item) =>
-            item.body === first.body &&
-            item.authorName === first.author.name &&
-            item.anchorKey === anchorKeyOf(eventThread.anchor)
-        );
-        if (matchIndex !== -1) {
-          pending.splice(matchIndex, 1);
-          rememberOwn([first.id]);
-          autoOwnThread = true;
+    lastEventSeqRef.current = newEvents[newEvents.length - 1]!.seq;
+    for (const event of newEvents) {
+      const eventThread = event.thread;
+      let autoOwnThread = false;
+      if (event.reason === "created" && eventThread) {
+        const first = eventThread.comments[0];
+        if (first) {
+          const pending = pendingCreatesRef.current;
+          const matchIndex = pending.findIndex(
+            (item) =>
+              item.body === first.body &&
+              item.authorName === first.author.name &&
+              item.anchorKey === anchorKeyOf(eventThread.anchor)
+          );
+          if (matchIndex !== -1) {
+            pending.splice(matchIndex, 1);
+            rememberOwn([first.id]);
+            autoOwnThread = true;
+          }
         }
       }
-    }
-    const alreadyOwned = eventThread
-      ? eventThread.comments.some((comment) =>
-          authoredIdsRef.current.has(comment.id)
-        )
-      : false;
-    setThreads((current) => applyCommentsMessage(current, event));
-    if (eventThread) {
-      setLoaded(true);
-    } else if (selectedThreadIdRef.current === event.threadId) {
-      selectedThreadIdRef.current = null;
-      setSelectedThreadId(null);
-      setPanelStatus("That comment thread was deleted.");
-      requestAnimationFrame(() => {
-        if (mountedRef.current) {
-          chipRef.current?.focus();
-        }
+      const alreadyOwned = eventThread
+        ? eventThread.comments.some((comment) =>
+            authoredIdsRef.current.has(comment.id)
+          )
+        : false;
+      setThreads((current) => applyCommentsMessage(current, event));
+      if (eventThread) {
+        setLoaded(true);
+      } else if (selectedThreadIdRef.current === event.threadId) {
+        selectedThreadIdRef.current = null;
+        setSelectedThreadId(null);
+        setPanelStatus("That comment thread was deleted.");
+        requestAnimationFrame(() => {
+          if (mountedRef.current) {
+            chipRef.current?.focus();
+          }
+        });
+      }
+      const commenter = getNewThreadCommenter(event, {
+        isOwnThread: autoOwnThread || alreadyOwned,
+        currentUserId: accountUserIdRef.current,
       });
+      if (commenter && eventThread) {
+        onNoticeRef.current?.(createCommentNotice(commenter, eventThread.id));
+      }
     }
-    const commenter = getNewThreadCommenter(event, {
-      isOwnThread: autoOwnThread || alreadyOwned,
-      currentUserId: accountUserIdRef.current,
-    });
-    if (commenter && eventThread) {
-      onNoticeRef.current?.(
-        createCommentNotice(commenter, eventThread.id)
-      );
-    }
-  }, [commentsEvent, rememberOwn]);
+  }, [commentsEvents, rememberOwn]);
 
   // Close a popover whose thread vanished from the list (e.g. after refetch).
   useEffect(() => {

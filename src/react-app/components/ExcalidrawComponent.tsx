@@ -325,8 +325,7 @@ const ExcalidrawComponent = () => {
   const [snapshotsEvent, setSnapshotsEvent] =
     useState<SnapshotsFeedEvent | null>(null);
   const snapshotsEventSeqRef = useRef(0);
-  const [commentsEvent, setCommentsEvent] =
-    useState<CommentsFeedEvent | null>(null);
+  const [commentsEvents, setCommentsEvents] = useState<CommentsFeedEvent[]>([]);
   const commentsEventSeqRef = useRef(0);
   const [commentsSyncKey, setCommentsSyncKey] = useState(0);
   const restoredNoticeAbortRef = useRef<AbortController | null>(null);
@@ -1628,7 +1627,7 @@ const ExcalidrawComponent = () => {
     forceReplaceNextSnapshotRef.current = false;
     suppressNextAutoDowngradeRef.current = false;
     commentsEventSeqRef.current = 0;
-    setCommentsEvent(null);
+    setCommentsEvents([]);
   };
 
   const handleSocketOpen = () => {
@@ -1739,7 +1738,8 @@ const ExcalidrawComponent = () => {
     } else if (event.type === "comments") {
       const seq = commentsEventSeqRef.current + 1;
       commentsEventSeqRef.current = seq;
-      setCommentsEvent({ ...event, seq });
+      const feedEvent: CommentsFeedEvent = { ...event, seq };
+      setCommentsEvents((current) => [...current, feedEvent].slice(-50));
     } else if (event.type === "error") {
       const pendingPrivate = awaitingPrivateAuthRef.current;
       if (pendingPrivate) {
@@ -2738,7 +2738,7 @@ const ExcalidrawComponent = () => {
           accountUserId={account.user?.id ?? null}
           excalidrawAPI={excalidrawAPI}
           getCredential={getCredential}
-          commentsEvent={commentsEvent}
+          commentsEvents={commentsEvents}
           syncKey={commentsSyncKey}
           onNotice={pushNotice}
         />
