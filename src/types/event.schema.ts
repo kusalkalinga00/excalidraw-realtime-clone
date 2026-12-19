@@ -355,7 +355,7 @@ export type SnapshotSummary = z.infer<typeof SnapshotSummarySchema>;
 export const SnapshotsMessageSchema = z.object({
   type: z.literal("snapshots"),
   reason: z.enum(["created", "renamed", "deleted", "restored"]),
-  snapshotId: z.string(),
+  snapshotId: z.string().min(1),
   by: z.string().max(64).nullable(),
 });
 export type SnapshotsMessage = z.infer<typeof SnapshotsMessageSchema>;

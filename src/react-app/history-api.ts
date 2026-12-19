@@ -2,7 +2,11 @@ import { z } from "zod";
 import {
   BinaryFileSchema,
   ExcalidrawElementSchema,
+  MAX_SNAPSHOT_NAME_LENGTH,
   ServerMessageSchema,
+  SnapshotKindSchema,
+  SnapshotSummarySchema,
+  SnapshotsMessageSchema,
   StoredFileRefSchema,
   type ServerMessage,
   type StoredFileRef,
@@ -17,28 +21,16 @@ import {
 } from "./api-url";
 import { parseRetryAfterMs } from "./file-transfer";
 
-export const MAX_SNAPSHOT_NAME_LENGTH = 80;
-
-/**
- * Local mirror of the version history contract shared with the server. The
- * server adds matching schemas to `src/types/event.schema.ts`; these are kept
- * here so the client can be built and validated independently.
- */
-export const SNAPSHOT_KINDS = ["auto", "manual", "pre-restore"] as const;
-
-export const SnapshotKindSchema = z.enum(SNAPSHOT_KINDS);
+// Snapshot schemas are shared with the server via `src/types/event.schema.ts`.
+export {
+  MAX_SNAPSHOT_NAME_LENGTH,
+  SnapshotKindSchema,
+  SnapshotSummarySchema,
+  SnapshotsMessageSchema,
+};
+export const SNAPSHOT_KINDS = SnapshotKindSchema.options;
 export type SnapshotKind = z.infer<typeof SnapshotKindSchema>;
 
-export const SnapshotSummarySchema = z.object({
-  id: z.string().min(1),
-  createdAt: z.number().finite(),
-  kind: SnapshotKindSchema,
-  name: z.string().nullable(),
-  createdBy: z.string().nullable(),
-  revision: z.number().int().nonnegative(),
-  elementCount: z.number().int().nonnegative(),
-  bytes: z.number().int().nonnegative(),
-});
 export type SnapshotSummary = z.infer<typeof SnapshotSummarySchema>;
 
 export const SnapshotsResponseSchema = z.object({
@@ -79,13 +71,6 @@ export type RestoreSnapshotResponse = z.infer<
   typeof RestoreSnapshotResponseSchema
 >;
 
-/** Server -> client broadcast after a snapshot is created/renamed/deleted/restored. */
-export const SnapshotsMessageSchema = z.object({
-  type: z.literal("snapshots"),
-  reason: z.enum(["created", "renamed", "deleted", "restored"]),
-  snapshotId: z.string().min(1),
-  by: z.string().nullable(),
-});
 export type SnapshotsMessage = z.infer<typeof SnapshotsMessageSchema>;
 
 /** Validate a candidate `snapshots` WS frame; returns null when malformed. */
