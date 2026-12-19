@@ -281,17 +281,19 @@ describe("auth endpoints", () => {
     expect(requests[0].init.credentials).toBe("same-origin");
     expect(requests[0].init.body).toBeUndefined();
 
-    const unauth = makeFetch(
+    // The server is idempotent (always 204), but any unexpected failure still
+    // surfaces as an AccountApiError.
+    const failure = makeFetch(
       () =>
-        new Response(JSON.stringify({ code: "UNAUTHENTICATED" }), {
-          status: 401,
+        new Response(JSON.stringify({ code: "PERSISTENCE_FAILED" }), {
+          status: 500,
         })
     );
     const error = await catchAccountError(
-      logout({ fetchImpl: unauth.fetchImpl, location })
+      logout({ fetchImpl: failure.fetchImpl, location })
     );
-    expect(error.code).toBe("UNAUTHENTICATED");
-    expect(error.status).toBe(401);
+    expect(error.code).toBe("PERSISTENCE_FAILED");
+    expect(error.status).toBe(500);
   });
 });
 

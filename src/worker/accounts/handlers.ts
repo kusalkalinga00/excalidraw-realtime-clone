@@ -312,29 +312,23 @@ export const handleLogout = async (c: AppContext): Promise<Response> => {
     return guard;
   }
   const token = parseSessionCookie(c.req.header("Cookie"));
-  if (!token) {
-    await discardRequestBody(c.req.raw);
-    return errorResponse("UNAUTHENTICATED", "Sign in required", 401);
-  }
-  try {
-    const session = await logoutSession(db, token);
-    await discardRequestBody(c.req.raw);
-    if (!session) {
-      return errorResponse("UNAUTHENTICATED", "Sign in required", 401, {
-        headers: { "Set-Cookie": buildClearSessionCookie(c.req.url) },
+  if (token) {
+    try {
+      await logoutSession(db, token);
+    } catch (error) {
+      logError("persistence.failed", {
+        operation: "accounts.logout",
+        error: getErrorMessage(error),
       });
+      await discardRequestBody(c.req.raw);
+      return errorResponse("PERSISTENCE_FAILED", "Failed to sign out", 500);
     }
-    return new Response(null, {
-      status: 204,
-      headers: { "Set-Cookie": buildClearSessionCookie(c.req.url) },
-    });
-  } catch (error) {
-    logError("persistence.failed", {
-      operation: "accounts.logout",
-      error: getErrorMessage(error),
-    });
-    return errorResponse("PERSISTENCE_FAILED", "Failed to sign out", 500);
   }
+  await discardRequestBody(c.req.raw);
+  return new Response(null, {
+    status: 204,
+    headers: { "Set-Cookie": buildClearSessionCookie(c.req.url) },
+  });
 };
 
 export const handleGetMe = async (c: AppContext): Promise<Response> => {

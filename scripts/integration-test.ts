@@ -6004,18 +6004,30 @@ const tests: TestDefinition[] = [
         method: "POST",
         headers: { Cookie: aliceFirst.cookie },
       });
-      assert.equal(logoutAgain.status, 401);
+      assert.equal(logoutAgain.status, 204);
+      const logoutAgainCookie = logoutAgain.headers.get("set-cookie");
+      assert.ok(logoutAgainCookie?.startsWith("exr_session=;"));
+      assert.ok(logoutAgainCookie.includes("Max-Age=0"));
       await logoutAgain.body?.cancel();
       const logoutNoCookie = await fetch(`${base}/api/auth/logout`, {
         method: "POST",
       });
-      assert.equal(logoutNoCookie.status, 401);
+      assert.equal(logoutNoCookie.status, 204);
+      assert.ok(logoutNoCookie.headers.get("set-cookie")?.startsWith("exr_session=;"));
       await logoutNoCookie.body?.cancel();
+      const logoutBadCookie = await fetch(`${base}/api/auth/logout`, {
+        method: "POST",
+        headers: { Cookie: "exr_session=not-a-token" },
+      });
+      assert.equal(logoutBadCookie.status, 204);
+      assert.ok(logoutBadCookie.headers.get("set-cookie")?.startsWith("exr_session=;"));
+      await logoutBadCookie.body?.cancel();
       const logoutCrossOrigin = await fetch(`${base}/api/auth/logout`, {
         method: "POST",
         headers: { Cookie: nextCookie, Origin: "https://evil.example" },
       });
       assert.equal(logoutCrossOrigin.status, 403);
+      assert.equal(logoutCrossOrigin.headers.get("set-cookie"), null);
       await logoutCrossOrigin.body?.cancel();
       // Valid session still works after the rejected cross-origin logout.
       const nextMe = await fetch(`${base}/api/me`, {
