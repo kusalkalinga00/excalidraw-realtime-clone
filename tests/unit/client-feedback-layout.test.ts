@@ -583,4 +583,241 @@ describe("client feedback overlay layout", () => {
     expect(ruleBody(".excal-client-notices")).toContain("pointer-events: none");
     expect(ruleBody(".excal-client-notice")).toContain("pointer-events: auto");
   });
+
+  test("comments chip matches HUD chips, fits 375px, and has an active state", () => {
+    const wrapper = ruleBody(".excal-client-comments");
+    expect(wrapper).toContain("position: relative");
+    expect(wrapper).toContain("pointer-events: auto");
+
+    const chip = ruleBody(".excal-client-comments__chip");
+    expect(chip).toContain("min-height: 24px");
+    expect(chip).toContain("padding: 4px 10px");
+    expect(chip).toContain("pointer-events: auto");
+    expect(chip).toContain("cursor: pointer");
+    expect(chip).toContain("touch-action: manipulation");
+    expect(ruleBody(".excal-client-comments__chip:focus-visible")).toContain(
+      "outline"
+    );
+    expect(ruleBody(".excal-client-comments__chip--active")).toContain(
+      "rgba(251, 191, 36"
+    );
+    expect(ruleBody(".excal-client-comments__count")).toContain(
+      "border-radius: 999px"
+    );
+    expect(ruleBody(".excal-client-comments__sr-only")).toContain(
+      "clip: rect(0, 0, 0, 0)"
+    );
+
+    const narrowChip = ruleBody(".excal-client-comments__chip", narrowBlock);
+    expect(narrowChip).toContain("min-height: 20px");
+    expect(narrowChip).toContain("padding: 2px 8px");
+    expect(narrowChip).toContain("font-size: 11px");
+    expect(ruleBody(".excal-client-comments", narrowBlock)).toContain(
+      "flex: 0 0 auto"
+    );
+    expect(ruleBody(".excal-client-comments__icon", narrowBlock)).toContain(
+      "width: 11px"
+    );
+    expect(ruleBody(".excal-client-comments__count", narrowBlock)).toContain(
+      "min-width: 14px"
+    );
+
+    const compactChip = ruleBody(".excal-client-comments__chip", compactBlock);
+    expect(compactChip).toContain("padding: 2px 6px");
+    expect(compactChip).toContain("gap: 3px");
+    expect(compactBlock).toContain(".excal-client-share__chip-label");
+    expect(compactBlock).toContain(".excal-client-history__chip-label");
+    expect(compactBlock).toContain(".excal-client-comments__label");
+    expect(compactBlock).toContain("display: none");
+    expect(ruleBody(".excal-client-room-name", compactBlock)).toContain(
+      "max-width: 96px"
+    );
+    expect(ruleBody(".excal-client-display-name", compactBlock)).toContain(
+      "max-width: 96px"
+    );
+  });
+
+  test("comment pins, draft capture, panel, and popovers stay layered and scroll-safe", () => {
+    const pins = ruleBody(".excal-client-comments__pins");
+    expect(pins).toContain("position: fixed");
+    expect(pins).toContain("inset: 0");
+    expect(pins).toContain("z-index: 21");
+    expect(pins).toContain("pointer-events: none");
+    expect(pins).toContain("overflow: hidden");
+    const pin = ruleBody(".excal-client-comments__pin");
+    expect(pin).toContain("position: absolute");
+    expect(pin).toContain("pointer-events: auto");
+    expect(pin).toContain("cursor: pointer");
+    expect(pin).toContain("transform: translate(-50%");
+    expect(ruleBody(".excal-client-comments__pin-face")).toContain(
+      "border-radius: 15px"
+    );
+    expect(ruleBody(".excal-client-comments__draft-pin")).toContain(
+      "pointer-events: none"
+    );
+    expect(ruleBody(".excal-client-comments__draft-dot")).toContain(
+      "animation: excal-client-comments-pulse"
+    );
+
+    const capture = ruleBody(".excal-client-comments__capture");
+    expect(capture).toContain("position: fixed");
+    expect(capture).toContain("inset: 0");
+    expect(capture).toContain("z-index: 19");
+    expect(capture).toContain("cursor: crosshair");
+    expect(ruleBody(".excal-client-comments__mode-hint")).toContain(
+      "pointer-events: none"
+    );
+
+    const panel = ruleBody(".excal-client-comments__panel");
+    expect(panel).toContain("position: fixed");
+    expect(panel).toContain("top: 0");
+    expect(panel).toContain("right: 0");
+    expect(panel).toContain("bottom: 0");
+    expect(panel).toContain("z-index: 35");
+    expect(panel).toContain("width: min(390px, 100vw)");
+    expect(panel).toContain("pointer-events: auto");
+    expect(ruleBody(".excal-client-comments__body")).toContain(
+      "overflow-y: auto"
+    );
+    expect(ruleBody(".excal-client-comments__body")).toContain(
+      "overscroll-behavior: contain"
+    );
+    expect(ruleBody(".excal-client-comments__tab")).toContain("min-height: 40px");
+    expect(ruleBody(".excal-client-comments__tab--active")).toContain(
+      "border-bottom-color: #fbbf24"
+    );
+    expect(ruleBody(".excal-client-comments__item")).toContain("min-width: 0");
+    expect(ruleBody(".excal-client-comments__item")).toContain(
+      "text-align: left"
+    );
+    expect(ruleBody(".excal-client-comments__item-excerpt")).toContain(
+      "overflow-wrap: anywhere"
+    );
+    expect(ruleBody(".excal-client-comments__button")).toContain(
+      "min-height: 34px"
+    );
+    expect(ruleBody(".excal-client-comments__button--danger")).toContain(
+      "rgba(248, 113, 113"
+    );
+
+    const popover = ruleBody(".excal-client-comments__popover");
+    expect(popover).toContain("position: fixed");
+    expect(popover).toContain("left: var(--comment-popover-left");
+    expect(popover).toContain("top: var(--comment-popover-top");
+    expect(popover).toContain("z-index: 40");
+    expect(popover).toContain("width: min(340px, calc(100vw - 24px))");
+    expect(popover).toContain("max-height: min(560px, calc(100dvh - 24px))");
+    expect(popover).toContain("overflow-y: auto");
+    expect(popover).toContain("pointer-events: auto");
+    expect(ruleBody(".excal-client-comments__comment-body")).toContain(
+      "white-space: pre-wrap"
+    );
+    expect(ruleBody(".excal-client-comments__comment-body")).toContain(
+      "overflow-wrap: anywhere"
+    );
+    expect(ruleBody(".excal-client-comments__textarea")).toContain(
+      "font: 400 16px"
+    );
+    expect(ruleBody(".excal-client-comments__textarea")).toContain(
+      "min-height: 64px"
+    );
+    expect(ruleBody(".excal-client-comments__error")).toContain(
+      "overflow-wrap: anywhere"
+    );
+    expect(ruleBody(".excal-client-comments__confirm")).toContain(
+      "flex-direction: column"
+    );
+    expect(ruleBody(".excal-client-comments__actions")).toContain(
+      "flex-wrap: wrap"
+    );
+    expect(ruleBody(".excal-client-comments__thread-actions")).toContain(
+      "flex-wrap: wrap"
+    );
+
+    const compactPanel = ruleBody(".excal-client-comments__panel", compactBlock);
+    expect(compactPanel).toContain("top: auto");
+    expect(compactPanel).toContain("left: 0");
+    expect(compactPanel).toContain("width: auto");
+    expect(compactPanel).toContain("height: min(52dvh, 420px)");
+    expect(compactPanel).toContain("border-radius: 14px 14px 0 0");
+    expect(compactPanel).toContain("animation: excal-client-comments-sheet-in");
+    const compactPopover = ruleBody(
+      ".excal-client-comments__popover",
+      compactBlock
+    );
+    expect(compactPopover).toContain("left: 8px");
+    expect(compactPopover).toContain("right: 8px");
+    expect(compactPopover).toContain("bottom: 8px");
+    expect(compactPopover).toContain("max-height: min(72dvh, 620px)");
+
+    expect(reducedMotionBlock).toContain(".excal-client-comments__chip");
+    expect(reducedMotionBlock).toContain(".excal-client-comments__panel");
+    expect(reducedMotionBlock).toContain(".excal-client-comments__draft-dot");
+    expect(reducedMotionBlock).toContain("animation: none");
+    expect(reducedMotionBlock).toContain("transition: none");
+  });
+
+  test("comments UI wires live frames, toasts, and accessible popover controls", () => {
+    const panelSource = readFileSync(
+      new URL(
+        "../../src/react-app/components/CommentsPanel.tsx",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    expect(panelSource).toContain("createPortal");
+    expect(panelSource).toContain("fetchComments");
+    expect(panelSource).toContain("createCommentThread");
+    expect(panelSource).toContain("createCommentNotice");
+    expect(panelSource).toContain("hitTestElementAt");
+    expect(panelSource).toContain("buildCommentAnchor");
+    expect(panelSource).toContain("applyCommentsMessage");
+    expect(panelSource).toContain("scrollX: scroll.scrollX");
+    expect(panelSource).toContain("scrollY: scroll.scrollY");
+    expect(panelSource).toContain('role="tablist"');
+    expect(panelSource).toContain("onKeyDownCapture={handlePanelKeyDownCapture}");
+
+    const popoverSource = readFileSync(
+      new URL(
+        "../../src/react-app/components/CommentThreadPopover.tsx",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    expect(popoverSource).toContain("createCommentReply");
+    expect(popoverSource).toContain("updateComment");
+    expect(popoverSource).toContain("deleteCommentThread");
+    expect(popoverSource).toContain("updateCommentThread");
+    expect(popoverSource).toContain("resolvedBy: authorName");
+    expect(popoverSource).toContain("metaKey");
+    expect(popoverSource).toContain('role="alert"');
+    expect(popoverSource).toContain("canEditComment");
+    expect(popoverSource).toContain("canDeleteComment");
+    expect(popoverSource).toContain("canResolveThread");
+    expect(popoverSource).toContain("onKeyDownCapture={handleKeyDownCapture}");
+    expect(popoverSource).toContain("trapTabKey");
+
+    const pinsSource = readFileSync(
+      new URL(
+        "../../src/react-app/components/CommentPinsLayer.tsx",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    expect(pinsSource).toContain("data-comment-pin");
+    expect(pinsSource).toContain("aria-label={pin.label}");
+    expect(pinsSource).toContain("data-comment-draft-pin");
+
+    const canvasSource = readFileSync(
+      new URL(
+        "../../src/react-app/components/ExcalidrawComponent.tsx",
+        import.meta.url
+      ),
+      "utf8"
+    );
+    expect(canvasSource).toContain("<CommentsPanel");
+    expect(canvasSource).toContain("setCommentsEvents((current) => [");
+    expect(canvasSource).toContain("setCommentsSyncKey((key) => key + 1)");
+    expect(canvasSource).toContain("commentsEvents={commentsEvents}");
+  });
 });

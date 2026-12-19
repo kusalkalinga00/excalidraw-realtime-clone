@@ -10,6 +10,10 @@ import {
   buildMeUrl,
   buildRoomAccessUrl,
   buildRoomAuthUrl,
+  buildRoomCommentRepliesUrl,
+  buildRoomCommentsUrl,
+  buildRoomCommentThreadUrl,
+  buildRoomCommentUrl,
   buildRoomFileUrl,
   buildRoomLinkKindUrl,
   buildRoomLinksUrl,
@@ -152,6 +156,45 @@ describe("buildApiUrl", () => {
       )
     ).toBe(
       "https://api.example.com/api/rooms/room%2Fa%3Fb/snapshots/snap%202/restore"
+    );
+  });
+
+  test("builds comment thread, reply, and comment URLs with encoded ids", () => {
+    expect(buildRoomCommentsUrl("room/a?b", undefined, httpLocation)).toBe(
+      "http://localhost:5173/api/rooms/room%2Fa%3Fb/comments"
+    );
+    expect(
+      buildRoomCommentsUrl(
+        "room 1",
+        "https://api.example.com",
+        httpsLocation
+      )
+    ).toBe("https://api.example.com/api/rooms/room%201/comments");
+    expect(
+      buildRoomCommentThreadUrl("room 1", "thread/2", undefined, httpLocation)
+    ).toBe(
+      "http://localhost:5173/api/rooms/room%201/comments/thread%2F2"
+    );
+    expect(
+      buildRoomCommentRepliesUrl(
+        "room/a?b",
+        "t 2",
+        "https://api.example.com",
+        httpsLocation
+      )
+    ).toBe(
+      "https://api.example.com/api/rooms/room%2Fa%3Fb/comments/t%202/replies"
+    );
+    expect(
+      buildRoomCommentUrl(
+        "room 1",
+        "thread/2",
+        "comment 3",
+        "https://api.example.com",
+        httpsLocation
+      )
+    ).toBe(
+      "https://api.example.com/api/rooms/room%201/comments/thread%2F2/comment%203"
     );
   });
 });

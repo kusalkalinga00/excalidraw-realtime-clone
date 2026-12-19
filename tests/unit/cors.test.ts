@@ -140,7 +140,7 @@ describe("isOriginAllowed", () => {
 describe("buildCorsHeaders", () => {
   const expectedMethods = "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS";
   const expectedAllowHeaders =
-    "Authorization, Content-Type, X-File-Created, X-File-Version";
+    "Authorization, Content-Type, X-File-Created, X-File-Version, X-Comment-Key";
 
   test("returns no headers for requests without Origin unless * is configured", () => {
     expect(buildCorsHeaders(undefined, requestUrl, parsed())).toEqual({});

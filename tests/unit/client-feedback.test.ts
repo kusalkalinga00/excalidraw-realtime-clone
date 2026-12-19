@@ -3,6 +3,7 @@ import {
   NOTICE_LIMITS,
   clearServerNotices,
   createAccessSuccessNotice,
+  createCommentNotice,
   createShareLinkCopiedNotice,
   createBlockedFileNotice,
   createDownloadFailedNotice,
@@ -102,6 +103,17 @@ describe("notice helpers", () => {
       autoDismissMs: NOTICE_LIMITS.historyRestoredAutoDismissMs,
     });
     expect(NOTICE_LIMITS.historyRestoredAutoDismissMs).toBe(6000);
+    expect(createCommentNotice("Alice", "t-1")).toEqual({
+      id: "comments:created:t-1",
+      tone: "success",
+      message: "Alice commented",
+      autoDismissMs: NOTICE_LIMITS.commentAutoDismissMs,
+    });
+    expect(NOTICE_LIMITS.commentAutoDismissMs).toBe(4000);
+    expect(createCommentNotice("  ", "t-2").message).toBe("Someone commented");
+    expect(createCommentNotice("A".repeat(100), "").id).toBe(
+      "comments:created:unknown"
+    );
     expect(createDownloadFailedNotice("f1").id).toBe("file-download:f1");
     expect(createDownloadFailedNotice().id).toBe("file-download");
   });

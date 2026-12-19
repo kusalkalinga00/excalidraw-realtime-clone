@@ -237,3 +237,51 @@ export const buildRoomSnapshotRestoreUrl = (
     apiUrl,
     locationLike
   );
+
+export const buildRoomCommentsUrl = (
+  roomId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/comments`,
+    apiUrl,
+    locationLike
+  );
+
+export const buildRoomCommentThreadUrl = (
+  roomId: string,
+  threadId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/comments/${encodeURIComponent(threadId)}`,
+    apiUrl,
+    locationLike
+  );
+
+export const buildRoomCommentRepliesUrl = (
+  roomId: string,
+  threadId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/comments/${encodeURIComponent(threadId)}/replies`,
+    apiUrl,
+    locationLike
+  );
+
+export const buildRoomCommentUrl = (
+  roomId: string,
+  threadId: string,
+  commentId: string,
+  apiUrl?: string,
+  locationLike: ApiLocationLike = defaultLocation()
+): string =>
+  buildApiUrl(
+    `/api/rooms/${encodeURIComponent(roomId)}/comments/${encodeURIComponent(threadId)}/${encodeURIComponent(commentId)}`,
+    apiUrl,
+    locationLike
+  );

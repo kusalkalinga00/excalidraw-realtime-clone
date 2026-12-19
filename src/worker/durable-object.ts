@@ -19,6 +19,7 @@ import {
   type SnapshotSummary,
   type SnapshotsMessage,
   type SocketErrorCode,
+  type SyncElement,
   type SyncFile,
 } from "../types/event.schema";
 import {
@@ -31,6 +32,43 @@ import {
   type PersistedScene,
   type SceneSnapshot,
 } from "../types/scene";
+import {
+  MAX_COMMENTS_PER_THREAD,
+  MAX_COMMENT_THREADS,
+  MAX_COMMENT_USER_ID_LENGTH,
+  type CommentMessageReason,
+  type CommentThread,
+} from "../types/comment.schema";
+import {
+  COMMENT_BODY_MAX_BYTES,
+  COMMENT_IP_RATE_LIMIT,
+  COMMENTS_INDEX_STORAGE_KEY,
+  anchorsEqual,
+  canDeleteComment,
+  canDeleteCommentThread,
+  canEditComment,
+  canModerateCommentThread,
+  commentThreadStorageKey,
+  detachCommentAnchor,
+  generateCommentId,
+  generateCommentThreadId,
+  hashCommentKey,
+  isCommentAuthor,
+  isValidCommentId,
+  isValidCommentThreadId,
+  loadCommentThreadsFromStorage,
+  sortCommentThreadsNewestFirst,
+  toPublicCommentThread,
+  validateCommentAuthorName,
+  validateCommentCreateBody,
+  validateCommentEditBody,
+  validateCommentKeyHeader,
+  validateCommentReplyBody,
+  validateCommentThreadPatchBody,
+  type CommentActor,
+  type StoredComment,
+  type StoredCommentThread,
+} from "./comments";
 import {
   checkFixedWindowLimit,
   consumeSocketRateBudget,
@@ -116,6 +154,7 @@ import {
   withViewAccess,
   type CredentialMatch,
   type RoomAccessState,
+  type RoomRole,
   type StoredRoomLinks,
   type SocketGrant,
 } from "./share-links";
@@ -127,6 +166,7 @@ import {
   type StoredRoomOwner,
 } from "./accounts/owner";
 import {
+  getUserById,
   updateRoomNameIfRowExists,
   type AccountDb,
 } from "./accounts/store";
@@ -168,6 +208,13 @@ const SNAPSHOT_RESTORE_ROUTE_PATTERN =
   /^\/api\/rooms\/([^/]+)\/snapshots\/([^/]+)\/restore$/;
 const SNAPSHOT_ROUTE_PATTERN =
   /^\/api\/rooms\/([^/]+)\/snapshots\/([^/]+)$/;
+const COMMENTS_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/comments$/;
+const COMMENT_REPLIES_ROUTE_PATTERN =
+  /^\/api\/rooms\/([^/]+)\/comments\/([^/]+)\/replies$/;
+const COMMENT_ITEM_ROUTE_PATTERN =
+  /^\/api\/rooms\/([^/]+)\/comments\/([^/]+)\/([^/]+)$/;
+const COMMENT_THREAD_ROUTE_PATTERN =
+  /^\/api\/rooms\/([^/]+)\/comments\/([^/]+)$/;
 const FILE_ROUTE_PATTERN = /^\/api\/rooms\/([^/]+)\/files\/([^/]+)$/;
 
 const decodePathSegment = (value: string): string | null => {
@@ -252,6 +299,13 @@ export const normalizeCloseCode = (code: number): number => {
  * - Validation/rate-limit/persistence error (sender only):
  *   `{ type: "error", code, message, retryAfterMs? }`.
  */
+interface CommentRequestAccess {
+  role: RoomRole;
+  grant: SocketGrant;
+  isOwner: boolean;
+  userId: string | null;
+}
+
 export class ExcalidrawWebSocketServer extends DurableObject {
   private readonly maxSceneBytes: number;
   private scene: SceneSnapshot = createEmptyScene();
@@ -261,6 +315,8 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   private links: StoredRoomLinks = createDefaultRoomLinksState();
   private owner: StoredRoomOwner | null = null;
   private snapshots: SnapshotSummary[] = [];
+  private commentThreads = new Map<string, StoredCommentThread>();
+  private commentThreadsByElementId = new Map<string, Set<string>>();
   /** Wall-clock time of the last accepted elementChange (in-memory). */
   private lastAcceptedChangeAt: number | null = null;
   private roomHash: string | undefined;
@@ -268,6 +324,7 @@ export class ExcalidrawWebSocketServer extends DurableObject {
   private ipUploads = new Map<string, FixedWindowState>();
   private ipMetaUpdates = new Map<string, FixedWindowState>();
   private ipSnapshotOps = new Map<string, FixedWindowState>();
+  private ipCommentWrites = new Map<string, FixedWindowState>();
 
   /** Serializes stateful handling so reads/merges/writes are race-free. */
   private queue: Promise<void> = Promise.resolve();
@@ -278,21 +335,32 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       (env as Env & { MAX_SCENE_BYTES?: unknown }).MAX_SCENE_BYTES
     );
     ctx.blockConcurrencyWhile(async () => {
-      const [scene, auth, meta, links, snapshots, storedOwner] =
-        await Promise.all([
-          loadSceneFromStorage(ctx.storage),
-          loadAuthFromStorage(ctx.storage),
-          loadRoomMetaFromStorage(ctx.storage),
-          loadRoomLinksFromStorage(ctx.storage),
-          loadSnapshotIndexFromStorage(ctx.storage),
-          ctx.storage.get<unknown>(ROOM_OWNER_STORAGE_KEY),
-        ]);
+      const [
+        scene,
+        auth,
+        meta,
+        links,
+        snapshots,
+        storedOwner,
+        commentThreads,
+      ] = await Promise.all([
+        loadSceneFromStorage(ctx.storage),
+        loadAuthFromStorage(ctx.storage),
+        loadRoomMetaFromStorage(ctx.storage),
+        loadRoomLinksFromStorage(ctx.storage),
+        loadSnapshotIndexFromStorage(ctx.storage),
+        ctx.storage.get<unknown>(ROOM_OWNER_STORAGE_KEY),
+        loadCommentThreadsFromStorage(ctx.storage),
+      ]);
       this.scene = scene;
       this.auth = auth;
       this.meta = meta;
       this.links = links;
       this.snapshots = snapshots;
       this.owner = sanitizeStoredRoomOwner(storedOwner);
+      for (const thread of commentThreads) {
+        this.setCommentThreadInMemory(thread);
+      }
       const storedRoomHash = await ctx.storage.get<string>(
         ROOM_HASH_STORAGE_KEY
       );
@@ -577,6 +645,129 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       await discardRequestBody(request);
       return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
         headers: { Allow: "GET, PATCH, DELETE" },
+      });
+    }
+
+    const commentsMatch = COMMENTS_ROUTE_PATTERN.exec(url.pathname);
+    if (commentsMatch) {
+      const roomId = decodePathSegment(commentsMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method !== "GET" && method !== "POST") {
+        await discardRequestBody(request);
+        return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+          headers: { Allow: "GET, POST" },
+        });
+      }
+      return this.enqueue(async () => {
+        const roomHash = await this.getRoomHash(roomId);
+        return method === "GET"
+          ? this.handleGetComments(request, roomHash)
+          : this.handlePostComment(request, roomHash);
+      });
+    }
+
+    const commentRepliesMatch = COMMENT_REPLIES_ROUTE_PATTERN.exec(
+      url.pathname
+    );
+    if (commentRepliesMatch) {
+      const roomId = decodePathSegment(commentRepliesMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const threadId = decodePathSegment(commentRepliesMatch[2]);
+      if (!threadId || !isValidCommentThreadId(threadId)) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_BODY", "Invalid thread id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method !== "POST") {
+        await discardRequestBody(request);
+        return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+          headers: { Allow: "POST" },
+        });
+      }
+      return this.enqueue(async () => {
+        const roomHash = await this.getRoomHash(roomId);
+        return this.handlePostCommentReply(request, roomHash, threadId);
+      });
+    }
+
+    const commentItemMatch = COMMENT_ITEM_ROUTE_PATTERN.exec(url.pathname);
+    if (commentItemMatch) {
+      const roomId = decodePathSegment(commentItemMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const threadId = decodePathSegment(commentItemMatch[2]);
+      if (!threadId || !isValidCommentThreadId(threadId)) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_BODY", "Invalid thread id", 400);
+      }
+      const commentId = decodePathSegment(commentItemMatch[3]);
+      if (!commentId || !isValidCommentId(commentId)) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_BODY", "Invalid comment id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method === "PATCH") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handlePatchComment(request, roomHash, threadId, commentId);
+        });
+      }
+      if (method === "DELETE") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handleDeleteComment(
+            request,
+            roomHash,
+            threadId,
+            commentId
+          );
+        });
+      }
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "PATCH, DELETE" },
+      });
+    }
+
+    const commentThreadMatch = COMMENT_THREAD_ROUTE_PATTERN.exec(
+      url.pathname
+    );
+    if (commentThreadMatch) {
+      const roomId = decodePathSegment(commentThreadMatch[1]);
+      if (!roomId) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_ROOM_ID", "Invalid room id", 400);
+      }
+      const threadId = decodePathSegment(commentThreadMatch[2]);
+      if (!threadId || !isValidCommentThreadId(threadId)) {
+        await discardRequestBody(request);
+        return errorResponse("INVALID_BODY", "Invalid thread id", 400);
+      }
+      const method = request.method.toUpperCase();
+      if (method === "PATCH") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handlePatchCommentThread(request, roomHash, threadId);
+        });
+      }
+      if (method === "DELETE") {
+        return this.enqueue(async () => {
+          const roomHash = await this.getRoomHash(roomId);
+          return this.handleDeleteCommentThread(request, roomHash, threadId);
+        });
+      }
+      await discardRequestBody(request);
+      return errorResponse("METHOD_NOT_ALLOWED", "Method not allowed", 405, {
+        headers: { Allow: "PATCH, DELETE" },
       });
     }
 
@@ -1298,8 +1489,22 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       return;
     }
 
+    const detachedCommentThreads = this.collectDetachedCommentThreads(
+      next,
+      event,
+      now
+    );
     try {
-      await this.ctx.storage.put(SCENE_STORAGE_KEY, toPersistedScene(next));
+      if (detachedCommentThreads.length > 0) {
+        await this.ctx.storage.transaction(async (txn) => {
+          await txn.put(SCENE_STORAGE_KEY, toPersistedScene(next));
+          for (const thread of detachedCommentThreads) {
+            await txn.put(commentThreadStorageKey(thread.id), thread);
+          }
+        });
+      } else {
+        await this.ctx.storage.put(SCENE_STORAGE_KEY, toPersistedScene(next));
+      }
     } catch (error) {
       logError("persistence.failed", {
         roomHash,
@@ -1321,7 +1526,17 @@ export class ExcalidrawWebSocketServer extends DurableObject {
     this.scene = next;
     this.sceneBytes = nextBytes;
     this.lastAcceptedChangeAt = now;
+    for (const thread of detachedCommentThreads) {
+      this.setCommentThreadInMemory(thread);
+    }
     this.broadcastSceneChange();
+    for (const thread of detachedCommentThreads) {
+      this.broadcastCommentsMessage(
+        "moved",
+        thread.id,
+        toPublicCommentThread(thread)
+      );
+    }
   }
 
   private isOwnerRequest(request: Request): boolean {
@@ -2162,6 +2377,937 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       { preRestore: preSummary, revision: restored.revision },
       200
     );
+  }
+
+  private indexCommentThreadElement(thread: StoredCommentThread): void {
+    const elementId = thread.anchor.elementId;
+    if (elementId === null) {
+      return;
+    }
+    let threadIds = this.commentThreadsByElementId.get(elementId);
+    if (!threadIds) {
+      threadIds = new Set<string>();
+      this.commentThreadsByElementId.set(elementId, threadIds);
+    }
+    threadIds.add(thread.id);
+  }
+
+  private unindexCommentThreadElement(thread: StoredCommentThread): void {
+    const elementId = thread.anchor.elementId;
+    if (elementId === null) {
+      return;
+    }
+    const threadIds = this.commentThreadsByElementId.get(elementId);
+    if (!threadIds) {
+      return;
+    }
+    threadIds.delete(thread.id);
+    if (threadIds.size === 0) {
+      this.commentThreadsByElementId.delete(elementId);
+    }
+  }
+
+  private setCommentThreadInMemory(thread: StoredCommentThread): void {
+    const previous = this.commentThreads.get(thread.id);
+    if (previous) {
+      this.unindexCommentThreadElement(previous);
+    }
+    this.commentThreads.set(thread.id, thread);
+    this.indexCommentThreadElement(thread);
+  }
+
+  private removeCommentThreadFromMemory(threadId: string): void {
+    const previous = this.commentThreads.get(threadId);
+    if (!previous) {
+      return;
+    }
+    this.unindexCommentThreadElement(previous);
+    this.commentThreads.delete(threadId);
+  }
+
+  private getCommentThreadIds(): string[] {
+    return [...this.commentThreads.keys()];
+  }
+
+  private async writeCommentStorageBatch(batch: {
+    putThreads?: StoredCommentThread[];
+    deleteThreadIds?: string[];
+    putIndex?: string[];
+  }): Promise<void> {
+    await this.ctx.storage.transaction(async (txn) => {
+      if (batch.putIndex) {
+        await txn.put(COMMENTS_INDEX_STORAGE_KEY, batch.putIndex);
+      }
+      for (const thread of batch.putThreads ?? []) {
+        await txn.put(commentThreadStorageKey(thread.id), thread);
+      }
+      for (const threadId of batch.deleteThreadIds ?? []) {
+        await txn.delete(commentThreadStorageKey(threadId));
+      }
+    });
+  }
+
+  /**
+   * Resolve credentials/role for a comments HTTP request using the same
+   * room access matrix as /meta and the shared per-IP auth-failure throttle.
+   */
+  private async resolveCommentAccess(
+    request: Request,
+    roomHash: string,
+    operation: string
+  ): Promise<
+    | { ok: true; access: CommentRequestAccess }
+    | { ok: false; response: Response }
+  > {
+    const rawUserId = request.headers.get("x-room-user-id")?.trim() ?? "";
+    const userId =
+      rawUserId.length > 0 && rawUserId.length <= MAX_COMMENT_USER_ID_LENGTH
+        ? rawUserId
+        : null;
+    if (this.isOwnerRequest(request)) {
+      return {
+        ok: true,
+        access: { role: "editor", grant: "owner", isOwner: true, userId },
+      };
+    }
+    const room: RoomAccessState = {
+      protected: this.auth.protected,
+      links: this.links,
+    };
+    const linkOnly = this.links.viewAccess === "link";
+    const bearer = parseBearerToken(request.headers.get("Authorization"));
+    if (!linkOnly && bearer === null) {
+      const decision = resolveAccess(room, { kind: "none" });
+      return {
+        ok: true,
+        access: {
+          role: decision.role ?? "viewer",
+          grant: decision.grant ?? "public",
+          isOwner: false,
+          userId,
+        },
+      };
+    }
+
+    const clientIp =
+      request.headers.get("x-room-client-ip")?.trim() || "local";
+    const ipHash = await sha256Hex(clientIp);
+    const now = Date.now();
+    const ipCheck = checkFixedWindowLimit(
+      this.ipAuthFailures.get(ipHash),
+      AUTH_IP_RATE_LIMIT.maxFailures,
+      AUTH_IP_RATE_LIMIT.windowMs,
+      now
+    );
+    if (ipCheck.blocked) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil(ipCheck.retryAfterMs / 1000)
+      );
+      logEvent("auth.failure", {
+        roomHash,
+        source: "http",
+        operation,
+        reason: "throttled",
+      });
+      return {
+        ok: false,
+        response: errorResponse(
+          "RATE_LIMITED",
+          "Too many authentication attempts",
+          429,
+          { retryAfterSeconds }
+        ),
+      };
+    }
+    if (linkOnly && bearer === null) {
+      return {
+        ok: false,
+        response: errorResponse(
+          "LINK_REQUIRED",
+          "A link token is required to access this room",
+          401
+        ),
+      };
+    }
+
+    const match = await resolveRoomCredential(
+      { auth: this.auth, links: this.links },
+      bearer
+    );
+    const decision = resolveAccess(room, match);
+    if (!decision.canView) {
+      const recorded = recordFixedWindowMapAttempt(
+        this.ipAuthFailures,
+        ipHash,
+        AUTH_IP_RATE_LIMIT.windowMs,
+        now
+      );
+      logEvent("auth.failure", {
+        roomHash,
+        source: "http",
+        operation,
+        attempts: recorded.count,
+      });
+      const code =
+        decision.denial === "LINK_REQUIRED" ? "LINK_REQUIRED" : "INVALID_LINK";
+      return {
+        ok: false,
+        response: errorResponse(
+          code,
+          code === "LINK_REQUIRED"
+            ? "A link token is required to access this room"
+            : "Invalid room link token",
+          401
+        ),
+      };
+    }
+    if (match.kind === "invalid") {
+      const recorded = recordFixedWindowMapAttempt(
+        this.ipAuthFailures,
+        ipHash,
+        AUTH_IP_RATE_LIMIT.windowMs,
+        now
+      );
+      logEvent("auth.failure", {
+        roomHash,
+        source: "http",
+        operation,
+        attempts: recorded.count,
+      });
+    }
+    return {
+      ok: true,
+      access: {
+        role: decision.role ?? "viewer",
+        grant: decision.grant ?? "public",
+        isOwner: false,
+        userId,
+      },
+    };
+  }
+
+  private async resolveCommentKey(request: Request): Promise<
+    | { ok: true; keyHash: string | null }
+    | { ok: false; response: Response }
+  > {
+    const validation = validateCommentKeyHeader(
+      request.headers.get("X-Comment-Key")
+    );
+    if (!validation.ok) {
+      return {
+        ok: false,
+        response: errorResponse("INVALID_BODY", validation.message, 400),
+      };
+    }
+    if (validation.key === null) {
+      return { ok: true, keyHash: null };
+    }
+    try {
+      return { ok: true, keyHash: await hashCommentKey(validation.key) };
+    } catch (error) {
+      logError("persistence.failed", {
+        roomHash: this.roomHash,
+        operation: "comment.key_hash",
+        error: getErrorMessage(error),
+      });
+      return {
+        ok: false,
+        response: errorResponse(
+          "PERSISTENCE_FAILED",
+          "Failed to process comment key",
+          500
+        ),
+      };
+    }
+  }
+
+  private async authorizeCommentMutation(
+    request: Request,
+    roomHash: string,
+    operation: string,
+    requireAnonymousKey: boolean
+  ): Promise<
+    | {
+        ok: true;
+        access: CommentRequestAccess;
+        actor: CommentActor;
+      }
+    | { ok: false; response: Response }
+  > {
+    const accessResult = await this.resolveCommentAccess(
+      request,
+      roomHash,
+      operation
+    );
+    if (!accessResult.ok) {
+      await discardRequestBody(request);
+      return accessResult;
+    }
+    const keyResult = await this.resolveCommentKey(request);
+    if (!keyResult.ok) {
+      await discardRequestBody(request);
+      return keyResult;
+    }
+    const access = accessResult.access;
+    if (
+      requireAnonymousKey &&
+      keyResult.keyHash === null &&
+      access.userId === null
+    ) {
+      await discardRequestBody(request);
+      return {
+        ok: false,
+        response: errorResponse(
+          "INVALID_BODY",
+          "X-Comment-Key header is required for anonymous comment authors",
+          400
+        ),
+      };
+    }
+    return {
+      ok: true,
+      access,
+      actor: {
+        userId: access.userId,
+        keyHash: keyResult.keyHash,
+        isEditor: access.role === "editor",
+      },
+    };
+  }
+
+  private async consumeCommentRateLimit(
+    request: Request
+  ): Promise<Response | null> {
+    const clientIp =
+      request.headers.get("x-room-client-ip")?.trim() || "local";
+    const ipHash = await sha256Hex(clientIp);
+    const result = tryConsumeFixedWindowMap(
+      this.ipCommentWrites,
+      ipHash,
+      COMMENT_IP_RATE_LIMIT.maxWrites,
+      COMMENT_IP_RATE_LIMIT.windowMs,
+      Date.now()
+    );
+    if (result.allowed) {
+      return null;
+    }
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(result.retryAfterMs / 1000)
+    );
+    return errorResponse("RATE_LIMITED", "Too many comment updates", 429, {
+      retryAfterSeconds,
+    });
+  }
+
+  private generateUniqueCommentThreadId(now: number): string {
+    let id = generateCommentThreadId(now);
+    for (
+      let attempt = 0;
+      attempt < 10 && this.commentThreads.has(id);
+      attempt += 1
+    ) {
+      id = generateCommentThreadId(now);
+    }
+    return id;
+  }
+
+  private generateUniqueCommentId(
+    thread: StoredCommentThread | null,
+    now: number
+  ): string {
+    let id = generateCommentId(now);
+    for (
+      let attempt = 0;
+      attempt < 10 && thread?.comments.some((comment) => comment.id === id);
+      attempt += 1
+    ) {
+      id = generateCommentId(now);
+    }
+    return id;
+  }
+
+  private async resolveCommentResolverName(
+    thread: StoredCommentThread,
+    actor: CommentActor,
+    explicitResolvedBy: string | null | undefined,
+    roomHash: string
+  ): Promise<string | null> {
+    if (explicitResolvedBy !== undefined) {
+      return explicitResolvedBy;
+    }
+    for (let index = thread.comments.length - 1; index >= 0; index -= 1) {
+      const comment = thread.comments[index];
+      if (comment && isCommentAuthor(comment, actor)) {
+        return comment.author.name;
+      }
+    }
+    if (actor.userId !== null && this.env.DB) {
+      try {
+        const user = await getUserById(
+          this.env.DB as unknown as AccountDb,
+          actor.userId
+        );
+        if (user?.displayName) {
+          const validated = validateCommentAuthorName(user.displayName);
+          if (validated.ok) {
+            return validated.value;
+          }
+        }
+      } catch (error) {
+        logError("persistence.failed", {
+          roomHash,
+          operation: "comment.resolvedBy",
+          error: getErrorMessage(error),
+        });
+      }
+    }
+    return null;
+  }
+
+  private commentPersistenceFailure(
+    roomHash: string,
+    operation: string,
+    error: unknown
+  ): Response {
+    logError("persistence.failed", {
+      roomHash,
+      operation,
+      error: getErrorMessage(error),
+    });
+    return errorResponse("PERSISTENCE_FAILED", "Failed to persist comment", 500);
+  }
+
+  private broadcastCommentsMessage(
+    reason: CommentMessageReason,
+    threadId: string,
+    thread: CommentThread | null
+  ): void {
+    const payload = JSON.stringify({
+      type: "comments",
+      reason,
+      threadId,
+      thread,
+    });
+    for (const session of this.ctx.getWebSockets()) {
+      const state = this.readSocketState(session);
+      if (state.grant === null) {
+        continue;
+      }
+      this.sendSafely(session, payload);
+    }
+  }
+
+  private collectDetachedCommentThreads(
+    next: SceneSnapshot,
+    event: ExcalidrawElementChange,
+    now: number
+  ): StoredCommentThread[] {
+    if (this.commentThreadsByElementId.size === 0) {
+      return [];
+    }
+    const candidateIds = new Set<string>();
+    for (const element of event.data) {
+      if (
+        element.isDeleted &&
+        this.commentThreadsByElementId.has(element.id)
+      ) {
+        candidateIds.add(element.id);
+      }
+    }
+    if (candidateIds.size === 0) {
+      return [];
+    }
+    const mergedById = new Map<string, SyncElement>();
+    for (const element of next.elements) {
+      if (candidateIds.has(element.id)) {
+        mergedById.set(element.id, element);
+      }
+    }
+    const previousById = new Map<string, SyncElement>();
+    for (const element of this.scene.elements) {
+      if (candidateIds.has(element.id)) {
+        previousById.set(element.id, element);
+      }
+    }
+    const detached: StoredCommentThread[] = [];
+    for (const elementId of candidateIds) {
+      const mergedElement = mergedById.get(elementId);
+      if (!mergedElement || !mergedElement.isDeleted) {
+        continue;
+      }
+      const threadIds = this.commentThreadsByElementId.get(elementId);
+      if (!threadIds) {
+        continue;
+      }
+      for (const threadId of [...threadIds]) {
+        const thread = this.commentThreads.get(threadId);
+        if (!thread || thread.anchor.elementId !== elementId) {
+          continue;
+        }
+        const anchor = detachCommentAnchor(
+          thread.anchor,
+          mergedElement,
+          previousById.get(elementId)
+        );
+        detached.push({ ...thread, anchor, updatedAt: now });
+      }
+    }
+    return detached;
+  }
+
+  private async deleteCommentThreadRecord(
+    thread: StoredCommentThread,
+    roomHash: string
+  ): Promise<Response | null> {
+    const nextIndex = this.getCommentThreadIds().filter(
+      (threadId) => threadId !== thread.id
+    );
+    try {
+      await this.writeCommentStorageBatch({
+        deleteThreadIds: [thread.id],
+        putIndex: nextIndex,
+      });
+    } catch (error) {
+      return this.commentPersistenceFailure(
+        roomHash,
+        "comment.delete",
+        error
+      );
+    }
+    this.removeCommentThreadFromMemory(thread.id);
+    await this.ensureMetaRetentionAlarm(roomHash);
+    logEvent("comment.delete", { roomHash });
+    this.broadcastCommentsMessage("deleted", thread.id, null);
+    return null;
+  }
+
+  private async handleGetComments(
+    request: Request,
+    roomHash: string
+  ): Promise<Response> {
+    const access = await this.resolveCommentAccess(
+      request,
+      roomHash,
+      "comments.list"
+    );
+    if (!access.ok) {
+      await discardRequestBody(request);
+      return access.response;
+    }
+    await discardRequestBody(request);
+    const threads = sortCommentThreadsNewestFirst([
+      ...this.commentThreads.values(),
+    ]).map(toPublicCommentThread);
+    return jsonResponse({ threads }, 200);
+  }
+
+  private async handlePostComment(
+    request: Request,
+    roomHash: string
+  ): Promise<Response> {
+    const auth = await this.authorizeCommentMutation(
+      request,
+      roomHash,
+      "comments.create",
+      true
+    );
+    if (!auth.ok) {
+      return auth.response;
+    }
+    const parsed = await this.readJsonBody(request, COMMENT_BODY_MAX_BYTES);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    const validation = validateCommentCreateBody(parsed.body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+    const limited = await this.consumeCommentRateLimit(request);
+    if (limited) {
+      return limited;
+    }
+    if (this.commentThreads.size >= MAX_COMMENT_THREADS) {
+      return errorResponse(
+        "COMMENT_LIMIT",
+        `At most ${MAX_COMMENT_THREADS} comment threads are allowed`,
+        409
+      );
+    }
+    const now = Date.now();
+    const threadId = this.generateUniqueCommentThreadId(now);
+    const commentId = this.generateUniqueCommentId(null, now);
+    const thread: StoredCommentThread = {
+      id: threadId,
+      anchor: validation.value.anchor,
+      comments: [
+        {
+          id: commentId,
+          body: validation.value.body,
+          author: {
+            name: validation.value.authorName,
+            userId: auth.access.userId,
+          },
+          createdAt: now,
+          editedAt: null,
+          authorKeyHash: auth.actor.keyHash,
+        },
+      ],
+      resolved: false,
+      resolvedAt: null,
+      resolvedBy: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await this.writeCommentStorageBatch({
+        putThreads: [thread],
+        putIndex: [...this.getCommentThreadIds(), threadId],
+      });
+    } catch (error) {
+      return this.commentPersistenceFailure(roomHash, "comment.create", error);
+    }
+    this.setCommentThreadInMemory(thread);
+    await this.ensureMetaRetentionAlarm(roomHash);
+    logEvent("comment.create", { roomHash });
+    const publicThread = toPublicCommentThread(thread);
+    this.broadcastCommentsMessage("created", threadId, publicThread);
+    return jsonResponse({ thread: publicThread }, 201);
+  }
+
+  private async handlePostCommentReply(
+    request: Request,
+    roomHash: string,
+    threadId: string
+  ): Promise<Response> {
+    const auth = await this.authorizeCommentMutation(
+      request,
+      roomHash,
+      "comments.reply",
+      true
+    );
+    if (!auth.ok) {
+      return auth.response;
+    }
+    const parsed = await this.readJsonBody(request, COMMENT_BODY_MAX_BYTES);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    const validation = validateCommentReplyBody(parsed.body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+    const limited = await this.consumeCommentRateLimit(request);
+    if (limited) {
+      return limited;
+    }
+    const existing = this.commentThreads.get(threadId);
+    if (!existing) {
+      return errorResponse("THREAD_NOT_FOUND", "Comment thread not found", 404);
+    }
+    if (existing.comments.length >= MAX_COMMENTS_PER_THREAD) {
+      return errorResponse(
+        "COMMENT_LIMIT",
+        `At most ${MAX_COMMENTS_PER_THREAD} comments are allowed per thread`,
+        409
+      );
+    }
+    const now = Date.now();
+    const comment: StoredComment = {
+      id: this.generateUniqueCommentId(existing, now),
+      body: validation.value.body,
+      author: {
+        name: validation.value.authorName,
+        userId: auth.access.userId,
+      },
+      createdAt: now,
+      editedAt: null,
+      authorKeyHash: auth.actor.keyHash,
+    };
+    const updated: StoredCommentThread = {
+      ...existing,
+      comments: [...existing.comments, comment],
+      updatedAt: now,
+    };
+    try {
+      await this.writeCommentStorageBatch({ putThreads: [updated] });
+    } catch (error) {
+      return this.commentPersistenceFailure(roomHash, "comment.reply", error);
+    }
+    this.setCommentThreadInMemory(updated);
+    await this.ensureMetaRetentionAlarm(roomHash);
+    logEvent("comment.create", { roomHash });
+    const publicThread = toPublicCommentThread(updated);
+    this.broadcastCommentsMessage("replied", threadId, publicThread);
+    return jsonResponse({ thread: publicThread }, 201);
+  }
+
+  private async handlePatchCommentThread(
+    request: Request,
+    roomHash: string,
+    threadId: string
+  ): Promise<Response> {
+    const auth = await this.authorizeCommentMutation(
+      request,
+      roomHash,
+      "comments.update",
+      false
+    );
+    if (!auth.ok) {
+      return auth.response;
+    }
+    const parsed = await this.readJsonBody(request, COMMENT_BODY_MAX_BYTES);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    const validation = validateCommentThreadPatchBody(parsed.body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+    const limited = await this.consumeCommentRateLimit(request);
+    if (limited) {
+      return limited;
+    }
+    const existing = this.commentThreads.get(threadId);
+    if (!existing) {
+      return errorResponse("THREAD_NOT_FOUND", "Comment thread not found", 404);
+    }
+    if (!canModerateCommentThread(existing, auth.actor)) {
+      return errorResponse(
+        "NOT_COMMENT_AUTHOR",
+        "Only the thread author or an editor can update this thread",
+        403
+      );
+    }
+    const now = Date.now();
+    let next: StoredCommentThread = existing;
+    let reason: CommentMessageReason | null = null;
+    let resolvedChanged = false;
+    if (
+      validation.value.resolved !== undefined &&
+      validation.value.resolved !== existing.resolved
+    ) {
+      const resolved = validation.value.resolved;
+      const resolvedBy = resolved
+        ? await this.resolveCommentResolverName(
+            existing,
+            auth.actor,
+            validation.value.resolvedBy,
+            roomHash
+          )
+        : null;
+      next = {
+        ...next,
+        resolved,
+        resolvedAt: resolved ? now : null,
+        resolvedBy,
+      };
+      resolvedChanged = true;
+      reason = resolved ? "resolved" : "reopened";
+    }
+    if (
+      validation.value.anchor !== undefined &&
+      !anchorsEqual(existing.anchor, validation.value.anchor)
+    ) {
+      next = { ...next, anchor: validation.value.anchor };
+      if (reason === null) {
+        reason = "moved";
+      }
+    }
+    if (reason === null) {
+      return jsonResponse({ thread: toPublicCommentThread(existing) }, 200);
+    }
+    const updated: StoredCommentThread = { ...next, updatedAt: now };
+    try {
+      await this.writeCommentStorageBatch({ putThreads: [updated] });
+    } catch (error) {
+      const operation = resolvedChanged ? "comment.resolve" : "comment.move";
+      return this.commentPersistenceFailure(roomHash, operation, error);
+    }
+    this.setCommentThreadInMemory(updated);
+    await this.ensureMetaRetentionAlarm(roomHash);
+    if (resolvedChanged) {
+      logEvent("comment.resolve", { roomHash });
+    }
+    const publicThread = toPublicCommentThread(updated);
+    this.broadcastCommentsMessage(reason, threadId, publicThread);
+    return jsonResponse({ thread: publicThread }, 200);
+  }
+
+  private async handlePatchComment(
+    request: Request,
+    roomHash: string,
+    threadId: string,
+    commentId: string
+  ): Promise<Response> {
+    const auth = await this.authorizeCommentMutation(
+      request,
+      roomHash,
+      "comments.edit",
+      false
+    );
+    if (!auth.ok) {
+      return auth.response;
+    }
+    const parsed = await this.readJsonBody(request, COMMENT_BODY_MAX_BYTES);
+    if (!parsed.ok) {
+      return parsed.response;
+    }
+    const validation = validateCommentEditBody(parsed.body);
+    if (!validation.ok) {
+      return errorResponse(validation.code, validation.message, 400);
+    }
+    const limited = await this.consumeCommentRateLimit(request);
+    if (limited) {
+      return limited;
+    }
+    const existing = this.commentThreads.get(threadId);
+    if (!existing) {
+      return errorResponse("THREAD_NOT_FOUND", "Comment thread not found", 404);
+    }
+    const index = existing.comments.findIndex(
+      (comment) => comment.id === commentId
+    );
+    if (index < 0) {
+      return errorResponse("COMMENT_NOT_FOUND", "Comment not found", 404);
+    }
+    const comment = existing.comments[index];
+    if (!canEditComment(comment, auth.actor)) {
+      return errorResponse(
+        "NOT_COMMENT_AUTHOR",
+        "Only the author can edit this comment",
+        403
+      );
+    }
+    if (comment.body === validation.value.body) {
+      return jsonResponse({ thread: toPublicCommentThread(existing) }, 200);
+    }
+    const now = Date.now();
+    const comments = existing.comments.slice();
+    comments[index] = {
+      ...comment,
+      body: validation.value.body,
+      editedAt: now,
+    };
+    const updated: StoredCommentThread = {
+      ...existing,
+      comments,
+      updatedAt: now,
+    };
+    try {
+      await this.writeCommentStorageBatch({ putThreads: [updated] });
+    } catch (error) {
+      return this.commentPersistenceFailure(roomHash, "comment.edit", error);
+    }
+    this.setCommentThreadInMemory(updated);
+    await this.ensureMetaRetentionAlarm(roomHash);
+    const publicThread = toPublicCommentThread(updated);
+    this.broadcastCommentsMessage("edited", threadId, publicThread);
+    return jsonResponse({ thread: publicThread }, 200);
+  }
+
+  private async handleDeleteComment(
+    request: Request,
+    roomHash: string,
+    threadId: string,
+    commentId: string
+  ): Promise<Response> {
+    const auth = await this.authorizeCommentMutation(
+      request,
+      roomHash,
+      "comments.delete",
+      false
+    );
+    if (!auth.ok) {
+      return auth.response;
+    }
+    await discardRequestBody(request);
+    const limited = await this.consumeCommentRateLimit(request);
+    if (limited) {
+      return limited;
+    }
+    const existing = this.commentThreads.get(threadId);
+    if (!existing) {
+      return errorResponse("THREAD_NOT_FOUND", "Comment thread not found", 404);
+    }
+    const index = existing.comments.findIndex(
+      (comment) => comment.id === commentId
+    );
+    if (index < 0) {
+      return errorResponse("COMMENT_NOT_FOUND", "Comment not found", 404);
+    }
+    const comment = existing.comments[index];
+    if (!canDeleteComment(comment, auth.actor)) {
+      return errorResponse(
+        "NOT_COMMENT_AUTHOR",
+        "Only the comment author or an editor can delete this comment",
+        403
+      );
+    }
+    if (index === 0) {
+      const failure = await this.deleteCommentThreadRecord(existing, roomHash);
+      if (failure) {
+        return failure;
+      }
+      return jsonResponse({ thread: null }, 200);
+    }
+    const now = Date.now();
+    const updated: StoredCommentThread = {
+      ...existing,
+      comments: existing.comments.filter(
+        (_comment, commentIndex) => commentIndex !== index
+      ),
+      updatedAt: now,
+    };
+    try {
+      await this.writeCommentStorageBatch({ putThreads: [updated] });
+    } catch (error) {
+      return this.commentPersistenceFailure(roomHash, "comment.delete", error);
+    }
+    this.setCommentThreadInMemory(updated);
+    await this.ensureMetaRetentionAlarm(roomHash);
+    logEvent("comment.delete", { roomHash });
+    const publicThread = toPublicCommentThread(updated);
+    this.broadcastCommentsMessage("deleted", threadId, publicThread);
+    return jsonResponse({ thread: publicThread }, 200);
+  }
+
+  private async handleDeleteCommentThread(
+    request: Request,
+    roomHash: string,
+    threadId: string
+  ): Promise<Response> {
+    const auth = await this.authorizeCommentMutation(
+      request,
+      roomHash,
+      "comments.thread.delete",
+      false
+    );
+    if (!auth.ok) {
+      return auth.response;
+    }
+    await discardRequestBody(request);
+    const limited = await this.consumeCommentRateLimit(request);
+    if (limited) {
+      return limited;
+    }
+    const existing = this.commentThreads.get(threadId);
+    if (!existing) {
+      return errorResponse("THREAD_NOT_FOUND", "Comment thread not found", 404);
+    }
+    if (!canDeleteCommentThread(existing, auth.actor)) {
+      return errorResponse(
+        "NOT_COMMENT_AUTHOR",
+        "Only the thread author or an editor can delete this thread",
+        403
+      );
+    }
+    const failure = await this.deleteCommentThreadRecord(existing, roomHash);
+    if (failure) {
+      return failure;
+    }
+    return new Response(null, { status: 204 });
   }
 
   private async handlePutAuth(
@@ -3314,12 +4460,15 @@ export class ExcalidrawWebSocketServer extends DurableObject {
       this.links = createDefaultRoomLinksState();
       this.owner = null;
       this.snapshots = [];
+      this.commentThreads.clear();
+      this.commentThreadsByElementId.clear();
       this.lastAcceptedChangeAt = null;
       this.roomHash = undefined;
       this.ipAuthFailures.clear();
       this.ipUploads.clear();
       this.ipMetaUpdates.clear();
       this.ipSnapshotOps.clear();
+      this.ipCommentWrites.clear();
       logEvent("room.cleanup", { roomHash, deletedFiles });
     });
   }

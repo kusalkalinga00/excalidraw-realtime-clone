@@ -7,7 +7,7 @@ export interface AllowedOrigins {
 
 const CORS_METHODS = "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS";
 const CORS_ALLOW_HEADERS =
-  "Authorization, Content-Type, X-File-Created, X-File-Version";
+  "Authorization, Content-Type, X-File-Created, X-File-Version, X-Comment-Key";
 const CORS_MAX_AGE = "86400";
 
 /**
