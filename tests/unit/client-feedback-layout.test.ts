@@ -34,6 +34,8 @@ describe("client feedback overlay layout", () => {
     expect(badgeSource).toContain('role="status"');
     expect(badgeSource).toContain('aria-live="polite"');
     expect(badgeSource).toContain("motion-reduce:animate-none");
+    expect(badgeSource).toContain('from "@/components/ui/tooltip"');
+    expect(badgeSource).toContain("TooltipContent>{meta.description}");
     expect(badgeSource).not.toContain("client-feedback.css");
 
     // Reserve a top strip for the HUD so it never overlaps Excalidraw's top
@@ -306,6 +308,9 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain('from "@/components/ui/scroll-area"');
     expect(source).toContain('from "@/theme-context"');
     expect(source).toContain('from "./SidePanel"');
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).toContain("TooltipContent>Version history");
+    expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("useTheme() === \"dark\"");
     expect(source).not.toContain("matchMedia");
     expect(source).not.toContain("prefers-color-scheme");
@@ -447,13 +452,15 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain('from "@/components/ui/avatar"');
     expect(source).toContain('from "@/components/ui/badge"');
     expect(source).toContain('from "./SidePanel"');
-    expect(source).toContain("h-[26px] gap-1.5 rounded-full");
+    expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("max-[1080px]:h-5");
     expect(source).toContain("max-[480px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring");
     expect(source).toContain('className="sr-only"');
     expect(source).toContain("pointer-events-auto");
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).toContain("TooltipContent>Comments");
     expect(source).not.toContain("excal-client-comments");
     expect(source).not.toContain("client-feedback.css");
 
@@ -476,12 +483,14 @@ describe("client feedback overlay layout", () => {
     expect(source).not.toContain("client-feedback.css");
 
     // HUD chip matches the shared shadcn pill and drops its label below 480px.
-    expect(source).toContain("h-[26px] gap-1.5 rounded-full");
+    expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("max-[1080px]:h-5");
     expect(source).toContain("max-[480px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring-[3px]");
     expect(source).toContain('className="sr-only"');
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).toContain("TooltipContent>Slides");
 
     // Desktop docked / compact full-width shell with scrollable body.
     expect(source).toContain("<SidePanel");

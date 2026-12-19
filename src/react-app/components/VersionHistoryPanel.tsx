@@ -17,6 +17,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/theme-context";
 import type { SyncFile } from "../../types/event.schema";
@@ -1017,26 +1022,30 @@ const VersionHistoryPanel = ({
       className="pointer-events-auto relative inline-flex shrink-0 items-center"
       ref={containerRef}
     >
-      <Button
-        ref={chipRef}
-        type="button"
-        variant="outline"
-        size="sm"
-        data-active={open ? "true" : undefined}
-        className="h-[26px] gap-1.5 rounded-full border-border bg-background/85 px-2.5 text-xs leading-tight font-medium shadow-xs backdrop-blur-md hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5"
-        aria-label="Version history"
-        title="Version history"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? dialogId : undefined}
-        onClick={() => (open ? closePanel(false) : openPanel())}
-      >
-        <HistoryIcon
-          className="size-3.5 max-[1080px]:size-[11px]"
-          aria-hidden="true"
-        />
-        <span className="max-[480px]:hidden">History</span>
-      </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            ref={chipRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            data-active={open ? "true" : undefined}
+            className="h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 has-[>svg]:px-2.5 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5"
+            aria-label="Version history"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-controls={open ? dialogId : undefined}
+            onClick={() => (open ? closePanel(false) : openPanel())}
+          >
+            <HistoryIcon
+              className="size-3.5 max-[1080px]:size-[11px]"
+              aria-hidden="true"
+            />
+            <span className="max-[480px]:hidden">History</span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Version history</TooltipContent>
+      </Tooltip>
 
       {open ? (
         <SidePanel
