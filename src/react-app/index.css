@@ -138,4 +138,13 @@
   body {
     @apply bg-background text-foreground;
   }
+
+  /*
+   * Tailwind preflight sets `line-height: 1.5` on <html>. Excalidraw's own
+   * unlayered CSS does not set a root line-height and expects the browser
+   * default, so restore it inside the canvas to keep its UI pixel-identical.
+   */
+  .excalidraw {
+    line-height: normal;
+  }
 }

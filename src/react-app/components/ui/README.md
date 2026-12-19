@@ -127,8 +127,10 @@ delete the old CSS selectors + update tests that read those selectors.**
 Tailwind v4 emits preflight and utilities inside cascade layers, so
 Excalidraw's unlayered stylesheet wins the cascade over both; the room toolbar,
 menus, library, color picker and export dialog are unchanged (verified with
-before/after screenshots). Do not add unlayered global rules that target
-elements inside `.excalidraw` (and keep the existing extra-tools menu rule in
-`client-feedback.css` untouched). New app styles should be Tailwind utilities
-in JSX or, if truly global, placed inside `@layer base` / `@layer components`
-in `index.css`.
+before/after screenshots). `index.css` also restores `line-height: normal`
+inside `.excalidraw` because preflight's inherited `line-height: 1.5` on
+`<html>` otherwise shifts Excalidraw's text by a pixel. Do not add unlayered
+global rules that target elements inside `.excalidraw` (and keep the existing
+extra-tools menu rule in `client-feedback.css` untouched). New app styles
+should be Tailwind utilities in JSX or, if truly global, placed inside
+`@layer base` / `@layer components` in `index.css`.

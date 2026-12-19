@@ -41,6 +41,7 @@ describe("shadcn foundation", () => {
     expect(css).toContain("--z-index-overlay: 1100;");
     expect(css).toContain("--z-index-popover: 1110;");
     expect(css).toContain("--z-index-tooltip: 1120;");
+    expect(css).toContain(".excalidraw {\n    line-height: normal;\n  }");
   });
 
   test("Radix portal primitives use the app z-index tokens", () => {
