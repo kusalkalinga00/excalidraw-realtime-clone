@@ -8,6 +8,7 @@ export const MAX_COMMENT_ELEMENT_ID_LENGTH = 256;
 export const MAX_COMMENT_ANCHOR_COORDINATE = 10_000_000;
 export const MAX_COMMENT_USER_ID_LENGTH = 256;
 export const COMMENT_KEY_LENGTH = 43;
+export const COMMENT_ID_MAX_LENGTH = 64;
 export const COMMENT_ID_PATTERN = /^[0-9a-z]+-[0-9a-z]{8}$/;
 
 const CONTROL_CHARACTER_PATTERN = /\p{Cc}/u;
@@ -105,7 +106,7 @@ export const CommentAuthorSchema = z.object({
 });
 
 export const CommentSchema = z.object({
-  id: z.string().min(1).max(64).regex(COMMENT_ID_PATTERN),
+  id: z.string().min(1).max(COMMENT_ID_MAX_LENGTH).regex(COMMENT_ID_PATTERN),
   body: CommentBodySchema,
   author: CommentAuthorSchema,
   createdAt: z.number().finite().nonnegative(),
@@ -113,7 +114,7 @@ export const CommentSchema = z.object({
 });
 
 export const CommentThreadSchema = z.object({
-  id: z.string().min(1).max(64).regex(COMMENT_ID_PATTERN),
+  id: z.string().min(1).max(COMMENT_ID_MAX_LENGTH).regex(COMMENT_ID_PATTERN),
   anchor: CommentAnchorSchema,
   comments: z.array(CommentSchema).min(1).max(MAX_COMMENTS_PER_THREAD),
   resolved: z.boolean(),
@@ -136,7 +137,11 @@ export const CommentMessageReasonSchema = z.enum([
 export const CommentsMessageSchema = z.object({
   type: z.literal("comments"),
   reason: CommentMessageReasonSchema,
-  threadId: z.string().min(1).max(64).regex(COMMENT_ID_PATTERN),
+  threadId: z
+    .string()
+    .min(1)
+    .max(COMMENT_ID_MAX_LENGTH)
+    .regex(COMMENT_ID_PATTERN),
   thread: CommentThreadSchema.nullable(),
 });
 
