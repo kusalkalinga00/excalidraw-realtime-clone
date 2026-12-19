@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ServerMessageSchema,
-  type BufferEventType,
-  type ServerMessage,
-} from "../../types/event.schema";
+import type { BufferEventType } from "../../types/event.schema";
 import { buildWebSocketUrl, type ApiLocationLike } from "../api-url";
+import {
+  parseServerFrame,
+  type RoomServerMessage,
+} from "../history-api";
 import type { ConnectionStatus } from "../client-feedback";
 import {
   bufferOutgoingEvent,
@@ -130,7 +130,7 @@ const settleAuthWaiters = (
  */
 const useBufferedWebSocket = (
   id: string,
-  handleMessage: (event: ServerMessage) => void,
+  handleMessage: (event: RoomServerMessage) => void,
   options: BufferedWebSocketOptions = {}
 ): BufferedWebSocketResult => {
   const [connectionStatus, setConnectionStatus] =
@@ -351,12 +351,11 @@ const useBufferedWebSocket = (
         } catch {
           return;
         }
-        const parsed = ServerMessageSchema.safeParse(parsedJson);
-        if (!parsed.success) {
+        const message = parseServerFrame(parsedJson);
+        if (!message) {
           console.warn("Ignoring invalid server message");
           return;
         }
-        const message = parsed.data;
         if (message.type === "auth") {
           // Any WS auth reply (editor or viewer, e.g. a view link in a
           // protected room) settles the pending automatic/manual attempt;

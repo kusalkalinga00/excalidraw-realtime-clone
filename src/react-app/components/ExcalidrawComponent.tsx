@@ -92,6 +92,7 @@ import {
   type CreatedRoomLinks,
   type StoredLinkKind,
 } from "../link-tokens";
+import type { RoomServerMessage } from "../history-api";
 import {
   createRoomLink,
   deleteRoomLink,
@@ -130,7 +131,6 @@ import {
   type PointerEvent,
   type RoomLinksState,
   type RoomMeta,
-  type ServerMessage,
   type ShareLinkKind,
   type StoredFileRef,
   type SyncElement,
@@ -1580,7 +1580,7 @@ const ExcalidrawComponent = () => {
     }
   };
 
-  const handleMessage = (event: ServerMessage) => {
+  const handleMessage = (event: RoomServerMessage) => {
     if (event.type === "pointer") {
       handlePointerEvent(event);
     } else if (event.type === "follow") {

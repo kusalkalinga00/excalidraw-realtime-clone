@@ -6,6 +6,7 @@ import {
   deleteSnapshot,
   fetchSnapshot,
   fetchSnapshots,
+  parseServerFrame,
   parseSnapshotsMessage,
   renameSnapshot,
   restoreSnapshot,
@@ -121,6 +122,30 @@ describe("version history schemas", () => {
     ]) {
       expect(parseSnapshotsMessage(bad)).toBeNull();
     }
+  });
+
+  test("parseServerFrame routes snapshots frames locally and keeps ignoring unknown or invalid frames", () => {
+    const frame = {
+      type: "snapshots",
+      reason: "restored",
+      snapshotId: "snap-1",
+      by: "Alice",
+    };
+    expect(parseServerFrame(frame)).toEqual(frame);
+    // Malformed snapshots frames must not fall through to other schemas.
+    expect(
+      parseServerFrame({ type: "snapshots", reason: "bad" })
+    ).toBeNull();
+    // Existing server frames still parse through ServerMessageSchema.
+    const pointer = {
+      type: "pointer",
+      data: { userId: "u1", x: 1, y: 2, tool: "pointer", button: "up" },
+    };
+    expect(parseServerFrame(pointer)).toEqual(pointer);
+    expect(parseServerFrame({ type: "pointer", data: {} })).toBeNull();
+    expect(parseServerFrame({ type: "future-message", data: 1 })).toBeNull();
+    expect(parseServerFrame(null)).toBeNull();
+    expect(parseServerFrame("setup")).toBeNull();
   });
 });
 

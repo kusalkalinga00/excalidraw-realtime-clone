@@ -2,7 +2,9 @@ import { z } from "zod";
 import {
   BinaryFileSchema,
   ExcalidrawElementSchema,
+  ServerMessageSchema,
   StoredFileRefSchema,
+  type ServerMessage,
   type StoredFileRef,
   type SyncElement,
   type SyncFile,
@@ -91,6 +93,28 @@ export const parseSnapshotsMessage = (
   value: unknown
 ): SnapshotsMessage | null => {
   const parsed = SnapshotsMessageSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+};
+
+/** Server frames understood by the room socket (incl. local `snapshots`). */
+export type RoomServerMessage = ServerMessage | SnapshotsMessage;
+
+/**
+ * Validate an incoming server WS frame without ever throwing. `snapshots`
+ * frames are validated locally; every other frame goes through the shared
+ * ServerMessageSchema. Malformed or unknown frames return null so callers can
+ * keep ignoring them safely.
+ */
+export const parseServerFrame = (value: unknown): RoomServerMessage | null => {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as { type?: unknown }).type === "snapshots"
+  ) {
+    return parseSnapshotsMessage(value);
+  }
+  const parsed = ServerMessageSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 };
 
