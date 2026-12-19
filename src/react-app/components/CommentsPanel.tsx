@@ -875,7 +875,7 @@ const CommentsPanel = ({
           aria-hidden="true"
           onClick={handleOverlayClick}
         >
-          <div className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 rounded-full border border-amber-500/40 bg-background/90 px-2.5 py-1 text-xs leading-tight font-medium whitespace-nowrap text-amber-700 shadow-md backdrop-blur-md dark:text-amber-300 max-[640px]:top-24 max-[640px]:px-2 max-[640px]:text-[11px]">
+          <div className="pointer-events-none fixed top-[144px] left-1/2 -translate-x-1/2 rounded-full border border-amber-500/40 bg-background/90 px-2.5 py-1 text-xs leading-tight font-medium whitespace-nowrap text-amber-700 shadow-md backdrop-blur-md dark:text-amber-300 max-[640px]:top-24 max-[640px]:px-2 max-[640px]:text-[11px]">
             Click the canvas to add a comment
           </div>
         </div>

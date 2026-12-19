@@ -35,6 +35,12 @@ describe("client feedback overlay layout", () => {
     expect(badgeSource).toContain('aria-live="polite"');
     expect(badgeSource).toContain("motion-reduce:animate-none");
     expect(badgeSource).not.toContain("client-feedback.css");
+
+    // Reserve a top strip for the HUD so it never overlaps Excalidraw's top
+    // toolbar; presentation mode drops the padding for the full-screen canvas.
+    expect(canvasSource).toContain("excal-room box-border");
+    expect(canvasSource).toContain("pt-0");
+    expect(canvasSource).toContain("pt-11 max-[1080px]:pt-[26px]");
   });
 
   test("narrow viewports keep the HUD in the top strip and lift toasts", () => {
@@ -568,7 +574,7 @@ describe("client feedback overlay layout", () => {
 
     const panelSource = readComponent("CommentsPanel.tsx");
     expect(panelSource).toContain("fixed inset-0 z-[19] cursor-crosshair");
-    expect(panelSource).toContain("pointer-events-none fixed top-16");
+    expect(panelSource).toContain("pointer-events-none fixed top-[144px]");
     expect(panelSource).toContain("max-[640px]:top-24");
     expect(panelSource).not.toContain("excal-client-comments");
 

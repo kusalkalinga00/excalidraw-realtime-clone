@@ -3526,7 +3526,7 @@ const ExcalidrawComponent = () => {
   return (
     <div
       ref={containerRef}
-      className={`excal-room${presenting ? " excal-room--presenting" : ""}`}
+      className={`excal-room box-border${presenting ? " excal-room--presenting pt-0" : " pt-11 max-[1080px]:pt-[26px]"}`}
       style={{ height: "100vh", width: "100%" }}
     >
       {!presenting ? (
