@@ -1,5 +1,16 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
+import { Plus, X } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   clearRecentRooms,
   generateRoomId,
@@ -19,27 +30,8 @@ import {
   safeExactTime,
   safeIsoTime,
 } from "../relative-time";
-import "./home.css";
-import "./account.css";
 
 const MINUTE_MS = 60_000;
-
-const PlusIcon = () => (
-  <svg
-    className="home-button-icon"
-    viewBox="0 0 16 16"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <path d="M8 3v10M3 8h10" />
-  </svg>
-);
 
 const HomePage = () => {
   const navigate = useNavigate();
@@ -125,195 +117,246 @@ const HomePage = () => {
   };
 
   return (
-    <main className="home-page">
-      <div className="home-shell">
-        <header className="home-topbar">
-          <span className="home-brand">
+    <main className="min-h-dvh bg-gradient-to-b from-muted/50 via-background to-background">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:gap-8 sm:px-6 sm:py-10">
+        <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <span className="flex min-w-0 items-center gap-2.5 text-[15px] font-semibold tracking-tight">
             <BrandMark />
-            <span className="home-brand-name">Realtime whiteboard</span>
+            <span className="truncate">Realtime whiteboard</span>
           </span>
-          <div className="home-topbar-right">
-            <span className="home-pill">
-              <span className="home-pill-dot" aria-hidden="true" />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Badge
+              variant="outline"
+              className="h-7 gap-1.5 rounded-full px-2.5 text-xs font-medium text-muted-foreground"
+            >
+              <span
+                className="size-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.15)]"
+                aria-hidden="true"
+              />
               Live sync
-            </span>
+            </Badge>
             {account.enabled ? (
               account.status === "signed-in" ? (
-                <div className="home-account">
-                  <Link to="/dashboard" className="account-link">
-                    Dashboard
-                  </Link>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Button
+                    asChild
+                    variant="ghost"
+                    size="sm"
+                    className="h-9 rounded-full px-3.5 text-[13px] font-semibold"
+                  >
+                    <Link to="/dashboard">Dashboard</Link>
+                  </Button>
                   <AccountMenu />
                 </div>
               ) : (
-                <Link
-                  to="/login"
-                  search={{ next: "/" }}
-                  className="account-link account-link--primary"
+                <Button
+                  asChild
+                  variant="outline"
+                  size="sm"
+                  className="h-9 rounded-full px-3.5 text-[13px] font-semibold"
                 >
-                  Sign in
-                </Link>
+                  <Link to="/login" search={{ next: "/" }}>
+                    Sign in
+                  </Link>
+                </Button>
               )
             ) : null}
           </div>
         </header>
 
-        <section className="home-hero" aria-labelledby="home-title">
-          <h1 id="home-title" className="home-title">
+        <section className="px-0.5 pt-1" aria-labelledby="home-title">
+          <h1
+            id="home-title"
+            className="text-4xl leading-[1.05] font-semibold tracking-tight sm:text-5xl"
+          >
             Excalidraw Realtime
           </h1>
-          <p className="home-subtitle">
+          <p className="mt-3 max-w-xl text-base text-muted-foreground sm:text-lg">
             Sketch, share, and collaborate on a whiteboard in real time — no
             account needed.
           </p>
         </section>
 
-        <section className="home-panel home-start" aria-label="Start a room">
-          <div className="home-start-primary">
-            <div className="home-start-copy">
-              <h2 className="home-section-title">Create a new room</h2>
-              <p className="home-section-copy">
-                Open a fresh whiteboard and share the link to invite others.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="home-button home-button--primary"
-              onClick={() => {
-                void handleNewRoom();
-              }}
-              disabled={creatingRoom}
-              aria-busy={creatingRoom || undefined}
-            >
-              <PlusIcon />
-              {creatingRoom ? "Opening…" : "New room"}
-            </button>
-          </div>
-
-          <div className="home-divider">
-            <span>or join an existing room</span>
-          </div>
-
-          <form className="home-join" onSubmit={handleJoinSubmit} noValidate>
-            <label className="home-label" htmlFor={inputId}>
-              Join a room
-            </label>
-            <div className="home-join-row">
-              <input
-                id={inputId}
-                className="home-input"
-                type="text"
-                name="room"
-                value={joinValue}
-                onChange={(event) => {
-                  setJoinValue(event.target.value);
-                  if (joinError) {
-                    setJoinError(null);
-                  }
-                }}
-                placeholder="Room ID or /excalidraw/... link"
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                aria-invalid={joinError ? true : undefined}
-                aria-describedby={joinError ? errorId : hintId}
-              />
-              <button
-                type="submit"
-                className="home-button home-button--secondary"
-              >
-                Join room
-              </button>
-            </div>
-            {joinError ? (
-              <p id={errorId} className="home-error" role="alert">
-                {joinError}
-              </p>
-            ) : (
-              <p id={hintId} className="home-hint">
-                Paste a room link or type a room ID.
-              </p>
-            )}
-          </form>
-        </section>
-
-        <section
-          className="home-panel home-recent"
-          aria-labelledby="recent-rooms-title"
-        >
-          <div className="home-recent-header">
-            <div>
-              <h2 id="recent-rooms-title" className="home-section-title">
-                Recent rooms
-              </h2>
-              <p className="home-section-copy">
-                Rooms you open on this device show up here.
-              </p>
-            </div>
-            {recentRooms.length > 0 ? (
-              <button
+        <section aria-label="Start a room">
+          <Card>
+            <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1.5">
+                <h2 className="text-xl leading-tight font-semibold tracking-tight">
+                  Create a new room
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Open a fresh whiteboard and share the link to invite others.
+                </p>
+              </div>
+              <Button
                 type="button"
-                className="home-clear"
-                onClick={handleClearAll}
+                size="lg"
+                className="h-11 w-full sm:w-auto"
+                onClick={() => {
+                  void handleNewRoom();
+                }}
+                disabled={creatingRoom}
+                aria-busy={creatingRoom || undefined}
               >
-                Clear all
-              </button>
-            ) : null}
-          </div>
+                <Plus aria-hidden="true" />
+                {creatingRoom ? "Opening…" : "New room"}
+              </Button>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-5">
+              <div className="flex items-center gap-3 text-xs font-medium text-muted-foreground">
+                <span aria-hidden="true" className="h-px flex-1 bg-border" />
+                <span>or join an existing room</span>
+                <span aria-hidden="true" className="h-px flex-1 bg-border" />
+              </div>
 
-          {recentRooms.length === 0 ? (
-            <p className="home-empty">
-              No recent rooms yet. Create a new room or join one to get
-              started.
-            </p>
-          ) : (
-            <ul className="home-recent-list">
-              {recentRooms.map((room) => {
-                const label = room.name ?? room.id;
-                return (
-                  <li key={room.id} className="home-recent-item">
-                    <Link
-                      to="/excalidraw/$drawId"
-                      params={roomRouteParams(room.id)}
-                      className="home-recent-link"
-                    >
-                      <span className="home-recent-info">
-                        <span className="home-recent-name" title={label}>
-                          {label}
-                        </span>
-                        {room.name ? (
-                          <span className="home-recent-id" title={room.id}>
-                            {room.id}
-                          </span>
-                        ) : null}
-                      </span>
-                      <time
-                        className="home-recent-time"
-                        dateTime={safeIsoTime(room.lastVisitedAt)}
-                        title={safeExactTime(room.lastVisitedAt)}
-                      >
-                        {formatRelativeTime(room.lastVisitedAt, now)}
-                      </time>
-                    </Link>
-                    <button
-                      type="button"
-                      className="home-recent-remove"
-                      aria-label={`Remove ${
-                        room.name ? `${room.name} (${room.id})` : room.id
-                      } from recent rooms`}
-                      onClick={() => handleRemove(room.id)}
-                    >
-                      <span aria-hidden="true">×</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+              <form
+                className="flex flex-col gap-2"
+                onSubmit={handleJoinSubmit}
+                noValidate
+              >
+                <Label htmlFor={inputId} className="text-sm font-semibold">
+                  Join a room
+                </Label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    id={inputId}
+                    className="h-11 flex-1 text-base md:text-sm"
+                    type="text"
+                    name="room"
+                    value={joinValue}
+                    onChange={(event) => {
+                      setJoinValue(event.target.value);
+                      if (joinError) {
+                        setJoinError(null);
+                      }
+                    }}
+                    placeholder="Room ID or /excalidraw/... link"
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    aria-invalid={joinError ? true : undefined}
+                    aria-describedby={joinError ? errorId : hintId}
+                  />
+                  <Button
+                    type="submit"
+                    variant="secondary"
+                    size="lg"
+                    className="h-11 w-full sm:w-auto"
+                  >
+                    Join room
+                  </Button>
+                </div>
+                {joinError ? (
+                  <Alert
+                    id={errorId}
+                    variant="destructive"
+                    className="border-destructive/30 bg-destructive/5"
+                  >
+                    <AlertDescription>{joinError}</AlertDescription>
+                  </Alert>
+                ) : (
+                  <p id={hintId} className="text-xs text-muted-foreground">
+                    Paste a room link or type a room ID.
+                  </p>
+                )}
+              </form>
+            </CardContent>
+          </Card>
         </section>
 
-        <footer className="home-footer">
+        <section aria-labelledby="recent-rooms-title">
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1.5">
+                <h2
+                  id="recent-rooms-title"
+                  className="text-lg font-semibold tracking-tight"
+                >
+                  Recent rooms
+                </h2>
+                <p className="text-sm text-muted-foreground">
+                  Rooms you open on this device show up here.
+                </p>
+              </div>
+              {recentRooms.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 self-start text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                  onClick={handleClearAll}
+                >
+                  Clear all
+                </Button>
+              ) : null}
+            </CardHeader>
+            <CardContent>
+              {recentRooms.length === 0 ? (
+                <p className="rounded-xl border border-dashed bg-muted/30 px-4 py-7 text-center text-sm text-muted-foreground">
+                  No recent rooms yet. Create a new room or join one to get
+                  started.
+                </p>
+              ) : (
+                <ul className="flex list-none flex-col gap-2 p-0">
+                  {recentRooms.map((room) => {
+                    const label = room.name ?? room.id;
+                    return (
+                      <li
+                        key={room.id}
+                        className="flex items-center gap-1 rounded-xl border bg-muted/30 p-1 transition-colors hover:border-border hover:bg-accent/50"
+                      >
+                        <Link
+                          to="/excalidraw/$drawId"
+                          params={roomRouteParams(room.id)}
+                          className="group flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-inherit no-underline"
+                        >
+                          <span className="flex min-w-0 flex-col gap-0.5">
+                            <span
+                              className="truncate text-[15px] font-semibold transition-colors group-hover:text-primary"
+                              title={label}
+                            >
+                              {label}
+                            </span>
+                            {room.name ? (
+                              <span
+                                className="truncate font-mono text-xs text-muted-foreground"
+                                title={room.id}
+                              >
+                                {room.id}
+                              </span>
+                            ) : null}
+                          </span>
+                          <time
+                            className="shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums max-sm:text-[11px]"
+                            dateTime={safeIsoTime(room.lastVisitedAt)}
+                            title={safeExactTime(room.lastVisitedAt)}
+                          >
+                            {formatRelativeTime(room.lastVisitedAt, now)}
+                          </time>
+                        </Link>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-9 shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive max-sm:size-8"
+                          aria-label={`Remove ${
+                            room.name ? `${room.name} (${room.id})` : room.id
+                          } from recent rooms`}
+                          onClick={() => handleRemove(room.id)}
+                        >
+                          <X aria-hidden="true" />
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        </section>
+
+        <footer className="text-center text-[13px] text-muted-foreground">
           <p>Rooms sync live over WebSockets. Share the link to invite others.</p>
         </footer>
       </div>
