@@ -2029,6 +2029,8 @@ const tests: TestDefinition[] = [
         status: "ok",
         fileStorage: true,
         accounts: false,
+        google: false,
+        magicLink: false,
       });
       // Requests without Origin get no CORS headers by default (not "*").
       assert.equal(health.headers.get("access-control-allow-origin"), null);
@@ -2117,6 +2119,8 @@ const tests: TestDefinition[] = [
         status: "ok",
         fileStorage: true,
         accounts: false,
+        google: false,
+        magicLink: false,
       });
       const nullOriginActual = await fetch(`${base}/api/health`, {
         headers: { Origin: "null" },
@@ -7703,6 +7707,8 @@ const tests: TestDefinition[] = [
         status: "ok",
         fileStorage: false,
         accounts: true,
+        google: false,
+        magicLink: true,
       });
 
       let ipSequence = (runSeed % 200) * 250;
@@ -9053,6 +9059,8 @@ const tests: TestDefinition[] = [
         status: "ok",
         fileStorage: false,
         accounts: false,
+        google: false,
+        magicLink: false,
       });
       for (const [method, path, body] of [
         ["POST", "/api/auth/magic-link", { email: "disabled@example.com" }],

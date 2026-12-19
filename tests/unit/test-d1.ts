@@ -3,10 +3,14 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AccountDb, AccountDbStatement } from "../../src/worker/accounts/store";
 
-const migrationSql = readFileSync(
-  resolve(import.meta.dir, "../../migrations/0001_accounts.sql"),
-  "utf8"
-);
+const MIGRATION_FILES = [
+  "0001_accounts.sql",
+  "0002_google_identities.sql",
+] as const;
+
+const migrationSql = MIGRATION_FILES.map((file) =>
+  readFileSync(resolve(import.meta.dir, "../../migrations", file), "utf8")
+).join("\n");
 
 class TestD1Statement implements AccountDbStatement {
   constructor(
