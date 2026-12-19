@@ -231,6 +231,9 @@ export const normalizeCloseCode = (code: number): number => {
  * - Auth state reply/broadcast: `{ type: "auth", protected, role }`.
  * - Room metadata update (all sockets): `{ type: "meta", name: string | null,
  *   updatedAt: number | null }`.
+ * - Snapshot history update (authorized sockets): `{ type: "snapshots",
+ *   reason: "created" | "renamed" | "deleted" | "restored", snapshotId,
+ *   by }` after HTTP snapshot create/rename/delete/restore.
  * - Pointer relay (all sockets except sender): `{ type: "pointer", data }`.
  * - Follow/viewport relay (all sockets except sender): `{ type: "follow", data }`
  *   / `{ type: "viewport", data }`.
