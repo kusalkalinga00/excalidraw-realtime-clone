@@ -140,10 +140,21 @@
   }
 
   /*
-   * Tailwind preflight sets `line-height: 1.5` on <html>. Excalidraw's own
-   * unlayered CSS does not set a root line-height and expects the browser
-   * default, so restore it inside the canvas to keep its UI pixel-identical.
+   * Excalidraw ships its own unlayered stylesheet and relies on UA defaults
+   * for some controls (e.g. range input margins). Roll Tailwind's base-layer
+   * preflight back inside the canvas so only Excalidraw's own unlayered rules
+   * and the UA defaults apply, exactly as before Tailwind was introduced.
    */
+  .excalidraw,
+  .excalidraw *,
+  .excalidraw *::before,
+  .excalidraw *::after,
+  .excalidraw *::placeholder,
+  .excalidraw *::file-selector-button {
+    all: revert-layer;
+  }
+
+  /* Preflight sets `line-height: 1.5` on <html>; restore the browser default. */
   .excalidraw {
     line-height: normal;
   }
