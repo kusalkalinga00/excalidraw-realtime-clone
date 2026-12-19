@@ -471,7 +471,8 @@ describe("client feedback overlay layout", () => {
 
     const compactPanel = ruleBody(".excal-client-history__panel", compactBlock);
     expect(compactPanel).toContain("left: 0");
-    expect(compactPanel).toContain("width: 100vw");
+    expect(compactPanel).toContain("width: auto");
+    expect(compactPanel).toContain("max-width: 100vw");
     expect(compactPanel).toContain("border-left: 0");
     expect(ruleBody(".excal-client-history__chip", compactBlock)).toContain(
       "padding: 2px 6px"
