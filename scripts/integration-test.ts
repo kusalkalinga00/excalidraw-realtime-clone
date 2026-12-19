@@ -8540,6 +8540,311 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "comments with accounts: signed-in author identity, no-key authors, and owner editor on link-only rooms",
+    run: async () => {
+      const base = baseUrl();
+      const seed = Date.now().toString(36);
+      const domain = `comments-${seed}.example.com`;
+      const ipBase = (Date.now() % 200) + 1;
+      const signIn = async (
+        email: string,
+        offset: number
+      ): Promise<{ cookie: string; user: AccountUser }> => {
+        const request = await fetch(`${base}/api/auth/magic-link`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "CF-Connecting-IP": `198.19.${ipBase}.${offset}`,
+          },
+          body: JSON.stringify({ email }),
+        });
+        assert.equal(request.status, 202, `magic link for ${email}`);
+        const body = await readJson<{ ok: boolean; devLink?: string }>(request);
+        assert.ok(body.devLink, "devLink present when AUTH_DEV_LINKS=1");
+        const verify = await fetch(body.devLink, { redirect: "manual" });
+        assert.equal(verify.status, 302);
+        const setCookie = verify.headers.get("set-cookie");
+        assert.ok(setCookie);
+        const cookie = setCookie.split(";")[0];
+        const me = await fetch(`${base}/api/me`, {
+          headers: { Cookie: cookie },
+        });
+        assert.equal(me.status, 200);
+        const user = (await readJson<{ user: AccountUser }>(me)).user;
+        return { cookie, user };
+      };
+
+      const alice = await signIn(`alice-${seed}@${domain}`, 1);
+      const bob = await signIn(`bob-${seed}@${domain}`, 2);
+
+      const patchName = await fetch(`${base}/api/me`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ displayName: "Alice Owner" }),
+      });
+      assert.equal(patchName.status, 200);
+      await patchName.text();
+
+      const room = uniqueRoom("comments-accounts");
+      const createRoom = await fetch(`${base}/api/me/rooms`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ roomId: room }),
+      });
+      assert.equal(createRoom.status, 201);
+      await createRoom.text();
+
+      // Anonymous callers still need a comment key; the body userId is ignored.
+      const anonNoKey = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "Anonymous",
+          authorName: "Anon",
+        },
+        { clientIp: nextCommentIp() }
+      );
+      assert.equal(anonNoKey.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(anonNoKey)).code,
+        "INVALID_BODY"
+      );
+
+      const bobCreateRes = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "Bob signed comment",
+          authorName: "Bob Display",
+          userId: alice.user.id,
+        },
+        { cookie: bob.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(bobCreateRes.status, 201);
+      const bobThread = await readCommentThread(bobCreateRes);
+      assert.deepEqual(bobThread.comments[0].author, {
+        name: "Bob Display",
+        userId: bob.user.id,
+      });
+      assert.notEqual(bobThread.comments[0].author.userId, alice.user.id);
+
+      const bobEditRes = await patchComment(
+        room,
+        bobThread.id,
+        bobThread.comments[0].id,
+        { body: "Bob edited" },
+        { cookie: bob.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(bobEditRes.status, 200);
+      const bobEdited = await readCommentThread(bobEditRes);
+      assert.equal(bobEdited.comments[0].body, "Bob edited");
+
+      const bobReplyRes = await replyComment(
+        room,
+        bobThread.id,
+        { body: "Bob reply", authorName: "Bob Display" },
+        { cookie: bob.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(bobReplyRes.status, 201);
+      const bobReplied = await readCommentThread(bobReplyRes);
+      assert.deepEqual(bobReplied.comments[1].author, {
+        name: "Bob Display",
+        userId: bob.user.id,
+      });
+
+      // Protect the room: owner keeps editor access with the session cookie.
+      const putAuth = await fetch(roomAuthUrl(room), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ token: "comments owner pass" }),
+      });
+      assert.equal(putAuth.status, 200);
+      await putAuth.text();
+
+      // Even owners cannot edit another author's comment body.
+      const ownerEditBob = await patchComment(
+        room,
+        bobThread.id,
+        bobThread.comments[0].id,
+        { body: "Owner edit" },
+        { cookie: alice.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(ownerEditBob.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(ownerEditBob)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+
+      // Owner resolves another user's thread with cookie only (no key); the
+      // resolver display name comes from the account record.
+      const ownerResolve = await patchCommentThread(
+        room,
+        bobThread.id,
+        { resolved: true },
+        { cookie: alice.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(ownerResolve.status, 200);
+      const ownerResolved = await readCommentThread(ownerResolve);
+      assert.equal(ownerResolved.resolved, true);
+      assert.equal(ownerResolved.resolvedBy, "Alice Owner");
+
+      // A signed-in viewer can reply without a comment key (protected room
+      // public viewing) and the owner can delete the reply as an editor.
+      const bobSecondReplyRes = await replyComment(
+        room,
+        bobThread.id,
+        { body: "Bob reply two", authorName: "Bob Display" },
+        { cookie: bob.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(bobSecondReplyRes.status, 201);
+      const bobSecondReply = await readCommentThread(bobSecondReplyRes);
+      const secondReplyId =
+        bobSecondReply.comments[bobSecondReply.comments.length - 1].id;
+      const ownerDeleteReply = await deleteComment(
+        room,
+        bobThread.id,
+        secondReplyId,
+        { cookie: alice.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(ownerDeleteReply.status, 200);
+      assert.equal(
+        (await readCommentThread(ownerDeleteReply)).comments.length,
+        2
+      );
+
+      const aliceThreadRes = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "Owner thread",
+          authorName: "Alice Owner",
+        },
+        { cookie: alice.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(aliceThreadRes.status, 201);
+      const aliceThread = await readCommentThread(aliceThreadRes);
+      assert.deepEqual(aliceThread.comments[0].author, {
+        name: "Alice Owner",
+        userId: alice.user.id,
+      });
+
+      // Non-owner signed-in viewer cannot resolve another user's thread.
+      const bobResolveAlice = await patchCommentThread(
+        room,
+        aliceThread.id,
+        { resolved: true },
+        { cookie: bob.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(bobResolveAlice.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(bobResolveAlice)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+
+      // Switch to link-only: owner retains access with the session cookie;
+      // non-owner signed-in users still need a link/passphrase credential.
+      const putAccess = await fetch(roomAccessUrl(room), {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: alice.cookie,
+        },
+        body: JSON.stringify({ viewAccess: "link" }),
+      });
+      assert.equal(putAccess.status, 200);
+      await putAccess.text();
+
+      const bobLinkOnlyNoCred = await listComments(room, {
+        cookie: bob.cookie,
+        clientIp: nextCommentIp(),
+      });
+      assert.equal(bobLinkOnlyNoCred.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(bobLinkOnlyNoCred)).code,
+        "LINK_REQUIRED"
+      );
+
+      const aliceLinkOnlyList = await listComments(room, {
+        cookie: alice.cookie,
+        clientIp: nextCommentIp(),
+      });
+      assert.equal(aliceLinkOnlyList.status, 200);
+      assert.equal(
+        (await readJson<{ threads: CommentThread[] }>(aliceLinkOnlyList))
+          .threads.length,
+        2
+      );
+
+      const ownerLinkOnlyCreate = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "Owner link-only comment",
+          authorName: "Alice Owner",
+        },
+        { cookie: alice.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(ownerLinkOnlyCreate.status, 201);
+      assert.equal(
+        (await readCommentThread(ownerLinkOnlyCreate)).comments[0].author
+          .userId,
+        alice.user.id
+      );
+
+      const bobLinkOnlyNoCredCreate = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "Bob without credential",
+          authorName: "Bob Display",
+        },
+        { cookie: bob.cookie, clientIp: nextCommentIp() }
+      );
+      assert.equal(bobLinkOnlyNoCredCreate.status, 401);
+      assert.equal(
+        (await readJson<{ code: string }>(bobLinkOnlyNoCredCreate)).code,
+        "LINK_REQUIRED"
+      );
+
+      // Signed-in identity (cookie) is forwarded even when a passphrase bearer
+      // authorizes access on a link-only room.
+      const bobPassphraseCreate = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "Bob passphrase comment",
+          authorName: "Bob Display",
+        },
+        {
+          cookie: bob.cookie,
+          bearer: "comments owner pass",
+          clientIp: nextCommentIp(),
+        }
+      );
+      assert.equal(bobPassphraseCreate.status, 201);
+      assert.deepEqual(
+        (await readCommentThread(bobPassphraseCreate)).comments[0].author,
+        { name: "Bob Display", userId: bob.user.id }
+      );
+      const finalList = await readJson<{ threads: CommentThread[] }>(
+        await listComments(room, {
+          cookie: alice.cookie,
+          clientIp: nextCommentIp(),
+        })
+      );
+      assert.equal(finalList.threads.length, 4);
+    },
+  },
+  {
     // Swaps the shared server for one without accounts (accounts disabled path).
     name: "without R2 binding: health reports no file storage, uploads 501, fileRefs rejected, inline sync works",
     run: async () => {
