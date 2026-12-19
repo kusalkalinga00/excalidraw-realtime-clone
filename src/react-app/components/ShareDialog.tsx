@@ -72,7 +72,7 @@ const LINK_LABELS: Record<ShareLinkKind, string> = {
 };
 
 const ERROR_ALERT_CLASS =
-  "rounded-lg border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium wrap-anywhere";
+  "grid grid-cols-1 rounded-lg border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium wrap-anywhere";
 
 const CONFIRM_CLASS =
   "flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3";
@@ -273,6 +273,7 @@ const ShareDialog = ({
 
   const handleAccessChange = (next: ViewAccess) => {
     if (next === viewAccess) {
+      setConfirmingLinkOnly(false);
       return;
     }
     setError(null);
@@ -592,7 +593,7 @@ const ShareDialog = ({
                 Who can open this room
               </legend>
               <RadioGroup
-                value={viewAccess}
+                value={confirmingLinkOnly ? "link" : viewAccess}
                 onValueChange={(value) =>
                   handleAccessChange(value as ViewAccess)
                 }
@@ -600,7 +601,9 @@ const ShareDialog = ({
                 className="flex flex-col gap-1.5"
               >
                 {VIEW_ACCESS_OPTIONS.map((option) => {
-                  const selected = viewAccess === option.value;
+                  const selected =
+                    (confirmingLinkOnly ? "link" : viewAccess) ===
+                    option.value;
                   const optionId = `${baseId}-access-${option.value}`;
                   return (
                     <Label
