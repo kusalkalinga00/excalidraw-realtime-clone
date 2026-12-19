@@ -263,17 +263,24 @@ const SnapshotPreview = ({
     setRenderError(null);
     const render = async () => {
       try {
-        const rendered = await exportToSvg(
-          liveElements as unknown as Parameters<typeof exportToSvg>[0],
-          {
+        const rendered = await exportToSvg({
+          elements: liveElements as unknown as Parameters<
+            typeof exportToSvg
+          >[0]["elements"],
+          appState: {
             exportBackground: true,
             exportPadding: 16,
             exportWithDarkMode: dark,
-            viewBackgroundColor: dark ? "#121212" : "#ffffff",
+            // Dark exports invert the whole SVG with a CSS filter, so the
+            // source background stays white and renders as near-black (#121212).
+            viewBackgroundColor: "#ffffff",
           },
-          scene.files as unknown as Parameters<typeof exportToSvg>[2],
-          { renderEmbeddables: false, skipInliningFonts: true }
-        );
+          files: scene.files as unknown as Parameters<
+            typeof exportToSvg
+          >[0]["files"],
+          renderEmbeddables: false,
+          skipInliningFonts: true,
+        });
         if (!active) {
           return;
         }
