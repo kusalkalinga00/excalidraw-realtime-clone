@@ -55,6 +55,7 @@ import { roomRouteParams } from "../room-router";
 import { validateRoomNameInput } from "../room-meta-api";
 import AccountMenu from "./AccountMenu";
 import BrandMark from "./BrandMark";
+import ThemeSwitcher from "./ThemeSwitcher";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
 
@@ -610,6 +611,7 @@ const DashboardPage = () => {
         >
           <Link to="/">Home</Link>
         </Button>
+        <ThemeSwitcher />
         <AccountMenu hideDashboardLink />
       </div>
     </header>

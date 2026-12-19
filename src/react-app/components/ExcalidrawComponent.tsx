@@ -1,6 +1,7 @@
 import {
   CaptureUpdateAction,
   Excalidraw,
+  MainMenu,
   reconcileElements,
   restoreElements,
   useHandleLibrary,
@@ -16,6 +17,7 @@ import type {
   OnUserFollowedPayload,
   SocketId,
   ToolType,
+  UIOptions,
 } from "@excalidraw/excalidraw/types";
 import useBufferedWebSocket from "../hooks/socket";
 import {
@@ -69,7 +71,7 @@ import {
 } from "../presence";
 import { useAccount } from "../account-context";
 import { resolvePresenceDisplayName } from "../account-state";
-import { useTheme } from "../theme-context";
+import { useTheme, useThemePreference } from "../theme-context";
 import {
   INITIAL_ROOM_ACCESS,
   canEditRoom,
@@ -343,6 +345,12 @@ const sleepWithAbort = (delayMs: number, signal: AbortSignal): Promise<void> =>
     signal.addEventListener("abort", onAbort, { once: true });
   });
 
+// Excalidraw disables the toggleTheme action whenever `theme` is controlled;
+// the custom MainMenu ToggleTheme item needs that action enabled to render.
+const EXCALIDRAW_UI_OPTIONS: UIOptions = {
+  canvasActions: { toggleTheme: true },
+};
+
 const ExcalidrawComponent = () => {
   const { drawId: drawIdParam } = useParams({
     from: "/excalidraw/$drawId",
@@ -353,6 +361,7 @@ const ExcalidrawComponent = () => {
   const [userId] = useState<string>(() => getTabUserId());
   const account = useAccount();
   const theme = useTheme();
+  const [themePreference, setThemePreference] = useThemePreference();
   const [localDisplayName, setLocalDisplayNameState] = useState<string | null>(
     () => getDisplayName()
   );
@@ -3619,6 +3628,7 @@ const ExcalidrawComponent = () => {
         viewModeEnabled={presenting ? true : !canEdit}
         zenModeEnabled={presenting}
         aiEnabled={false}
+        UIOptions={EXCALIDRAW_UI_OPTIONS}
         onChange={() => {
           if (hydratedRef.current) {
             scheduleSync();
@@ -3647,7 +3657,28 @@ const ExcalidrawComponent = () => {
             handleFollowScrollChange(scrollX, scrollY, zoom.value);
           }
         }}
-      />
+      >
+        <MainMenu>
+          <MainMenu.DefaultItems.LoadScene />
+          <MainMenu.DefaultItems.SaveToActiveFile />
+          <MainMenu.DefaultItems.Export />
+          <MainMenu.DefaultItems.SaveAsImage />
+          <MainMenu.DefaultItems.SearchMenu />
+          <MainMenu.DefaultItems.Help />
+          <MainMenu.DefaultItems.ClearCanvas />
+          <MainMenu.Separator />
+          <MainMenu.Group title="Excalidraw links">
+            <MainMenu.DefaultItems.Socials />
+          </MainMenu.Group>
+          <MainMenu.Separator />
+          <MainMenu.DefaultItems.ToggleTheme
+            allowSystemTheme
+            theme={themePreference}
+            onSelect={setThemePreference}
+          />
+          <MainMenu.DefaultItems.ChangeCanvasBackground />
+        </MainMenu>
+      </Excalidraw>
     </div>
   );
 };

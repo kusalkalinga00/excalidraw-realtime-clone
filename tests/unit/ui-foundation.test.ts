@@ -101,4 +101,39 @@ describe("shadcn foundation", () => {
     expect(main).toContain('import "./index.css";');
     expect(main).toContain("<ThemeProvider>");
   });
+
+  test("theme switchers use DropdownMenu and Excalidraw keeps its default menu plus the theme item", () => {
+    const read = (path: string) =>
+      readFileSync(new URL(`../../src/react-app/${path}`, import.meta.url), "utf8");
+
+    const switcher = read("components/ThemeSwitcher.tsx");
+    expect(switcher).toContain('from "@/components/ui/dropdown-menu"');
+    expect(switcher).toContain("useThemePreference");
+    expect(switcher).toContain("Sun");
+    expect(switcher).toContain("Moon");
+    expect(switcher).toContain("Monitor");
+    expect(switcher).toContain('value: "light"');
+    expect(switcher).toContain('value: "dark"');
+    expect(switcher).toContain('value: "system"');
+
+    expect(read("components/HomePage.tsx")).toContain("<ThemeSwitcher />");
+    expect(read("components/DashboardPage.tsx")).toContain("<ThemeSwitcher />");
+
+    const canvas = read("components/ExcalidrawComponent.tsx");
+    expect(canvas).toContain("MainMenu.DefaultItems.LoadScene");
+    expect(canvas).toContain("MainMenu.DefaultItems.SaveToActiveFile");
+    expect(canvas).toContain("MainMenu.DefaultItems.Export");
+    expect(canvas).toContain("MainMenu.DefaultItems.SaveAsImage");
+    expect(canvas).toContain("MainMenu.DefaultItems.SearchMenu");
+    expect(canvas).toContain("MainMenu.DefaultItems.Help");
+    expect(canvas).toContain("MainMenu.DefaultItems.ClearCanvas");
+    expect(canvas).toContain("MainMenu.DefaultItems.Socials");
+    expect(canvas).toContain("MainMenu.DefaultItems.ToggleTheme");
+    expect(canvas).toContain("MainMenu.DefaultItems.ChangeCanvasBackground");
+    expect(canvas).toContain("allowSystemTheme");
+    expect(canvas).toContain("theme={themePreference}");
+    expect(canvas).toContain("onSelect={setThemePreference}");
+    expect(canvas).toContain("UIOptions={EXCALIDRAW_UI_OPTIONS}");
+    expect(canvas).toContain("toggleTheme: true");
+  });
 });
