@@ -6394,6 +6394,338 @@ const tests: TestDefinition[] = [
     },
   },
   {
+    name: "comments permissions: author key, editor delete, and viewer commenting on protected rooms",
+    run: async () => {
+      const room = uniqueRoom("comments-perms");
+      const passphrase = "comments protected pass";
+      const protect = await setAuth(room, passphrase);
+      assert.equal(protect.status, 200);
+      await protect.body?.cancel();
+
+      const viewerSocket = track(await connect(port, room));
+      const viewerSetup = await requestSetup(viewerSocket);
+      assert.deepEqual(viewerSetup.auth, {
+        protected: true,
+        role: "viewer",
+      });
+      const editorSocket = track(await connect(port, room));
+      editorSocket.sendJson({ type: "auth", token: passphrase });
+      await nextAuthState(editorSocket, { protected: true, role: "editor" });
+      await requestSetup(editorSocket);
+
+      // Viewers on protected public-viewing rooms may create threads without
+      // a passphrase; broadcasts still reach all authorized viewers.
+      const thread = await createTestCommentThread(room, {
+        body: "Viewer thread",
+        authorName: "Vera",
+      });
+      const createdMsg = await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "created" && message.threadId === thread.id
+      );
+      assert.deepEqual(createdMsg.thread, thread);
+      const editorCreated = await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "created" && message.threadId === thread.id
+      );
+      assert.deepEqual(editorCreated.thread, thread);
+
+      const firstCommentId = thread.comments[0].id;
+      const ownEdit = await patchComment(
+        room,
+        thread.id,
+        firstCommentId,
+        { body: "Viewer edited" },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(ownEdit.status, 200);
+      const edited = await readCommentThread(ownEdit);
+      assert.equal(edited.comments[0].body, "Viewer edited");
+      assert.equal(typeof edited.comments[0].editedAt, "number");
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "edited" && message.threadId === thread.id
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "edited" && message.threadId === thread.id
+      );
+
+      const replyRes = await replyComment(
+        room,
+        thread.id,
+        { body: "Bob reply", authorName: "Bob" },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(replyRes.status, 201);
+      const replied = await readCommentThread(replyRes);
+      const replyId = replied.comments[1].id;
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "replied" && message.threadId === thread.id
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "replied" && message.threadId === thread.id
+      );
+
+      // Non-author viewer key cannot edit, delete others' comments, resolve,
+      // reopen, move, or delete the thread.
+      const otherEdit = await patchComment(
+        room,
+        thread.id,
+        firstCommentId,
+        { body: "Hijack" },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(otherEdit.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(otherEdit)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+      const otherResolve = await patchCommentThread(
+        room,
+        thread.id,
+        { resolved: true },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(otherResolve.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(otherResolve)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+      const otherMove = await patchCommentThread(
+        room,
+        thread.id,
+        { anchor: { x: 1, y: 2, elementId: null } },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(otherMove.status, 403);
+      const otherDeleteComment = await deleteComment(
+        room,
+        thread.id,
+        firstCommentId,
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(otherDeleteComment.status, 403);
+      const otherDeleteReply = await deleteComment(
+        room,
+        thread.id,
+        replyId,
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(otherDeleteReply.status, 403);
+      const otherDeleteThread = await deleteCommentThread(
+        room,
+        thread.id,
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(otherDeleteThread.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(otherDeleteThread)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+      const wrongPassphraseResolve = await patchCommentThread(
+        room,
+        thread.id,
+        { resolved: true },
+        {
+          bearer: "wrong passphrase",
+          commentKey: COMMENT_KEY_B,
+          clientIp: nextCommentIp(),
+        }
+      );
+      assert.equal(wrongPassphraseResolve.status, 403);
+
+      // Editors still cannot edit others' comments, but can delete them.
+      const editorEdit = await patchComment(
+        room,
+        thread.id,
+        firstCommentId,
+        { body: "Editor edit" },
+        { bearer: passphrase, clientIp: nextCommentIp() }
+      );
+      assert.equal(editorEdit.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(editorEdit)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+      const editorDeleteReply = await deleteComment(
+        room,
+        thread.id,
+        replyId,
+        { bearer: passphrase, clientIp: nextCommentIp() }
+      );
+      assert.equal(editorDeleteReply.status, 200);
+      const afterEditorDelete = await readCommentThread(editorDeleteReply);
+      assert.deepEqual(
+        afterEditorDelete.comments.map((comment) => comment.id),
+        [firstCommentId]
+      );
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === thread.id &&
+          message.thread !== null
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === thread.id &&
+          message.thread !== null
+      );
+
+      // Editors (passphrase bearer, no comment key) can resolve and reopen.
+      const editorResolve = await patchCommentThread(
+        room,
+        thread.id,
+        { resolved: true },
+        { bearer: passphrase, clientIp: nextCommentIp() }
+      );
+      assert.equal(editorResolve.status, 200);
+      const resolved = await readCommentThread(editorResolve);
+      assert.equal(resolved.resolved, true);
+      assert.equal(typeof resolved.resolvedAt, "number");
+      assert.equal(resolved.resolvedBy, null);
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "resolved" && message.threadId === thread.id
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "resolved" && message.threadId === thread.id
+      );
+      const editorReopen = await patchCommentThread(
+        room,
+        thread.id,
+        { resolved: false },
+        { bearer: passphrase, clientIp: nextCommentIp() }
+      );
+      assert.equal(editorReopen.status, 200);
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "reopened" && message.threadId === thread.id
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "reopened" && message.threadId === thread.id
+      );
+
+      // The viewer thread author may still reopen/move/delete their own thread.
+      const authorReopen = await patchCommentThread(
+        room,
+        thread.id,
+        { resolved: true },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(authorReopen.status, 200);
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "resolved" && message.threadId === thread.id
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "resolved" && message.threadId === thread.id
+      );
+      const authorMove = await patchCommentThread(
+        room,
+        thread.id,
+        { anchor: { x: 44, y: 55, elementId: null } },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(authorMove.status, 200);
+      assert.deepEqual((await readCommentThread(authorMove)).anchor, {
+        x: 44,
+        y: 55,
+        elementId: null,
+      });
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "moved" && message.threadId === thread.id
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "moved" && message.threadId === thread.id
+      );
+      const authorDelete = await deleteCommentThread(
+        room,
+        thread.id,
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(authorDelete.status, 204);
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === thread.id &&
+          message.thread === null
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === thread.id &&
+          message.thread === null
+      );
+
+      // An editor with only the passphrase can delete another viewer's thread.
+      const secondThread = await createTestCommentThread(room, {
+        body: "Delete me",
+        authorName: "Vera",
+      });
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "created" && message.threadId === secondThread.id
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "created" && message.threadId === secondThread.id
+      );
+      const editorDeleteThread = await deleteCommentThread(
+        room,
+        secondThread.id,
+        { bearer: passphrase, clientIp: nextCommentIp() }
+      );
+      assert.equal(editorDeleteThread.status, 204);
+      await nextCommentsMessage(
+        viewerSocket,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === secondThread.id &&
+          message.thread === null
+      );
+      await nextCommentsMessage(
+        editorSocket,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === secondThread.id &&
+          message.thread === null
+      );
+      const finalList = await readJson<{ threads: CommentThread[] }>(
+        await listComments(room)
+      );
+      assert.deepEqual(finalList.threads, []);
+    },
+  },
+  {
     name: "accounts: magic-link auth, sessions, dashboard rooms, owner grants, rate limits, and forged headers",
     run: async () => {
       // Unique per run: local D1 state can persist between runs.
