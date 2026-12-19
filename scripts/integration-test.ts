@@ -18,6 +18,10 @@ import type {
   DashboardRoom,
 } from "../src/types/account.schema";
 import {
+  type CommentThread,
+  type CommentsMessage,
+} from "../src/types/comment.schema";
+import {
   AUTO_SNAPSHOT_QUIET_MS,
   MAX_CONNECTIONS_PER_ROOM,
   MAX_ROOM_NAME_LENGTH,
@@ -826,6 +830,193 @@ interface SnapshotRestoreBody {
   preRestore: SnapshotSummary;
   revision: number;
 }
+
+const roomCommentsUrl = (roomId: string): string =>
+  `${baseUrl()}/api/rooms/${encodeURIComponent(roomId)}/comments`;
+
+const roomCommentThreadUrl = (roomId: string, threadId: string): string =>
+  `${roomCommentsUrl(roomId)}/${encodeURIComponent(threadId)}`;
+
+const roomCommentReplyUrl = (roomId: string, threadId: string): string =>
+  `${roomCommentThreadUrl(roomId, threadId)}/replies`;
+
+const roomCommentItemUrl = (
+  roomId: string,
+  threadId: string,
+  commentId: string
+): string =>
+  `${roomCommentThreadUrl(roomId, threadId)}/${encodeURIComponent(commentId)}`;
+
+interface CommentRequestOptions {
+  bearer?: string;
+  commentKey?: string;
+  clientIp?: string;
+  cookie?: string;
+  headers?: Record<string, string>;
+}
+
+const commentHeaders = (
+  options: CommentRequestOptions = {},
+  includeContentType = false
+): Record<string, string> => {
+  const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  if (includeContentType) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (options.bearer !== undefined) {
+    headers.Authorization = `Bearer ${options.bearer}`;
+  }
+  if (options.commentKey !== undefined) {
+    headers["X-Comment-Key"] = options.commentKey;
+  }
+  if (options.clientIp !== undefined) {
+    headers["CF-Connecting-IP"] = options.clientIp;
+  }
+  if (options.cookie !== undefined) {
+    headers.Cookie = options.cookie;
+  }
+  return headers;
+};
+
+const listComments = (
+  roomId: string,
+  options: CommentRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomCommentsUrl(roomId), { headers: commentHeaders(options) });
+
+const createComment = (
+  roomId: string,
+  body: Record<string, unknown>,
+  options: CommentRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomCommentsUrl(roomId), {
+    method: "POST",
+    headers: commentHeaders(options, true),
+    body: JSON.stringify(body),
+  });
+
+const replyComment = (
+  roomId: string,
+  threadId: string,
+  body: Record<string, unknown>,
+  options: CommentRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomCommentReplyUrl(roomId, threadId), {
+    method: "POST",
+    headers: commentHeaders(options, true),
+    body: JSON.stringify(body),
+  });
+
+const patchCommentThread = (
+  roomId: string,
+  threadId: string,
+  body: Record<string, unknown>,
+  options: CommentRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomCommentThreadUrl(roomId, threadId), {
+    method: "PATCH",
+    headers: commentHeaders(options, true),
+    body: JSON.stringify(body),
+  });
+
+const patchComment = (
+  roomId: string,
+  threadId: string,
+  commentId: string,
+  body: Record<string, unknown>,
+  options: CommentRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomCommentItemUrl(roomId, threadId, commentId), {
+    method: "PATCH",
+    headers: commentHeaders(options, true),
+    body: JSON.stringify(body),
+  });
+
+const deleteComment = (
+  roomId: string,
+  threadId: string,
+  commentId: string,
+  options: CommentRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomCommentItemUrl(roomId, threadId, commentId), {
+    method: "DELETE",
+    headers: commentHeaders(options),
+  });
+
+const deleteCommentThread = (
+  roomId: string,
+  threadId: string,
+  options: CommentRequestOptions = {}
+): Promise<Response> =>
+  fetch(roomCommentThreadUrl(roomId, threadId), {
+    method: "DELETE",
+    headers: commentHeaders(options),
+  });
+
+const nextCommentsMessage = async (
+  socket: TestSocket,
+  predicate: (message: CommentsMessage) => boolean = () => true
+): Promise<CommentsMessage> => {
+  const message = await socket.nextMessage(
+    (candidate) =>
+      candidate.type === "comments" && predicate(candidate as CommentsMessage)
+  );
+  assert.equal(message.type, "comments");
+  return message as CommentsMessage;
+};
+
+let commentIpCounter = 0;
+const nextCommentIp = (): string => {
+  commentIpCounter += 1;
+  const second = Math.floor(commentIpCounter / 250) + 1;
+  const third = (commentIpCounter % 250) + 1;
+  return `10.${second}.${third}.1`;
+};
+
+const COMMENT_KEY_A = "A".repeat(43);
+const COMMENT_KEY_B = "B".repeat(43);
+
+const commentAnchor = (
+  overrides: Partial<CommentThread["anchor"]> = {}
+): CommentThread["anchor"] => ({
+  x: 10,
+  y: 20,
+  elementId: null,
+  ...overrides,
+});
+
+const readCommentThread = async (
+  response: Response
+): Promise<CommentThread> => {
+  const body = await readJson<{ thread: CommentThread }>(response);
+  return body.thread;
+};
+
+const createTestCommentThread = async (
+  roomId: string,
+  options: {
+    body?: string;
+    authorName?: string;
+    anchor?: CommentThread["anchor"];
+    request?: CommentRequestOptions;
+  } = {}
+): Promise<CommentThread> => {
+  const response = await createComment(
+    roomId,
+    {
+      anchor: options.anchor ?? commentAnchor(),
+      body: options.body ?? "First comment",
+      authorName: options.authorName ?? "Alice",
+    },
+    {
+      commentKey: COMMENT_KEY_A,
+      clientIp: nextCommentIp(),
+      ...(options.request ?? {}),
+    }
+  );
+  assert.equal(response.status, 201);
+  return readCommentThread(response);
+};
 
 const uploadFile = (
   roomId: string,
@@ -5651,6 +5842,555 @@ const tests: TestDefinition[] = [
           ?.version,
         3
       );
+    },
+  },
+  {
+    name: "comments: create, list, reply, edit, delete, resolve/reopen/move, validation, and broadcasts",
+    run: async () => {
+      const room = uniqueRoom("comments-lifecycle");
+      const a = track(await connect(port, room));
+      const b = track(await connect(port, room));
+      await requestSetup(a);
+      await requestSetup(b);
+
+      const invalidRoom = await listComments("a".repeat(257));
+      assert.equal(invalidRoom.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(invalidRoom)).code,
+        "INVALID_ROOM_ID"
+      );
+
+      // Anonymous authors must present a valid 43-char comment key.
+      const missingKey = await createComment(room, {
+        anchor: commentAnchor(),
+        body: "Hi",
+        authorName: "Anon",
+      });
+      assert.equal(missingKey.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(missingKey)).code,
+        "INVALID_BODY"
+      );
+      const malformedKey = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "Hi",
+          authorName: "Anon",
+        },
+        { commentKey: "not-a-valid-key", clientIp: nextCommentIp() }
+      );
+      assert.equal(malformedKey.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(malformedKey)).code,
+        "INVALID_BODY"
+      );
+
+      const malformedJson = await fetch(roomCommentsUrl(room), {
+        method: "POST",
+        headers: commentHeaders(
+          {
+            commentKey: COMMENT_KEY_A,
+            clientIp: nextCommentIp(),
+          },
+          true
+        ),
+        body: "{not json",
+      });
+      assert.equal(malformedJson.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(malformedJson)).code,
+        "INVALID_BODY"
+      );
+      const oversized = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "x".repeat(9000),
+          authorName: "Alice",
+        },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(oversized.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(oversized)).code,
+        "INVALID_BODY"
+      );
+      for (const [payload, code] of [
+        [{ anchor: commentAnchor(), body: "   ", authorName: "Alice" }, "INVALID_COMMENT"],
+        [{ anchor: commentAnchor(), body: "ok", authorName: "  " }, "INVALID_COMMENT"],
+        [
+          {
+            anchor: { x: 10_000_001, y: 0, elementId: null },
+            body: "ok",
+            authorName: "Alice",
+          },
+          "INVALID_COMMENT",
+        ],
+        [
+          { anchor: commentAnchor(), body: "ok", authorName: "A".repeat(65) },
+          "INVALID_COMMENT",
+        ],
+      ] as const) {
+        const invalid = await createComment(room, payload, {
+          commentKey: COMMENT_KEY_A,
+          clientIp: nextCommentIp(),
+        });
+        assert.equal(invalid.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(invalid)).code,
+          code
+        );
+      }
+
+      // Create thread: body/name are trimmed, unicode is accepted, body userId
+      // is ignored, and authorKeyHash never leaves the server.
+      const createResponse = await createComment(
+        room,
+        {
+          anchor: commentAnchor(),
+          body: "  First comment 😀  ",
+          authorName: "  Alice  ",
+          userId: "forged-user",
+        },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(createResponse.status, 201);
+      const createText = await createResponse.text();
+      assert.ok(!createText.includes("authorKeyHash"));
+      const t1 = (JSON.parse(createText) as { thread: CommentThread }).thread;
+      assert.match(t1.id, /^[0-9a-z]+-[0-9a-z]{8}$/);
+      assert.deepEqual(t1.anchor, commentAnchor());
+      assert.equal(t1.resolved, false);
+      assert.equal(t1.resolvedAt, null);
+      assert.equal(t1.resolvedBy, null);
+      assert.equal(t1.comments.length, 1);
+      assert.equal(t1.comments[0].body, "First comment 😀");
+      assert.deepEqual(t1.comments[0].author, {
+        name: "Alice",
+        userId: null,
+      });
+      assert.equal(t1.comments[0].editedAt, null);
+      const [createdA, createdB] = await Promise.all([
+        nextCommentsMessage(
+          a,
+          (message) => message.reason === "created" && message.threadId === t1.id
+        ),
+        nextCommentsMessage(
+          b,
+          (message) => message.reason === "created" && message.threadId === t1.id
+        ),
+      ]);
+      assert.deepEqual(createdA.thread, t1);
+      assert.deepEqual(createdB.thread, t1);
+
+      const listed = await listComments(room);
+      assert.equal(listed.status, 200);
+      const listText = await listed.text();
+      assert.ok(!listText.includes("authorKeyHash"));
+      const listedBody = JSON.parse(listText) as { threads: CommentThread[] };
+      assert.deepEqual(listedBody.threads, [t1]);
+
+      // Reply: appended oldest->newest, broadcast as "replied".
+      const replyResponse = await replyComment(
+        room,
+        t1.id,
+        { body: "  Reply from Bob  ", authorName: "  Bob  " },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(replyResponse.status, 201);
+      const replied = await readCommentThread(replyResponse);
+      assert.equal(replied.comments.length, 2);
+      assert.deepEqual(
+        replied.comments.map((comment) => comment.body),
+        ["First comment 😀", "Reply from Bob"]
+      );
+      assert.deepEqual(replied.comments[1].author, {
+        name: "Bob",
+        userId: null,
+      });
+      const replyMessage = await nextCommentsMessage(
+        a,
+        (message) =>
+          message.reason === "replied" && message.threadId === t1.id
+      );
+      assert.deepEqual(replyMessage.thread, replied);
+      await nextCommentsMessage(
+        b,
+        (message) =>
+          message.reason === "replied" && message.threadId === t1.id
+      );
+
+      // Edit: author key only; malformed key is 400; idempotent same body.
+      const firstCommentId = t1.comments[0].id;
+      const replyId = replied.comments[1].id;
+      const otherEdit = await patchComment(
+        room,
+        t1.id,
+        firstCommentId,
+        { body: "Hijack" },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(otherEdit.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(otherEdit)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+      const noKeyEdit = await patchComment(
+        room,
+        t1.id,
+        firstCommentId,
+        { body: "No key" },
+        { clientIp: nextCommentIp() }
+      );
+      assert.equal(noKeyEdit.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(noKeyEdit)).code,
+        "NOT_COMMENT_AUTHOR"
+      );
+      const badKeyEdit = await patchComment(
+        room,
+        t1.id,
+        firstCommentId,
+        { body: "Bad key" },
+        { commentKey: "bad", clientIp: nextCommentIp() }
+      );
+      assert.equal(badKeyEdit.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(badKeyEdit)).code,
+        "INVALID_BODY"
+      );
+      const editResponse = await patchComment(
+        room,
+        t1.id,
+        firstCommentId,
+        { body: "  Edited first  " },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(editResponse.status, 200);
+      const edited = await readCommentThread(editResponse);
+      assert.equal(edited.comments[0].body, "Edited first");
+      assert.equal(typeof edited.comments[0].editedAt, "number");
+      assert.ok(edited.updatedAt >= replied.updatedAt);
+      const editMessage = await nextCommentsMessage(
+        a,
+        (message) =>
+          message.reason === "edited" && message.threadId === t1.id
+      );
+      assert.deepEqual(editMessage.thread, edited);
+      await nextCommentsMessage(
+        b,
+        (message) =>
+          message.reason === "edited" && message.threadId === t1.id
+      );
+      const sameEdit = await patchComment(
+        room,
+        t1.id,
+        firstCommentId,
+        { body: "Edited first" },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(sameEdit.status, 200);
+      assert.deepEqual(await readCommentThread(sameEdit), edited);
+      await a.expectNoMessage(
+        (message) => message.type === "comments",
+        150
+      );
+
+      // Resolve/reopen/move anchor (thread author or editor).
+      const resolveResponse = await patchCommentThread(
+        room,
+        t1.id,
+        { resolved: true },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(resolveResponse.status, 200);
+      const resolved = await readCommentThread(resolveResponse);
+      assert.equal(resolved.resolved, true);
+      assert.equal(typeof resolved.resolvedAt, "number");
+      assert.equal(resolved.resolvedBy, "Alice");
+      const resolveMessage = await nextCommentsMessage(
+        a,
+        (message) =>
+          message.reason === "resolved" && message.threadId === t1.id
+      );
+      assert.deepEqual(resolveMessage.thread, resolved);
+      await nextCommentsMessage(
+        b,
+        (message) =>
+          message.reason === "resolved" && message.threadId === t1.id
+      );
+      const reopenResponse = await patchCommentThread(
+        room,
+        t1.id,
+        { resolved: false },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(reopenResponse.status, 200);
+      const reopened = await readCommentThread(reopenResponse);
+      assert.equal(reopened.resolved, false);
+      assert.equal(reopened.resolvedAt, null);
+      assert.equal(reopened.resolvedBy, null);
+      const reopenMessage = await nextCommentsMessage(
+        a,
+        (message) =>
+          message.reason === "reopened" && message.threadId === t1.id
+      );
+      assert.deepEqual(reopenMessage.thread, reopened);
+      await nextCommentsMessage(
+        b,
+        (message) =>
+          message.reason === "reopened" && message.threadId === t1.id
+      );
+      const moveResponse = await patchCommentThread(
+        room,
+        t1.id,
+        { anchor: { x: 100, y: 200, elementId: "el-1" } },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(moveResponse.status, 200);
+      const moved = await readCommentThread(moveResponse);
+      assert.deepEqual(moved.anchor, { x: 100, y: 200, elementId: "el-1" });
+      const moveMessage = await nextCommentsMessage(
+        a,
+        (message) => message.reason === "moved" && message.threadId === t1.id
+      );
+      assert.deepEqual(moveMessage.thread, moved);
+      await nextCommentsMessage(
+        b,
+        (message) => message.reason === "moved" && message.threadId === t1.id
+      );
+      const sameMove = await patchCommentThread(
+        room,
+        t1.id,
+        { anchor: { x: 100, y: 200, elementId: "el-1" } },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(sameMove.status, 200);
+      assert.deepEqual(await readCommentThread(sameMove), moved);
+      for (const [payload, code] of [
+        [{}, "INVALID_BODY"],
+        [{ resolved: "yes" }, "INVALID_BODY"],
+        [{ anchor: { x: 1, y: 2 } }, "INVALID_COMMENT"],
+      ] as const) {
+        const invalidPatch = await patchCommentThread(room, t1.id, payload, {
+          commentKey: COMMENT_KEY_A,
+          clientIp: nextCommentIp(),
+        });
+        assert.equal(invalidPatch.status, 400);
+        assert.equal(
+          (await readJson<{ code: string }>(invalidPatch)).code,
+          code
+        );
+      }
+
+      // Delete a reply (thread stays, broadcast "deleted" with thread).
+      const deleteReply = await deleteComment(
+        room,
+        t1.id,
+        replyId,
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(deleteReply.status, 200);
+      const afterReplyDelete = await readCommentThread(deleteReply);
+      assert.deepEqual(
+        afterReplyDelete.comments.map((comment) => comment.id),
+        [firstCommentId]
+      );
+      const deleteReplyMessage = await nextCommentsMessage(
+        a,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === t1.id &&
+          message.thread !== null
+      );
+      assert.deepEqual(deleteReplyMessage.thread, afterReplyDelete);
+      await nextCommentsMessage(
+        b,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === t1.id &&
+          message.thread !== null
+      );
+
+      // Unknown thread/comment ids and malformed ids.
+      const unknownThreadId = "abc-12345678";
+      const unknownThread = await patchCommentThread(
+        room,
+        unknownThreadId,
+        { resolved: true },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(unknownThread.status, 404);
+      assert.equal(
+        (await readJson<{ code: string }>(unknownThread)).code,
+        "THREAD_NOT_FOUND"
+      );
+      const unknownComment = await patchComment(
+        room,
+        t1.id,
+        unknownThreadId,
+        { body: "Nope" },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(unknownComment.status, 404);
+      assert.equal(
+        (await readJson<{ code: string }>(unknownComment)).code,
+        "COMMENT_NOT_FOUND"
+      );
+      const deleteUnknownThread = await deleteCommentThread(
+        room,
+        unknownThreadId,
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(deleteUnknownThread.status, 404);
+      assert.equal(
+        (await readJson<{ code: string }>(deleteUnknownThread)).code,
+        "THREAD_NOT_FOUND"
+      );
+      const malformedThread = await fetch(
+        roomCommentThreadUrl(room, "not-valid"),
+        {
+          method: "PATCH",
+          headers: commentHeaders(
+            { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() },
+            true
+          ),
+          body: JSON.stringify({ resolved: true }),
+        }
+      );
+      assert.equal(malformedThread.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(malformedThread)).code,
+        "INVALID_BODY"
+      );
+      const malformedComment = await patchComment(
+        room,
+        t1.id,
+        "not-valid",
+        { body: "Nope" },
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(malformedComment.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(malformedComment)).code,
+        "INVALID_BODY"
+      );
+
+      // Wrong methods return 405 with Allow.
+      for (const [url, method, allow] of [
+        [roomCommentsUrl(room), "PUT", "GET, POST"],
+        [roomCommentThreadUrl(room, t1.id), "GET", "PATCH, DELETE"],
+        [roomCommentItemUrl(room, t1.id, firstCommentId), "PUT", "PATCH, DELETE"],
+        [roomCommentReplyUrl(room, t1.id), "GET", "POST"],
+      ] as const) {
+        const wrongMethod = await fetch(url, {
+          method,
+          ...(method === "PUT" || method === "GET" ? { body: method === "PUT" ? "{}" : undefined } : {}),
+        });
+        assert.equal(wrongMethod.status, 405, `${method} ${url}`);
+        assert.equal(wrongMethod.headers.get("allow"), allow);
+        assert.equal(
+          (await readJson<{ code: string }>(wrongMethod)).code,
+          "METHOD_NOT_ALLOWED"
+        );
+      }
+
+      // List ordering is newest updatedAt first.
+      await sleep(5);
+      const t2 = await createTestCommentThread(room, {
+        body: "Second thread",
+        authorName: "Carol",
+      });
+      await nextCommentsMessage(
+        a,
+        (message) => message.reason === "created" && message.threadId === t2.id
+      );
+      await nextCommentsMessage(
+        b,
+        (message) => message.reason === "created" && message.threadId === t2.id
+      );
+      await sleep(5);
+      const replyAgain = await replyComment(
+        room,
+        t1.id,
+        { body: "Follow-up", authorName: "Bob" },
+        { commentKey: COMMENT_KEY_B, clientIp: nextCommentIp() }
+      );
+      assert.equal(replyAgain.status, 201);
+      await nextCommentsMessage(
+        a,
+        (message) =>
+          message.reason === "replied" && message.threadId === t1.id
+      );
+      await nextCommentsMessage(
+        b,
+        (message) =>
+          message.reason === "replied" && message.threadId === t1.id
+      );
+      const ordered = await readJson<{ threads: CommentThread[] }>(
+        await listComments(room)
+      );
+      assert.deepEqual(
+        ordered.threads.map((thread) => thread.id),
+        [t1.id, t2.id]
+      );
+
+      // Deleting comments[0] deletes the entire thread and returns null.
+      const deleteFirst = await deleteComment(
+        room,
+        t2.id,
+        t2.comments[0].id,
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(deleteFirst.status, 200);
+      assert.deepEqual(
+        await readJson<{ thread: CommentThread | null }>(deleteFirst),
+        { thread: null }
+      );
+      const deleteFirstMessage = await nextCommentsMessage(
+        a,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === t2.id &&
+          message.thread === null
+      );
+      assert.equal(deleteFirstMessage.thread, null);
+      await nextCommentsMessage(
+        b,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === t2.id &&
+          message.thread === null
+      );
+
+      // DELETE thread returns 204 and broadcasts a null thread.
+      const deleteThread = await deleteCommentThread(
+        room,
+        t1.id,
+        { commentKey: COMMENT_KEY_A, clientIp: nextCommentIp() }
+      );
+      assert.equal(deleteThread.status, 204);
+      assert.equal(await deleteThread.text(), "");
+      const deleteThreadMessage = await nextCommentsMessage(
+        a,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === t1.id &&
+          message.thread === null
+      );
+      assert.equal(deleteThreadMessage.thread, null);
+      await nextCommentsMessage(
+        b,
+        (message) =>
+          message.reason === "deleted" &&
+          message.threadId === t1.id &&
+          message.thread === null
+      );
+      const emptyList = await readJson<{ threads: CommentThread[] }>(
+        await listComments(room)
+      );
+      assert.deepEqual(emptyList.threads, []);
     },
   },
   {
