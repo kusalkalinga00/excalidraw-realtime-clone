@@ -1,6 +1,8 @@
 import { Hono, type Context } from "hono";
+import { runAccountCleanup } from "./accounts/cleanup";
 import { isDevLinksEnabled, isEmailConfigured } from "./accounts/email";
 import { isGoogleConfigured } from "./accounts/google";
+import { getAccountDb } from "./accounts/handlers";
 import { mountAccountRoutes } from "./accounts/routes";
 import { resolveRequestUserId } from "./accounts/room-sync";
 import {
@@ -8,7 +10,13 @@ import {
   isOriginAllowed,
   parseAllowedOrigins,
 } from "./cors";
-import { discardRequestBody, errorResponse, jsonResponse } from "./http";
+import {
+  discardRequestBody,
+  errorResponse,
+  getErrorMessage,
+  jsonResponse,
+} from "./http";
+import { logError, logEvent } from "./log";
 import { validateRoomId } from "./room-id";
 export { ExcalidrawWebSocketServer } from "./durable-object";
 
@@ -337,4 +345,32 @@ app.all("/api/rooms/:roomId/files/:fileId", async (c) => {
   return forwardRequestToRoom(c, roomId.roomId);
 });
 
-export default app;
+export const scheduled = async (
+  controller: ScheduledController,
+  env: Env,
+  ctx: ExecutionContext
+): Promise<void> => {
+  const db = getAccountDb(env);
+  if (!db) {
+    logEvent("cleanup.skipped", { reason: "accounts_disabled" });
+    return;
+  }
+  const scheduledTime = controller.scheduledTime;
+  const nowMs =
+    typeof scheduledTime === "number" && Number.isFinite(scheduledTime)
+      ? scheduledTime
+      : Date.now();
+  ctx.waitUntil(
+    runAccountCleanup(db, nowMs).catch((error) => {
+      logError("cleanup.failed", {
+        table: "unknown",
+        error: getErrorMessage(error),
+      });
+    })
+  );
+};
+
+export default {
+  fetch: app.fetch,
+  scheduled,
+};

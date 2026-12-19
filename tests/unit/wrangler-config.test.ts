@@ -12,6 +12,11 @@ describe("wrangler configs", () => {
     expect(config.d1_databases).toBeUndefined();
   });
 
+  test("default config schedules the daily account cleanup at 03:17 UTC", () => {
+    const config = readConfig("wrangler.json");
+    expect(config.triggers).toEqual({ crons: ["17 3 * * *"] });
+  });
+
   test("wrangler.r2.json is the default config plus only the ROOM_FILES bucket", () => {
     const base = readConfig("wrangler.json");
     const { r2_buckets, ...rest } = readConfig("wrangler.r2.json");
