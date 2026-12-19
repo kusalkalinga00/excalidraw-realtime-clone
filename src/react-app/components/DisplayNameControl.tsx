@@ -321,7 +321,7 @@ const DisplayNameControl = ({
             <Alert
               variant="destructive"
               id={errorId}
-              className="rounded-lg border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium"
+              className="grid grid-cols-1 rounded-lg border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium"
             >
               {error}
             </Alert>

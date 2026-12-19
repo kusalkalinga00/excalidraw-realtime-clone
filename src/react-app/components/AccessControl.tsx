@@ -40,7 +40,7 @@ export interface AccessControlProps {
 type BusyAction = "unlock" | "set" | "remove" | null;
 
 const ERROR_ALERT_CLASS =
-  "rounded-lg border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium wrap-anywhere";
+  "grid grid-cols-1 rounded-lg border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium wrap-anywhere";
 
 const CONFIRM_CLASS =
   "flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3";
