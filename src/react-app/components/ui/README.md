@@ -65,7 +65,7 @@ modals (tokens live in `:root` in `src/react-app/index.css`):
 | Excalidraw top/bottom bar UI | 4 | `--zIndex-layerUI` |
 | App loading / pins / HUD chips | 10–25 | `client-feedback.css` |
 | App popovers / panels / account menu | 30–40 | `client-feedback.css`, `account.css` |
-| App presentation bar / export dialog | 50–60 | `client-feedback.css`, `pdf-export-dialog.css` |
+| App presentation bar / export dialog | 50–60 | `client-feedback.css`, `the PDF dialog stylesheet (since removed)` |
 | Excalidraw loading | 999 | `LoadingMessage` |
 | Excalidraw modal | 1000 | `--zIndex-modal` (Export image, Help, …) |
 | Excalidraw popup / tooltip | 1001 | `--zIndex-popup` |
@@ -103,7 +103,7 @@ Migrate a component = **rewrite its markup with shadcn/Tailwind utilities +
 delete the old CSS selectors + update tests that read those selectors.**
 
 - Existing component CSS (`home.css`, `account.css`, `client-feedback.css`,
-  `pdf-export-dialog.css`) is unlayered and therefore beats Tailwind utilities
+  `the PDF dialog stylesheet (since removed)`) is unlayered and therefore beats Tailwind utilities
   (Tailwind v4 puts theme/preflight/utilities in cascade layers). Delete the
   migrated selectors; do not fight them with `!important`, higher specificity
   or layered overrides.
