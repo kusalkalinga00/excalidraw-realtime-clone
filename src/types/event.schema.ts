@@ -306,6 +306,7 @@ export const RoomLinksMessageSchema = RoomLinksStateSchema.extend({
 export type RoomLinksMessage = z.infer<typeof RoomLinksMessageSchema>;
 
 export const SocketGrantSchema = z.enum([
+  "owner",
   "passphrase",
   "edit-link",
   "view-link",

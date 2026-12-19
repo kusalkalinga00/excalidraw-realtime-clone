@@ -356,13 +356,31 @@ describe("socket attachment state", () => {
     expect(isSocketAttachmentState(pending)).toBe(true);
 
     for (const bad of [
-      { ...state, grant: "owner" },
+      { ...state, grant: "admin" },
       { ...state, grantVersion: -1 },
       { ...state, grantVersion: "1" },
       { ...state, authDeadlineAt: "soon" },
       { ...state, authDeadlineAt: Number.POSITIVE_INFINITY },
+      { ...state, userId: 42 },
     ]) {
       expect(isSocketAttachmentState(bad)).toBe(false);
     }
+
+    const owner = createSocketAttachmentState("editor", 0, 1000, "ip", {
+      grant: "owner",
+      authDeadlineAt: null,
+      userId: "usr_1",
+    });
+    expect(owner.grant).toBe("owner");
+    expect(owner.userId).toBe("usr_1");
+    expect(isSocketAttachmentState(owner)).toBe(true);
+    expect(
+      isSocketAttachmentState(
+        JSON.parse(JSON.stringify(owner)) as unknown
+      )
+    ).toBe(true);
+    expect(
+      isSocketAttachmentState({ ...owner, grant: 5 })
+    ).toBe(false);
   });
 });

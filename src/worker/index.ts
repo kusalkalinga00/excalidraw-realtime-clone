@@ -1,4 +1,6 @@
 import { Hono, type Context } from "hono";
+import { mountAccountRoutes } from "./accounts/routes";
+import { resolveRequestUserId } from "./accounts/room-sync";
 import {
   buildCorsHeaders,
   isOriginAllowed,
@@ -73,12 +75,23 @@ app.use("/api/*", async (c, next) => {
   }
 });
 
-const forwardRequestToRoom = (
+const forwardRequestToRoom = async (
   c: Context<{ Bindings: Env }>,
   roomId: string
 ): Promise<Response> => {
   const headers = new Headers(c.req.raw.headers);
+  // Never trust client-supplied identity or internal headers.
+  headers.delete("x-room-user-id");
+  for (const key of [...headers.keys()]) {
+    if (key.toLowerCase().startsWith("x-room-internal")) {
+      headers.delete(key);
+    }
+  }
   headers.set("x-room-client-ip", getClientIp(c));
+  const userId = await resolveRequestUserId(c.env, c.req.header("Cookie"));
+  if (userId) {
+    headers.set("x-room-user-id", userId);
+  }
   const forwarded = new Request(c.req.raw, { headers });
   const id = c.env.DURABLE_OBJECT.idFromName(roomId);
   const stub = c.env.DURABLE_OBJECT.get(id);
@@ -86,8 +99,14 @@ const forwardRequestToRoom = (
 };
 
 app.get("/api/health", (c) =>
-  jsonResponse({ status: "ok", fileStorage: Boolean(c.env.ROOM_FILES) })
+  jsonResponse({
+    status: "ok",
+    fileStorage: Boolean(c.env.ROOM_FILES),
+    accounts: Boolean(c.env.DB),
+  })
 );
+
+mountAccountRoutes(app);
 
 app.get("/api/ws/:drawingId", async (c) => {
   const roomId = validateRoomId(c.req.param("drawingId"));

@@ -668,9 +668,18 @@ describe("share link schemas", () => {
         type: "auth",
         protected: true,
         role: "viewer",
-        grant: "owner",
+        grant: "admin",
       }).success
     ).toBe(false);
+    expect(
+      AuthStateMessageSchema.parse({
+        type: "auth",
+        protected: false,
+        role: "editor",
+        viewAccess: "link",
+        grant: "owner",
+      }).grant
+    ).toBe("owner");
   });
 });
 
