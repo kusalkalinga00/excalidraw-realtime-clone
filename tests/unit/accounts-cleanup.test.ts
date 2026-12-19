@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import {
   ACCOUNT_CLEANUP_BATCH_SIZE,
@@ -9,6 +9,14 @@ import {
 } from "../../src/worker/accounts/cleanup";
 import type { AccountDb } from "../../src/worker/accounts/store";
 import { createTestAccountDb } from "./test-d1";
+
+// The Worker entry imports the Durable Object class, which extends the
+// Workers-only DurableObject base; stub it so the scheduled handler can be
+// imported under Bun.
+mock.module("cloudflare:workers", () => ({
+  DurableObject: class {},
+}));
+const { scheduled } = (await import("../../src/worker/index")) as typeof import("../../src/worker/index");
 
 const NOW = 1_800_000_000_000;
 
@@ -384,5 +392,70 @@ describe("account cleanup", () => {
     const serialized = JSON.stringify({ logs, errors });
     expect(serialized).not.toContain("secret@example.com");
     expect(serialized).not.toContain("expired-token");
+  });
+});
+
+describe("scheduled account cleanup handler", () => {
+  const makeController = (
+    scheduledTime = NOW
+  ): ScheduledController =>
+    ({
+      scheduledTime,
+      cron: "17 3 * * *",
+      noRetry() {},
+    }) as unknown as ScheduledController;
+
+  const makeContext = (
+    waiting: Promise<unknown>[]
+  ): ExecutionContext =>
+    ({
+      waitUntil(promise: Promise<unknown>) {
+        waiting.push(promise);
+      },
+      passThroughOnException() {},
+    }) as unknown as ExecutionContext;
+
+  test("logs cleanup.skipped and returns when DB is absent", async () => {
+    const waiting: Promise<unknown>[] = [];
+    const { logs, errors } = await captureConsole(async () => {
+      await scheduled(
+        makeController(),
+        {} as unknown as Env,
+        makeContext(waiting)
+      );
+    });
+    expect(waiting).toHaveLength(0);
+    expect(errors).toEqual([]);
+    expect(logs).toEqual([
+      { event: "cleanup.skipped", reason: "accounts_disabled" },
+    ]);
+  });
+
+  test("runs cleanup through ctx.waitUntil when DB is present", async () => {
+    const { db, raw } = createTestAccountDb();
+    insertSession(raw, "expired-before", NOW - 1);
+    insertSession(raw, "live-after", NOW + 1);
+    const waiting: Promise<unknown>[] = [];
+
+    const { logs, errors } = await captureConsole(async () => {
+      await scheduled(
+        makeController(NOW),
+        { DB: db } as unknown as Env,
+        makeContext(waiting)
+      );
+      expect(waiting).toHaveLength(1);
+      await Promise.all(waiting);
+    });
+
+    expect(errors).toEqual([]);
+    expect(countRows(raw, "sessions")).toBe(1);
+    expect(logs).toEqual([
+      {
+        event: "cleanup.done",
+        sessions: 1,
+        loginTokens: 0,
+        authRateLimits: 0,
+      },
+    ]);
   });
 });
