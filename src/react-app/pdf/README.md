@@ -10,7 +10,7 @@ Dependency-free PDF export for excalidraw-realtime-clone:
   (`computeCanvasDimensions`, `computePageSize`, `sanitizePdfFilenameBase`,
   `buildPdfFilename`, `getPdfSceneTargets`) and the Excalidraw adapter
   (`buildExcalidrawRenderItem`, `downloadBlob`).
-- `../components/PdfExportDialog.tsx` + `pdf-export-dialog.css` — standalone
+- `../components/PdfExportDialog.tsx` — standalone
   accessible dialog, opened from the Slides panel via
   `../components/PdfExportControl.tsx`.
 

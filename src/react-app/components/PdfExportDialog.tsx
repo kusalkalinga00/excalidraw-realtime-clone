@@ -4,9 +4,20 @@ import {
   useId,
   useRef,
   useState,
-  type MouseEvent as ReactMouseEvent,
 } from "react";
-import { createPortal } from "react-dom";
+import { X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
 import {
   PDF_EXPORT_BACKGROUND_COLORS,
   PDF_EXPORT_QUALITY_PRESETS,
@@ -15,8 +26,6 @@ import {
   type PdfExportProgress,
   type PdfExportQuality,
 } from "../pdf/pdf-export";
-import { trapTabKey } from "./comments-popover";
-import "./pdf-export-dialog.css";
 
 export type PdfExportMode = "slides" | "canvas";
 
@@ -48,26 +57,10 @@ export interface PdfExportDialogProps {
 
 const DEFAULT_EXPORT_ERROR = "Couldn't export the PDF. Please try again.";
 
-const CloseIcon = () => (
-  <svg
-    width="14"
-    height="14"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.8"
-    strokeLinecap="round"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <path d="M4 4l8 8M12 4l-8 8" />
-  </svg>
-);
-
 /**
  * Self-contained PDF export dialog: page scope, quality and background
  * options, progress bar, cancel/abort, error alert, focus trap and Escape.
- * Rendered in a portal on `document.body`; the HUD wiring lives outside.
+ * Rendered in a radix portal on `document.body`; the HUD wiring lives outside.
  */
 const PdfExportDialog = ({
   open,
@@ -81,8 +74,13 @@ const PdfExportDialog = ({
   const idPrefix = useId();
   const titleId = `${idPrefix}-title`;
   const descriptionId = `${idPrefix}-description`;
-  const modeGroupName = `${idPrefix}-mode`;
-  const qualityGroupName = `${idPrefix}-quality`;
+  const pagesLabelId = `${idPrefix}-pages-label`;
+  const qualityLabelId = `${idPrefix}-quality-label`;
+  const slidesOptionId = `${idPrefix}-mode-slides`;
+  const canvasOptionId = `${idPrefix}-mode-canvas`;
+  const standardOptionId = `${idPrefix}-quality-standard`;
+  const highOptionId = `${idPrefix}-quality-high`;
+  const darkToggleId = `${idPrefix}-background-dark`;
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
@@ -135,23 +133,24 @@ const PdfExportDialog = ({
     []
   );
 
-  // Move focus into the dialog on open and restore it on close.
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const previouslyFocused = document.activeElement;
+  const handleOpenAutoFocus = (event: Event) => {
+    event.preventDefault();
+    const active = document.activeElement;
     restoreFocusRef.current =
-      previouslyFocused instanceof HTMLElement ? previouslyFocused : null;
-    dialogRef.current?.focus();
-    return () => {
-      const target = restoreFocusRef.current;
-      restoreFocusRef.current = null;
-      if (target && target.isConnected) {
-        target.focus();
-      }
-    };
-  }, [open]);
+      active instanceof HTMLElement && !dialogRef.current?.contains(active)
+        ? active
+        : null;
+    dialogRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleCloseAutoFocus = (event: Event) => {
+    event.preventDefault();
+    const target = restoreFocusRef.current;
+    restoreFocusRef.current = null;
+    if (target && target.isConnected) {
+      target.focus();
+    }
+  };
 
   const handleClose = useCallback(() => {
     if (busy) {
@@ -171,29 +170,6 @@ const PdfExportDialog = ({
     setBusy(false);
     onCancel?.();
   }, [busy, onClose, onCancel]);
-
-  // Escape closes (or cancels an export); Tab stays inside the dialog.
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (event.defaultPrevented) {
-          return;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        handleCancel();
-        return;
-      }
-      if (event.key === "Tab" && trapTabKey(dialogRef.current, event)) {
-        event.stopPropagation();
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => document.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, handleCancel]);
 
   const handleExport = async () => {
     if (busy) {
@@ -238,17 +214,6 @@ const PdfExportDialog = ({
     }
   };
 
-  const handleBackdropMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget || busy) {
-      return;
-    }
-    onClose();
-  };
-
-  if (!open || typeof document === "undefined") {
-    return null;
-  }
-
   const progressTotal =
     progress && Number.isFinite(progress.total)
       ? Math.max(0, Math.floor(progress.total))
@@ -266,213 +231,280 @@ const PdfExportDialog = ({
         : `Rendering page ${progressDone + 1} of ${progressTotal}…`
       : "Preparing PDF…";
 
-  const modeOptionClass = (value: PdfExportMode, disabled = false): string =>
-    [
-      "excal-client-pdf__option",
-      effectiveMode === value ? "excal-client-pdf__option--selected" : "",
-      disabled ? "excal-client-pdf__option--disabled" : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+  const optionClass = (selected: boolean, disabled = false): string =>
+    cn(
+      "flex min-h-10 items-start gap-2.5 rounded-lg border px-2.5 py-2 text-xs leading-snug transition-colors",
+      selected
+        ? "border-ring bg-accent text-accent-foreground"
+        : "border-border bg-muted/30 hover:bg-accent/50",
+      disabled && "cursor-not-allowed opacity-50 hover:bg-muted/30"
+    );
 
-  return createPortal(
-    <div
-      className="excal-client-pdf__backdrop"
-      onMouseDown={handleBackdropMouseDown}
+  const optionTextClass = (disabled = false): string =>
+    cn(
+      "flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-0.5 font-normal",
+      disabled && "cursor-not-allowed"
+    );
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          handleClose();
+        }
+      }}
     >
-      <div
+      <DialogContent
         ref={dialogRef}
-        className="excal-client-pdf__dialog"
-        role="dialog"
-        aria-modal="true"
+        showCloseButton={false}
+        tabIndex={-1}
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
         aria-busy={busy ? "true" : undefined}
-        tabIndex={-1}
+        onOpenAutoFocus={handleOpenAutoFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
+        onEscapeKeyDown={(event) => {
+          if (event.defaultPrevented) {
+            return;
+          }
+          event.preventDefault();
+          handleCancel();
+        }}
+        onPointerDownOutside={(event) => {
+          if (busy) {
+            event.preventDefault();
+          }
+        }}
+        onInteractOutside={(event) => {
+          if (busy) {
+            event.preventDefault();
+          }
+        }}
+        className="max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-[400px] gap-0 overflow-y-auto overscroll-contain rounded-xl p-4 sm:max-w-[400px] max-sm:bottom-3 max-sm:top-auto max-sm:max-h-[calc(100dvh-1.5rem)] max-sm:w-[calc(100%-1.5rem)] max-sm:max-w-[calc(100%-1.5rem)] max-sm:translate-y-0 max-sm:rounded-2xl"
       >
-        <div className="excal-client-pdf__header">
-          <h2 id={titleId} className="excal-client-pdf__title">
-            Export PDF
-          </h2>
-          <button
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <DialogTitle id={titleId} className="text-base font-semibold">
+              Export PDF
+            </DialogTitle>
+            <DialogDescription
+              id={descriptionId}
+              className="mt-1 text-xs leading-relaxed wrap-anywhere"
+            >
+              Download this drawing as a PDF. Every page is embedded as an
+              image.
+            </DialogDescription>
+          </div>
+          <Button
             type="button"
-            className="excal-client-pdf__close"
+            variant="ghost"
+            size="icon-sm"
+            className="-mt-1 -mr-1 shrink-0"
             aria-label="Close export dialog"
             onClick={handleClose}
             disabled={busy}
           >
-            <CloseIcon />
-          </button>
+            <X className="size-4" aria-hidden="true" />
+          </Button>
         </div>
-        <p id={descriptionId} className="excal-client-pdf__description">
-          Download this drawing as a PDF. Every page is embedded as an image.
-        </p>
 
-        <fieldset className="excal-client-pdf__fieldset" disabled={busy}>
-          <legend className="excal-client-pdf__legend">Pages</legend>
-          <div className="excal-client-pdf__options">
-            <label className={modeOptionClass("slides", !slidesAvailable)}>
-              <input
-                type="radio"
-                name={modeGroupName}
-                value="slides"
-                checked={effectiveMode === "slides"}
-                disabled={!slidesAvailable}
-                onChange={() => setMode("slides")}
-              />
-              <span className="excal-client-pdf__option-text">
-                <span className="excal-client-pdf__option-title">
-                  {`Slides (${safeSlideCount} ${
-                    safeSlideCount === 1 ? "frame" : "frames"
-                  })`}
-                </span>
-                <span className="excal-client-pdf__option-hint">
-                  {slidesAvailable
-                    ? "One page per frame, in frame order."
-                    : "Add a frame to export slides."}
-                </span>
-              </span>
-            </label>
-            <label className={modeOptionClass("canvas")}>
-              <input
-                type="radio"
-                name={modeGroupName}
-                value="canvas"
-                checked={effectiveMode === "canvas"}
-                onChange={() => setMode("canvas")}
-              />
-              <span className="excal-client-pdf__option-text">
-                <span className="excal-client-pdf__option-title">
-                  Whole canvas
-                </span>
-                <span className="excal-client-pdf__option-hint">
-                  Everything in the room on a single page.
-                </span>
-              </span>
-            </label>
-          </div>
-        </fieldset>
-
-        <fieldset className="excal-client-pdf__fieldset" disabled={busy}>
-          <legend className="excal-client-pdf__legend">Quality</legend>
-          <div className="excal-client-pdf__options excal-client-pdf__options--row">
-            <label
-              className={`excal-client-pdf__option${
-                quality === "standard" ? " excal-client-pdf__option--selected" : ""
-              }`}
+        <div className="mt-3.5 flex flex-col gap-3">
+          <fieldset className="m-0 min-w-0 border-0 p-0" disabled={busy}>
+            <legend
+              id={pagesLabelId}
+              className="mb-1.5 text-xs font-semibold text-foreground"
             >
-              <input
-                type="radio"
-                name={qualityGroupName}
-                value="standard"
-                checked={quality === "standard"}
-                onChange={() => setQuality("standard")}
-              />
-              <span className="excal-client-pdf__option-text">
-                <span className="excal-client-pdf__option-title">Standard</span>
-                <span className="excal-client-pdf__option-hint">
-                  Smaller file (1600 px)
-                </span>
-              </span>
-            </label>
-            <label
-              className={`excal-client-pdf__option${
-                quality === "high" ? " excal-client-pdf__option--selected" : ""
-              }`}
+              Pages
+            </legend>
+            <RadioGroup
+              name={`${idPrefix}-mode`}
+              aria-labelledby={pagesLabelId}
+              value={effectiveMode}
+              onValueChange={(value) => {
+                if (value === "slides" || value === "canvas") {
+                  setMode(value);
+                }
+              }}
+              className="gap-1.5"
             >
-              <input
-                type="radio"
-                name={qualityGroupName}
-                value="high"
-                checked={quality === "high"}
-                onChange={() => setQuality("high")}
-              />
-              <span className="excal-client-pdf__option-text">
-                <span className="excal-client-pdf__option-title">High</span>
-                <span className="excal-client-pdf__option-hint">
-                  Sharper text (2400 px)
-                </span>
-              </span>
-            </label>
-          </div>
-        </fieldset>
+              <div className={optionClass(effectiveMode === "slides", !slidesAvailable)}>
+                <RadioGroupItem
+                  id={slidesOptionId}
+                  value="slides"
+                  disabled={busy || !slidesAvailable}
+                  className="mt-0.5"
+                />
+                <Label
+                  htmlFor={slidesOptionId}
+                  className={optionTextClass(!slidesAvailable)}
+                >
+                  <span className="font-semibold text-foreground">
+                    {`Slides (${safeSlideCount} ${
+                      safeSlideCount === 1 ? "frame" : "frames"
+                    })`}
+                  </span>
+                  <span className="text-[11.5px] leading-snug text-muted-foreground wrap-anywhere">
+                    {slidesAvailable
+                      ? "One page per frame, in frame order."
+                      : "Add a frame to export slides."}
+                  </span>
+                </Label>
+              </div>
+              <div className={optionClass(effectiveMode === "canvas")}>
+                <RadioGroupItem
+                  id={canvasOptionId}
+                  value="canvas"
+                  disabled={busy}
+                  className="mt-0.5"
+                />
+                <Label htmlFor={canvasOptionId} className={optionTextClass()}>
+                  <span className="font-semibold text-foreground">
+                    Whole canvas
+                  </span>
+                  <span className="text-[11.5px] leading-snug text-muted-foreground wrap-anywhere">
+                    Everything in the room on a single page.
+                  </span>
+                </Label>
+              </div>
+            </RadioGroup>
+          </fieldset>
 
-        <fieldset className="excal-client-pdf__fieldset" disabled={busy}>
-          <legend className="excal-client-pdf__legend">Background</legend>
-          <label className="excal-client-pdf__toggle">
-            <input
-              type="checkbox"
-              className="excal-client-pdf__toggle-input"
-              checked={background === "dark"}
-              onChange={(event) =>
-                setBackground(event.target.checked ? "dark" : "light")
-              }
-            />
-            <span className="excal-client-pdf__toggle-track" aria-hidden="true">
-              <span className="excal-client-pdf__toggle-thumb" />
-            </span>
-            <span className="excal-client-pdf__option-text">
-              <span className="excal-client-pdf__option-title">
-                Dark background
-              </span>
-              <span className="excal-client-pdf__option-hint">
-                {background === "dark"
-                  ? "Near-black pages with inverted, light ink."
-                  : "White pages with your drawing's original colors."}
-              </span>
-            </span>
-          </label>
-        </fieldset>
+          <fieldset className="m-0 min-w-0 border-0 p-0" disabled={busy}>
+            <legend
+              id={qualityLabelId}
+              className="mb-1.5 text-xs font-semibold text-foreground"
+            >
+              Quality
+            </legend>
+            <RadioGroup
+              name={`${idPrefix}-quality`}
+              aria-labelledby={qualityLabelId}
+              value={quality}
+              onValueChange={(value) => {
+                if (value === "standard" || value === "high") {
+                  setQuality(value);
+                }
+              }}
+              className="grid-cols-2 gap-1.5"
+            >
+              <div className={optionClass(quality === "standard")}>
+                <RadioGroupItem
+                  id={standardOptionId}
+                  value="standard"
+                  disabled={busy}
+                  className="mt-0.5"
+                />
+                <Label
+                  htmlFor={standardOptionId}
+                  className={optionTextClass()}
+                >
+                  <span className="font-semibold text-foreground">
+                    Standard
+                  </span>
+                  <span className="text-[11.5px] leading-snug text-muted-foreground wrap-anywhere">
+                    Smaller file (1600 px)
+                  </span>
+                </Label>
+              </div>
+              <div className={optionClass(quality === "high")}>
+                <RadioGroupItem
+                  id={highOptionId}
+                  value="high"
+                  disabled={busy}
+                  className="mt-0.5"
+                />
+                <Label htmlFor={highOptionId} className={optionTextClass()}>
+                  <span className="font-semibold text-foreground">High</span>
+                  <span className="text-[11.5px] leading-snug text-muted-foreground wrap-anywhere">
+                    Sharper text (2400 px)
+                  </span>
+                </Label>
+              </div>
+            </RadioGroup>
+          </fieldset>
+
+          <fieldset className="m-0 min-w-0 border-0 p-0" disabled={busy}>
+            <legend className="mb-1.5 text-xs font-semibold text-foreground">
+              Background
+            </legend>
+            <div className="flex min-h-11 items-center gap-2.5 rounded-lg border border-border bg-muted/30 px-2.5 py-2 text-xs">
+              <Switch
+                id={darkToggleId}
+                checked={background === "dark"}
+                onCheckedChange={(checked) =>
+                  setBackground(checked ? "dark" : "light")
+                }
+                disabled={busy}
+                className="max-sm:scale-110"
+              />
+              <Label
+                htmlFor={darkToggleId}
+                className="flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-0.5 font-normal"
+              >
+                <span className="font-semibold text-foreground">
+                  Dark background
+                </span>
+                <span className="text-[11.5px] leading-snug text-muted-foreground wrap-anywhere">
+                  {background === "dark"
+                    ? "Near-black pages with inverted, light ink."
+                    : "White pages with your drawing's original colors."}
+                </span>
+              </Label>
+            </div>
+          </fieldset>
+        </div>
 
         {displayError ? (
-          <p className="excal-client-pdf__error" role="alert">
+          <p
+            className="mt-3 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+            role="alert"
+          >
             {displayError}
           </p>
         ) : null}
 
         {busy ? (
-          <div className="excal-client-pdf__progress">
-            <div className="excal-client-pdf__progress-label" role="status">
+          <div className="mt-3 space-y-1.5">
+            <p
+              className="text-xs leading-snug font-medium text-muted-foreground"
+              role="status"
+            >
               {progressLabel}
-            </div>
-            <div
-              className="excal-client-pdf__progress-track"
-              role="progressbar"
+            </p>
+            <Progress
+              value={progressPercent}
               aria-label="PDF export progress"
               aria-valuemin={0}
               aria-valuemax={progressTotal > 0 ? progressTotal : 1}
               aria-valuenow={progressDone}
-            >
-              <div
-                className="excal-client-pdf__progress-bar"
-                style={{ width: `${progressPercent}%` }}
-              />
-            </div>
+              className="h-2"
+            />
           </div>
         ) : null}
 
-        <div className="excal-client-pdf__actions">
-          <button
+        <div className="mt-3.5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button
             type="button"
-            className="excal-client-pdf__button"
+            variant="outline"
             onClick={handleCancel}
+            className="max-sm:h-10 max-sm:w-full"
           >
             {busy ? "Cancel export" : "Cancel"}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="excal-client-pdf__button excal-client-pdf__button--primary"
             onClick={() => {
               void handleExport();
             }}
             disabled={busy}
+            className="max-sm:h-10 max-sm:w-full"
           >
             {busy ? "Exporting…" : "Export PDF"}
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>,
-    document.body
+      </DialogContent>
+    </Dialog>
   );
 };
 
