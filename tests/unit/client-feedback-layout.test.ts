@@ -168,79 +168,54 @@ describe("client feedback overlay layout", () => {
   });
 
   test("share chip is interactive, keyboard-visible, and adapts on narrow viewports", () => {
-    const wrapper = ruleBody(".excal-client-share");
-    expect(wrapper).toContain("position: relative");
-    expect(wrapper).toContain("pointer-events: auto");
+    const source = readComponent("ShareDialog.tsx");
+    expect(source).not.toContain("client-feedback.css");
 
-    const chip = ruleBody(".excal-client-share__chip");
-    expect(chip).toContain("min-height: 24px");
-    expect(chip).toContain("padding: 4px 10px");
-    expect(chip).toContain("pointer-events: auto");
-    expect(chip).toContain("cursor: pointer");
-    expect(chip).toContain("touch-action: manipulation");
-    expect(ruleBody(".excal-client-share__chip:focus-visible")).toContain(
-      "outline"
-    );
-
-    const popover = ruleBody(".excal-client-share__popover");
-    expect(popover).toContain("pointer-events: auto");
-    expect(popover).toContain("width: 330px");
-    expect(popover).toContain("max-width: calc(100vw - 16px)");
-    expect(popover).toContain("z-index: 30");
-
-    const narrowChip = ruleBody(".excal-client-share__chip", narrowBlock);
-    expect(narrowChip).toContain("min-height: 20px");
-    expect(narrowChip).toContain("padding: 2px 8px");
-    expect(narrowChip).toContain("font-size: 11px");
-
-    const narrowPopover = ruleBody(".excal-client-share__popover", narrowBlock);
-    expect(narrowPopover).toContain("position: fixed");
-    expect(narrowPopover).toContain("top: 72px");
-    expect(narrowPopover).toContain("right: auto");
-    expect(narrowPopover).toContain("left: 8px");
-    expect(narrowPopover).toContain("width: min(330px, calc(100vw - 56px))");
-    expect(narrowPopover).toContain("max-height: calc(100dvh - 250px)");
-
-    expect(reducedMotionBlock).toContain(".excal-client-share__chip");
-    expect(reducedMotionBlock).toContain("transition: none");
-    expect(reducedMotionBlock).toContain(".excal-client-share__popover");
-    expect(reducedMotionBlock).toContain("animation: none");
+    expect(source).toContain('from "@/components/ui/dialog"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain('from "@/components/ui/tooltip"');
+    expect(source).toContain("pointer-events-auto h-6");
+    expect(source).toContain("touch-manipulation");
+    expect(source).toContain("motion-reduce:transition-none");
+    expect(source).toContain("max-[1080px]:h-5");
+    expect(source).toContain("max-[1080px]:gap-1");
+    expect(source).toContain("max-[1080px]:px-2");
+    expect(source).toContain("max-[1080px]:text-[11px]");
+    expect(source).toContain("max-[480px]:px-1.5");
+    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain('aria-label={chipLabel}');
+    expect(source).toContain('variant="outline"');
+    expect(source).toContain('size="sm"');
+    expect(source).toContain("TooltipContent");
+    expect(source).toContain("Escape");
+    expect(source).toContain("stopImmediatePropagation");
   });
 
   test("share dialog manager controls scroll safely and fit 375px viewports", () => {
-    const popover = ruleBody(".excal-client-share__popover");
-    expect(popover).toContain("max-height: calc(100vh - 200px)");
-    expect(popover).toContain("overflow-y: auto");
-    expect(popover).toContain("overscroll-behavior: contain");
-
-    const options = ruleBody(".excal-client-share__options");
-    expect(options).toContain("display: flex");
-    expect(options).toContain("flex-direction: column");
-    const option = ruleBody(".excal-client-share__option");
-    expect(option).toContain("min-height: 36px");
-    expect(option).toContain("overflow-wrap: anywhere");
-    expect(ruleBody(".excal-client-share__option", narrowBlock)).toContain(
-      "min-height: 38px"
-    );
-
-    const linkRow = ruleBody(".excal-client-share__link-row");
-    expect(linkRow).toContain("min-width: 0");
-    expect(ruleBody(".excal-client-share__link-actions")).toContain(
-      "flex-wrap: wrap"
-    );
-    expect(ruleBody(".excal-client-share__status")).toContain(
-      "overflow-wrap: anywhere"
-    );
-    expect(ruleBody(".excal-client-share__confirm")).toContain(
-      "flex-direction: column"
-    );
-    expect(ruleBody(".excal-client-share__error")).toContain(
-      "overflow-wrap: anywhere"
-    );
-    expect(ruleBody(".excal-client-share__button")).toContain("min-height: 36px");
-    expect(ruleBody(".excal-client-share__button--danger")).toContain(
-      "rgba(248, 113, 113"
-    );
+    const source = readComponent("ShareDialog.tsx");
+    expect(source).toContain("max-h-[calc(100dvh-2rem)]");
+    expect(source).toContain("overflow-y-auto overscroll-contain");
+    expect(source).toContain("sm:max-w-[400px]");
+    expect(source).toContain("DialogContent");
+    expect(source).toContain("DialogTitle");
+    expect(source).toContain("DialogDescription");
+    expect(source).toContain("RadioGroup");
+    expect(source).toContain("RadioGroupItem");
+    expect(source).toContain("Who can open this room");
+    expect(source).toContain("min-h-9");
+    expect(source).toContain("wrap-anywhere");
+    expect(source).toContain("min-w-0 rounded-lg border bg-muted/30 p-3");
+    expect(source).toContain("flex flex-wrap gap-1.5");
+    expect(source).toContain("flex flex-col gap-2.5");
+    expect(source).toContain("flex flex-col gap-2 rounded-lg border border-destructive/30");
+    expect(source).toContain("ERROR_ALERT_CLASS");
+    expect(source).toContain("<Alert");
+    expect(source).toContain("h-10 sm:h-9");
+    expect(source).toContain('variant="destructive"');
+    expect(source).toContain("DESTRUCTIVE_OUTLINE_CLASS");
+    expect(source).toContain("data-link-kind={kind}");
+    expect(source).toContain("aria-busy={isBusy ? \"true\" : undefined}");
+    expect(source).toContain("Turn on link-only");
   });
 
   test("private room gate uses a shadcn card, input and touch-friendly controls", () => {

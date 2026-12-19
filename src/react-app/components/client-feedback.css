@@ -269,319 +269,6 @@
   line-height: 1.45;
 }
 
-.excal-client-share {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  pointer-events: auto;
-}
-
-.excal-client-share__chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  box-sizing: border-box;
-  padding: 4px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  background: rgba(24, 26, 32, 0.82);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
-  color: #f8fafc;
-  font: 500 12px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
-  letter-spacing: 0.01em;
-  cursor: pointer;
-  pointer-events: auto;
-  touch-action: manipulation;
-  user-select: none;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
-}
-
-.excal-client-share__chip:hover {
-  background: rgba(38, 42, 52, 0.94);
-}
-
-.excal-client-share__chip:focus-visible {
-  outline: 2px solid #93c5fd;
-  outline-offset: 2px;
-}
-
-.excal-client-share__icon {
-  flex: 0 0 auto;
-}
-
-.excal-client-share__popover {
-  position: absolute;
-  /* Clear the centered Excalidraw toolbar below the top HUD strip. */
-  top: calc(100% + 36px);
-  left: 0;
-  z-index: 30;
-  box-sizing: border-box;
-  width: 330px;
-  max-width: calc(100vw - 16px);
-  max-height: calc(100vh - 200px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 12px;
-  background: rgba(24, 26, 32, 0.97);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
-  color: #f8fafc;
-  font: 400 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-  pointer-events: auto;
-  animation: excal-client-access-in 0.14s ease-out;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-}
-
-.excal-client-share__popover:focus {
-  outline: none;
-}
-
-.excal-client-share__title {
-  margin: 0 0 4px;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.excal-client-share__description {
-  margin: 0 0 12px;
-  color: #cbd5e1;
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.excal-client-share__input {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 40px;
-  padding: 8px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 8px;
-  background: rgba(15, 17, 22, 0.9);
-  color: #f8fafc;
-  font: 400 16px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
-  outline: none;
-  user-select: all;
-}
-
-.excal-client-share__input:focus {
-  border-color: #93c5fd;
-  box-shadow: 0 0 0 2px rgba(147, 197, 253, 0.25);
-}
-
-.excal-client-share__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.excal-client-share__button {
-  min-height: 36px;
-  padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #f8fafc;
-  font: 600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.excal-client-share__button:hover {
-  background: rgba(255, 255, 255, 0.12);
-}
-
-.excal-client-share__button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.excal-client-share__button:focus-visible {
-  outline: 2px solid #93c5fd;
-  outline-offset: 2px;
-}
-
-.excal-client-share__button--primary {
-  border-color: #3b82f6;
-  background: #2563eb;
-}
-
-.excal-client-share__button--primary:hover {
-  background: #1d4ed8;
-}
-
-.excal-client-share__button--danger {
-  border-color: rgba(248, 113, 113, 0.4);
-  background: rgba(248, 113, 113, 0.1);
-  color: #fecaca;
-}
-
-.excal-client-share__button--danger:hover {
-  background: rgba(248, 113, 113, 0.2);
-}
-
-.excal-client-share__error {
-  margin: 0 0 10px;
-  padding: 8px 10px;
-  border: 1px solid rgba(248, 113, 113, 0.35);
-  border-radius: 8px;
-  background: rgba(248, 113, 113, 0.12);
-  color: #fecaca;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-.excal-client-share__fieldset {
-  min-width: 0;
-  margin: 0 0 10px;
-  padding: 0;
-  border: 0;
-}
-
-.excal-client-share__label {
-  display: block;
-  margin: 0 0 6px;
-  padding: 0;
-  color: #e2e8f0;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.excal-client-share__options {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.excal-client-share__option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  min-height: 36px;
-  padding: 6px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 8px;
-  background: rgba(15, 17, 22, 0.6);
-  color: #e2e8f0;
-  font-size: 12px;
-  line-height: 1.35;
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-
-.excal-client-share__option--selected {
-  border-color: rgba(147, 197, 253, 0.65);
-  background: rgba(59, 130, 246, 0.16);
-  color: #f8fafc;
-}
-
-.excal-client-share__option input {
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: #3b82f6;
-}
-
-.excal-client-share__note,
-.excal-client-share__hint {
-  margin: 0 0 10px;
-  color: #94a3b8;
-  font-size: 12px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-.excal-client-share__confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 8px 0 10px;
-  padding: 10px;
-  border: 1px solid rgba(248, 113, 113, 0.35);
-  border-radius: 8px;
-  background: rgba(248, 113, 113, 0.1);
-}
-
-.excal-client-share__confirm-text {
-  margin: 0;
-  color: #fecaca;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.45;
-}
-
-.excal-client-share__links {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 10px;
-}
-
-.excal-client-share__link-row {
-  box-sizing: border-box;
-  min-width: 0;
-  padding: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 10px;
-  background: rgba(15, 17, 22, 0.55);
-}
-
-.excal-client-share__link-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-
-.excal-client-share__link-title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.excal-client-share__status {
-  color: #94a3b8;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-
-.excal-client-share__status--active {
-  color: #86efac;
-}
-
-.excal-client-share__link-role {
-  margin: 0 0 8px;
-  color: #cbd5e1;
-  font-size: 11.5px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-
-.excal-client-share__link-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.excal-client-share__manual {
-  margin-top: 12px;
-}
-
 .excal-client-history {
   position: relative;
   display: inline-flex;
@@ -2611,14 +2298,6 @@
     animation: none;
   }
 
-  .excal-client-share__chip {
-    transition: none;
-  }
-
-  .excal-client-share__popover {
-    animation: none;
-  }
-
   .excal-client-history__chip {
     transition: none;
   }
@@ -2751,10 +2430,6 @@
     flex: 0 0 auto;
   }
 
-  .excal-client-share {
-    flex: 0 0 auto;
-  }
-
   .excal-client-history {
     flex: 0 0 auto;
   }
@@ -2781,35 +2456,6 @@
     max-width: none;
     max-height: calc(100vh - 250px);
     max-height: calc(100dvh - 250px);
-  }
-
-  .excal-client-share__chip {
-    gap: 4px;
-    min-height: 20px;
-    padding: 2px 8px;
-    font-size: 11px;
-    line-height: 1.2;
-  }
-
-  .excal-client-share__icon {
-    width: 11px;
-    height: 11px;
-  }
-
-  .excal-client-share__popover {
-    position: fixed;
-    top: 72px;
-    right: auto;
-    left: 8px;
-    width: min(330px, calc(100vw - 56px));
-    max-width: none;
-    max-height: calc(100vh - 250px);
-    max-height: calc(100dvh - 250px);
-    overflow-y: auto;
-  }
-
-  .excal-client-share__option {
-    min-height: 38px;
   }
 
   .excal-client-history__chip {
@@ -2880,14 +2526,12 @@
 
 /* Compact phones: keep all HUD chips inside 375px-wide viewports. */
 @media (max-width: 480px) {
-  .excal-client-share__chip,
   .excal-client-history__chip {
     padding: 2px 6px;
   }
 
   /* Eight HUD chips fit 375px: action chips are icon-only with accessible
      labels, counts stay visible, and name chips truncate a little earlier. */
-  .excal-client-share__chip-label,
   .excal-client-history__chip-label,
   .excal-client-comments__label,
   .excal-client-slides__chip-label {
