@@ -233,7 +233,7 @@ const RoomName = ({ name, canEdit, onRename }: RoomNameProps) => {
         >
           <Input
             ref={inputRef}
-            className="h-5 w-[160px] max-w-[42vw] min-w-0 flex-[1_1_auto] border-0 bg-transparent p-0 text-base font-medium shadow-none focus-visible:ring-0 md:text-base dark:bg-transparent max-[1080px]:w-[120px]"
+            className="h-5 w-[160px] max-w-[42vw] min-w-0 flex-[1_1_auto] border-0 bg-transparent p-0 text-base leading-[1.2] font-medium shadow-none focus-visible:ring-0 md:text-base dark:bg-transparent max-[1080px]:w-[120px]"
             type="text"
             value={draft}
             onChange={(event) => {
@@ -299,7 +299,7 @@ const RoomName = ({ name, canEdit, onRename }: RoomNameProps) => {
         <Alert
           variant="destructive"
           id={errorId}
-          className="pointer-events-none absolute top-[calc(100%+36px)] left-0 z-[30] w-max max-w-[min(280px,calc(100vw-24px))] rounded-lg border-destructive/30 bg-popover px-2.5 py-2 text-xs font-medium shadow-lg max-[1080px]:fixed max-[1080px]:top-[72px] max-[1080px]:left-2 max-[1080px]:max-w-[min(280px,calc(100vw-16px))]"
+          className="pointer-events-none absolute top-[calc(100%+36px)] left-0 z-[30] grid w-max max-w-[min(280px,calc(100vw-24px))] grid-cols-1 rounded-lg border-destructive/30 bg-popover px-2.5 py-2 text-xs font-medium shadow-lg max-[1080px]:fixed max-[1080px]:top-[72px] max-[1080px]:left-2 max-[1080px]:max-w-[min(280px,calc(100vw-16px))]"
         >
           {error}
         </Alert>
