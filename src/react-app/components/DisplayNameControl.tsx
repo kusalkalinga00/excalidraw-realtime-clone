@@ -1,6 +1,22 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
+import { LayoutDashboard, LogIn, LogOut, UserRound } from "lucide-react";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { useAccount } from "../account-context";
 import { mapAccountErrorMessage } from "../account-ui";
 import {
@@ -8,7 +24,6 @@ import {
   setDisplayName,
   validateDisplayName,
 } from "../presence";
-import "./client-feedback.css";
 
 export interface DisplayNameControlProps {
   userId: string;
@@ -27,7 +42,7 @@ const normalizeDisplayName = (name: string | null): string | null => {
 
 /**
  * HUD chip showing the local user's display name (or derived Guest name) and
- * a small dialog for setting or clearing it. Available to viewers too.
+ * a small popover for setting or clearing it. Available to viewers too.
  *
  * Account controls (signed-in email + Dashboard/Sign out, or Sign in) live
  * inside this popover so the top HUD strip keeps its existing chip count and
@@ -56,19 +71,15 @@ const DisplayNameControl = ({
   const [signingOut, setSigningOut] = useState(false);
 
   const baseId = useId();
-  const dialogId = `${baseId}-dialog`;
   const titleId = `${baseId}-title`;
   const descriptionId = `${baseId}-description`;
   const inputId = `${baseId}-input`;
   const hintId = `${baseId}-hint`;
   const errorId = `${baseId}-error`;
 
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const chipRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const openRef = useRef(open);
-  openRef.current = open;
+  const skipReturnFocusRef = useRef(false);
 
   const busy = saving || signingOut;
 
@@ -79,29 +90,32 @@ const DisplayNameControl = ({
 
   const closeDialog = useCallback(
     (returnFocus = true) => {
-      const wasOpen = openRef.current;
+      if (!returnFocus) {
+        skipReturnFocusRef.current = true;
+      }
       setOpen(false);
       resetTransient();
-      if (returnFocus && wasOpen) {
-        chipRef.current?.focus();
-      }
     },
     [resetTransient]
   );
 
-  const openDialog = useCallback(() => {
-    setDraft(customName ?? "");
-    setError(null);
-    setOpen(true);
-  }, [customName]);
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (next) {
+        setDraft(customName ?? "");
+        setError(null);
+        setOpen(true);
+        return;
+      }
+      closeDialog();
+    },
+    [closeDialog, customName]
+  );
 
-  // Escape / outside pointer closes the popover; capture listeners prevent
-  // Excalidraw shortcuts from handling Escape while it is open.
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
+  // Escape closes the popover; capture listeners prevent Excalidraw shortcuts
+  // from handling Escape while it is open.
+  const onDialogKeyDown = useCallback(
+    (event: KeyboardEvent) => {
       if (event.key !== "Escape") {
         return;
       }
@@ -109,40 +123,17 @@ const DisplayNameControl = ({
       event.stopPropagation();
       event.stopImmediatePropagation();
       closeDialog();
-    };
-    const handlePointerDown = (event: PointerEvent) => {
-      const container = containerRef.current;
-      if (
-        container &&
-        event.target instanceof Node &&
-        !container.contains(event.target)
-      ) {
-        closeDialog(false);
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown, true);
-    document.addEventListener("pointerdown", handlePointerDown, true);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown, true);
-      document.removeEventListener("pointerdown", handlePointerDown, true);
-    };
-  }, [open, closeDialog]);
+    },
+    [closeDialog]
+  );
 
   useEffect(() => {
     if (!open) {
       return;
     }
-    const frame = requestAnimationFrame(() => {
-      const input = inputRef.current;
-      if (input) {
-        input.focus();
-        input.select();
-      } else {
-        dialogRef.current?.focus();
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
+    document.addEventListener("keydown", onDialogKeyDown, true);
+    return () => document.removeEventListener("keydown", onDialogKeyDown, true);
+  }, [open, onDialogKeyDown]);
 
   const saveAccountDisplayName = async (name: string | null) => {
     setSaving(true);
@@ -220,163 +211,211 @@ const DisplayNameControl = ({
     : chipText;
 
   return (
-    <div className="excal-client-display-name" ref={containerRef}>
-      <button
-        ref={chipRef}
-        type="button"
-        className="excal-client-display-name__chip"
-        data-display-name-state={customName ? "custom" : "guest"}
-        data-account-state={signedIn ? "signed-in" : undefined}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? dialogId : undefined}
-        aria-label={chipLabel}
-        title={chipTitle}
-        onClick={() => (open ? closeDialog(false) : openDialog())}
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-display-name-state={customName ? "custom" : "guest"}
+              data-account-state={signedIn ? "signed-in" : undefined}
+              aria-label={chipLabel}
+              className={cn(
+                "pointer-events-auto h-6 max-w-[180px] min-w-0 shrink touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none has-[>svg]:px-2.5",
+                "max-[1080px]:h-5 max-[1080px]:max-w-[120px] max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px]",
+                "max-[480px]:max-w-[84px] max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5",
+                customName ? "border-primary/40" : ""
+              )}
+            >
+              <UserRound
+                className="size-3.5 shrink-0 max-[1080px]:size-3"
+                aria-hidden="true"
+              />
+              <span className="block min-w-0 truncate">{chipText}</span>
+            </Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{chipTitle}</TooltipContent>
+      </Tooltip>
+      <PopoverContent
+        ref={dialogRef}
+        align="start"
+        side="bottom"
+        sideOffset={36}
+        collisionPadding={8}
+        role="dialog"
+        aria-labelledby={titleId}
+        aria-describedby={descriptionId}
+        tabIndex={-1}
+        className="max-h-[calc(100dvh-6rem)] w-[300px] max-w-[calc(100vw-2rem)] cursor-default gap-3 overflow-y-auto overscroll-contain rounded-lg border bg-popover p-4 text-popover-foreground shadow-lg motion-reduce:animate-none max-[1080px]:mt-3.5 max-[1080px]:max-h-[calc(100dvh-250px)]"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          const input = inputRef.current;
+          if (input) {
+            input.focus();
+            input.select();
+          } else {
+            dialogRef.current?.focus();
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          if (skipReturnFocusRef.current) {
+            skipReturnFocusRef.current = false;
+            event.preventDefault();
+          }
+        }}
       >
-        <span className="excal-client-display-name__chip-label">
-          {chipText}
-        </span>
-      </button>
-
-      {open ? (
-        <div
-          ref={dialogRef}
-          id={dialogId}
-          className="excal-client-display-name__popover"
-          role="dialog"
-          aria-labelledby={titleId}
-          aria-describedby={descriptionId}
-          tabIndex={-1}
-        >
-          <h2 id={titleId} className="excal-client-display-name__title">
+        <div className="flex flex-col gap-1">
+          <h2 id={titleId} className="text-sm leading-none font-semibold">
             Display name
           </h2>
           <p
             id={descriptionId}
-            className="excal-client-display-name__description"
+            className="text-xs leading-relaxed text-muted-foreground"
           >
             Shown next to your cursor to others in this room
             {signedIn ? ", and saved to your account." : "."}
           </p>
-          <form
-            className="excal-client-display-name__form"
-            onSubmit={handleSubmit}
-            noValidate
+        </div>
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={handleSubmit}
+          noValidate
+        >
+          <Label
+            className="text-xs font-medium text-foreground"
+            htmlFor={inputId}
           >
-            <label
-              className="excal-client-display-name__field-label"
-              htmlFor={inputId}
+            Your name
+          </Label>
+          <Input
+            ref={inputRef}
+            id={inputId}
+            className="h-10 text-base md:text-base"
+            type="text"
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              if (error) {
+                setError(null);
+              }
+            }}
+            placeholder={guestName}
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            disabled={saving}
+            aria-invalid={error ? "true" : undefined}
+            aria-describedby={`${hintId}${error ? ` ${errorId}` : ""}`}
+          />
+          <p
+            id={hintId}
+            className="text-xs leading-relaxed text-muted-foreground"
+          >
+            Leave blank to use your guest name ({guestName}).
+          </p>
+          {error ? (
+            <Alert
+              variant="destructive"
+              id={errorId}
+              className="grid grid-cols-1 rounded-lg border-destructive/30 bg-destructive/10 px-3 py-2 text-xs font-medium"
             >
-              Your name
-            </label>
-            <input
-              ref={inputRef}
-              id={inputId}
-              className="excal-client-display-name__input"
-              type="text"
-              value={draft}
-              onChange={(event) => {
-                setDraft(event.target.value);
-                if (error) {
-                  setError(null);
-                }
-              }}
-              placeholder={guestName}
-              autoComplete="off"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              disabled={saving}
-              aria-invalid={error ? "true" : undefined}
-              aria-describedby={`${hintId}${error ? ` ${errorId}` : ""}`}
-            />
-            <p id={hintId} className="excal-client-display-name__hint">
-              Leave blank to use your guest name ({guestName}).
-            </p>
-            {error ? (
-              <p
-                id={errorId}
-                className="excal-client-display-name__error"
-                role="alert"
-              >
-                {error}
-              </p>
-            ) : null}
-            <div className="excal-client-display-name__actions">
-              <button
-                type="submit"
-                className="excal-client-display-name__button excal-client-display-name__button--primary"
-                disabled={busy}
-              >
-                {saving ? "Saving…" : "Save"}
-              </button>
-              {customName !== null ? (
-                <button
-                  type="button"
-                  className="excal-client-display-name__button"
-                  onClick={handleClear}
-                  disabled={busy}
-                >
-                  Clear name
-                </button>
-              ) : null}
-              <button
+              {error}
+            </Alert>
+          ) : null}
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button
+              type="submit"
+              className="h-10 px-3 sm:h-9"
+              disabled={busy}
+            >
+              {saving ? "Saving…" : "Save"}
+            </Button>
+            {customName !== null ? (
+              <Button
                 type="button"
-                className="excal-client-display-name__button"
-                onClick={() => closeDialog()}
+                variant="outline"
+                className="h-10 px-3 sm:h-9"
+                onClick={handleClear}
                 disabled={busy}
               >
-                Cancel
-              </button>
-            </div>
-          </form>
+                Clear name
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10 px-3 sm:h-9"
+              onClick={() => closeDialog()}
+              disabled={busy}
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
 
-          {accountUser ? (
-            <div className="excal-client-display-name__account">
-              <p className="excal-client-display-name__account-text">
-                Signed in as <strong>{accountUser.email}</strong>
-              </p>
-              <div className="excal-client-display-name__account-actions">
+        {accountUser ? (
+          <div className="flex flex-col gap-2 border-t pt-3">
+            <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+              Signed in as{" "}
+              <strong className="font-semibold text-foreground">
+                {accountUser.email}
+              </strong>
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="h-10 sm:h-9"
+              >
                 <Link
                   to="/dashboard"
-                  className="excal-client-display-name__account-link"
                   onClick={() => closeDialog(false)}
                 >
+                  <LayoutDashboard className="size-3.5" aria-hidden="true" />
                   Dashboard
                 </Link>
-                <button
-                  type="button"
-                  className="excal-client-display-name__button"
-                  onClick={() => {
-                    void handleSignOut();
-                  }}
-                  disabled={busy}
-                >
-                  {signingOut ? "Signing out…" : "Sign out"}
-                </button>
-              </div>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-10 border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive sm:h-9 dark:border-destructive/40"
+                onClick={() => {
+                  void handleSignOut();
+                }}
+                disabled={busy}
+              >
+                <LogOut className="size-3.5" aria-hidden="true" />
+                {signingOut ? "Signing out…" : "Sign out"}
+              </Button>
             </div>
-          ) : showSignIn ? (
-            <div className="excal-client-display-name__account">
-              <p className="excal-client-display-name__account-text">
-                Sign in to keep your rooms and display name across devices.
-              </p>
-              <div className="excal-client-display-name__account-actions">
+          </div>
+        ) : showSignIn ? (
+          <div className="flex flex-col gap-2 border-t pt-3">
+            <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+              Sign in to keep your rooms and display name across devices.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button asChild size="sm" className="h-10 sm:h-9">
                 <Link
                   to="/login"
                   search={{ next: signInNext ?? "/" }}
-                  className="excal-client-display-name__account-link"
                   onClick={() => closeDialog(false)}
                 >
+                  <LogIn className="size-3.5" aria-hidden="true" />
                   Sign in
                 </Link>
-              </div>
+              </Button>
             </div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+          </div>
+        ) : null}
+      </PopoverContent>
+    </Popover>
   );
 };
 

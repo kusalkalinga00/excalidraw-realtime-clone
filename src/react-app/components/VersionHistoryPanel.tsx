@@ -1,6 +1,29 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { exportToSvg } from "@excalidraw/excalidraw";
+import { History as HistoryIcon, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import { useTheme } from "@/theme-context";
 import type { SyncFile } from "../../types/event.schema";
 import { collectLiveReferencedFileIds } from "../../types/scene";
 import { downloadRoomFile } from "../access-api";
@@ -35,7 +58,7 @@ import {
   type HistoryFocusTarget,
 } from "../history-ui";
 import type { AccessRole } from "../room-access";
-import "./client-feedback.css";
+import SidePanel from "./SidePanel";
 
 export interface SnapshotsFeedEvent extends SnapshotsMessage {
   seq: number;
@@ -67,53 +90,6 @@ const toDateTimeAttr = (createdAt: number): string | undefined => {
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 };
 
-const HistoryIcon = () => (
-  <svg
-    className="excal-client-history__icon"
-    width="13"
-    height="13"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.6"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <circle cx="8" cy="8" r="6" />
-    <path d="M8 4.5V8l2.4 1.5" />
-  </svg>
-);
-
-const usePrefersDarkMode = (): boolean => {
-  const [dark, setDark] = useState<boolean>(() => {
-    try {
-      return (
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-color-scheme: dark)").matches
-      );
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    let media: MediaQueryList;
-    try {
-      media = window.matchMedia("(prefers-color-scheme: dark)");
-    } catch {
-      return;
-    }
-    const update = () => setDark(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-
-  return dark;
-};
-
 interface SnapshotPreviewProps {
   roomId: string;
   snapshotId: string;
@@ -130,7 +106,7 @@ const SnapshotPreview = ({
   snapshotId,
   getCredential,
 }: SnapshotPreviewProps) => {
-  const dark = usePrefersDarkMode();
+  const dark = useTheme() === "dark";
   const getCredentialRef = useRef(getCredential);
   getCredentialRef.current = getCredential;
 
@@ -318,7 +294,10 @@ const SnapshotPreview = ({
 
   if (loading) {
     return (
-      <p className="excal-client-history__hint" role="status">
+      <p
+        className="text-xs leading-relaxed text-muted-foreground wrap-anywhere"
+        role="status"
+      >
         Loading preview…
       </p>
     );
@@ -326,17 +305,22 @@ const SnapshotPreview = ({
 
   if (loadError) {
     return (
-      <div className="excal-client-history__error-block">
-        <p className="excal-client-history__error" role="alert">
+      <div className="flex flex-col items-start gap-2">
+        <p
+          className="w-full rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+          role="alert"
+        >
           {loadError}
         </p>
-        <button
+        <Button
           type="button"
-          className="excal-client-history__button"
+          variant="outline"
+          size="sm"
+          className="max-[640px]:h-10"
           onClick={() => setRetryKey((key) => key + 1)}
         >
           Try again
-        </button>
+        </Button>
       </div>
     );
   }
@@ -351,31 +335,43 @@ const SnapshotPreview = ({
 
   return (
     <div
-      className="excal-client-history__preview-box"
+      className="flex min-w-0 flex-col gap-1.5"
       data-theme={dark ? "dark" : "light"}
     >
       {liveCount === 0 ? (
-        <p className="excal-client-history__hint">
+        <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">
           This version has no visible elements.
         </p>
       ) : renderError ? (
-        <p className="excal-client-history__error" role="alert">
+        <p
+          className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+          role="alert"
+        >
           {renderError}
         </p>
       ) : svg ? (
         <div
           ref={canvasRef}
-          className="excal-client-history__preview-canvas"
+          className={cn(
+            "flex min-h-[140px] items-center justify-center overflow-hidden rounded-lg border border-border p-2 [&_svg]:block [&_svg]:h-[180px] [&_svg]:w-full",
+            dark ? "bg-[#121212]" : "bg-white"
+          )}
           role="img"
           aria-label={`Preview of ${sceneState.label}`}
         />
       ) : (
-        <p className="excal-client-history__hint" role="status">
+        <p
+          className="text-xs leading-relaxed text-muted-foreground wrap-anywhere"
+          role="status"
+        >
           Rendering preview…
         </p>
       )}
       {sceneState.missingImages > 0 ? (
-        <p className="excal-client-history__preview-note" role="status">
+        <p
+          className="text-[11.5px] leading-snug text-amber-600 wrap-anywhere dark:text-amber-400"
+          role="status"
+        >
           {sceneState.missingImages === 1
             ? "1 large image couldn't be loaded, so it isn't shown in this preview."
             : `${sceneState.missingImages} large images couldn't be loaded, so they aren't shown in this preview.`}
@@ -425,8 +421,6 @@ const VersionHistoryPanel = ({
   const restoreButtonRef = useRef<HTMLButtonElement | null>(null);
   const renameButtonRef = useRef<HTMLButtonElement | null>(null);
   const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
-  const restoreConfirmRef = useRef<HTMLButtonElement | null>(null);
-  const deleteConfirmRef = useRef<HTMLButtonElement | null>(null);
   const listRetryRef = useRef<HTMLButtonElement | null>(null);
 
   const mountedRef = useRef(true);
@@ -435,6 +429,8 @@ const VersionHistoryPanel = ({
   const renamingRef = useRef(renaming);
   const busyActionRef = useRef<BusyAction>(busyAction);
   const selectedIdRef = useRef<string | null>(selectedId);
+  const confirmingRestoreRef = useRef(confirmingRestore);
+  const confirmingDeleteRef = useRef(confirmingDelete);
   const getCredentialRef = useRef(getCredential);
   const staleRef = useRef(false);
   const listRequestSeqRef = useRef(0);
@@ -444,6 +440,8 @@ const VersionHistoryPanel = ({
   renamingRef.current = renaming;
   busyActionRef.current = busyAction;
   selectedIdRef.current = selectedId;
+  confirmingRestoreRef.current = confirmingRestore;
+  confirmingDeleteRef.current = confirmingDelete;
   getCredentialRef.current = getCredential;
 
   const baseId = useId();
@@ -609,6 +607,10 @@ const VersionHistoryPanel = ({
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Destructive confirms are modal AlertDialogs; let them own Escape/Tab.
+      if (confirmingRestoreRef.current || confirmingDeleteRef.current) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -653,6 +655,10 @@ const VersionHistoryPanel = ({
       }
     };
     const handlePointerDown = (event: PointerEvent) => {
+      // Clicks inside the confirmation dialogs' portal must not close the panel.
+      if (confirmingRestoreRef.current || confirmingDeleteRef.current) {
+        return;
+      }
       const container = containerRef.current;
       if (
         container &&
@@ -681,16 +687,20 @@ const VersionHistoryPanel = ({
     return () => cancelAnimationFrame(frame);
   }, [open]);
 
-  // Move focus to inline confirm buttons / rename input as they appear.
+  // Move focus to the confirm action / rename input as they appear.
   useEffect(() => {
     if (!open) {
       return;
     }
     const frame = requestAnimationFrame(() => {
       if (confirmingRestore) {
-        restoreConfirmRef.current?.focus();
+        document
+          .querySelector<HTMLElement>('[data-confirm-restore="true"]')
+          ?.focus();
       } else if (confirmingDelete) {
-        deleteConfirmRef.current?.focus();
+        document
+          .querySelector<HTMLElement>('[data-confirm-delete="true"]')
+          ?.focus();
       } else if (renaming) {
         const input = renameInputRef.current;
         if (input) {
@@ -1008,524 +1018,572 @@ const VersionHistoryPanel = ({
   const groups = groupSnapshotsByDay(snapshots);
 
   return (
-    <div className="excal-client-history" ref={containerRef}>
-      <button
-        ref={chipRef}
-        type="button"
-        className="excal-client-history__chip"
-        aria-label="Version history"
-        title="Version history"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? dialogId : undefined}
-        onClick={() => (open ? closePanel(false) : openPanel())}
-      >
-        <HistoryIcon />
-        <span className="excal-client-history__chip-label">History</span>
-      </button>
+    <div
+      className="pointer-events-auto relative inline-flex shrink-0 items-center"
+      ref={containerRef}
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            ref={chipRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            data-active={open ? "true" : undefined}
+            className="h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 has-[>svg]:px-2.5 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5"
+            aria-label="Version history"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-controls={open ? dialogId : undefined}
+            onClick={() => (open ? closePanel(false) : openPanel())}
+          >
+            <HistoryIcon
+              className="size-3.5 max-[1080px]:size-[11px]"
+              aria-hidden="true"
+            />
+            <span className="max-[480px]:hidden">History</span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Version history</TooltipContent>
+      </Tooltip>
 
       {open ? (
-        <div
-          ref={dialogRef}
+        <SidePanel
+          panelRef={dialogRef}
           id={dialogId}
-          className="excal-client-history__panel"
-          role="dialog"
-          aria-labelledby={titleId}
-          aria-describedby={descriptionId}
-          aria-busy={isBusy ? "true" : undefined}
-          tabIndex={-1}
+          titleId={titleId}
+          descriptionId={descriptionId}
+          title="Version history"
+          description="Preview a saved version or restore the drawing to an earlier point."
+          closeLabel="Close version history"
+          onClose={() => closePanel(true)}
+          busy={isBusy}
           data-history-panel="true"
         >
-          <div className="excal-client-history__header">
-            <div className="excal-client-history__header-text">
-              <h2 id={titleId} className="excal-client-history__title">
-                Version history
-              </h2>
-              <p
-                id={descriptionId}
-                className="excal-client-history__description"
-              >
-                Preview a saved version or restore the drawing to an earlier
-                point.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="excal-client-history__close"
-              aria-label="Close version history"
-              onClick={() => closePanel(true)}
-            >
-              ×
-            </button>
-          </div>
-
-          <div className="excal-client-history__body">
-            {canManage ? (
-              <form
-                className="excal-client-history__save"
-                onSubmit={handleSaveSubmit}
-                noValidate
-              >
-                <label
-                  htmlFor={saveInputId}
-                  className="excal-client-history__label"
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-3 px-4 pt-3 pb-5 max-[640px]:px-3 max-[640px]:pb-4">
+              {canManage ? (
+                <form
+                  className="flex min-w-0 flex-col gap-1.5 border-b border-border pb-3"
+                  onSubmit={handleSaveSubmit}
+                  noValidate
                 >
-                  Save version
-                </label>
-                <div className="excal-client-history__save-row">
-                  <input
-                    ref={saveInputRef}
-                    id={saveInputId}
-                    className="excal-client-history__input"
-                    type="text"
-                    placeholder="Name (optional)"
-                    value={saveName}
-                    onChange={(event) =>
-                      handleSaveNameChange(event.target.value)
-                    }
-                    disabled={busyAction === "save"}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    aria-invalid={saveNameError ? "true" : undefined}
-                    aria-describedby={`${saveHintId}${
-                      saveNameError ? ` ${saveNameErrorId}` : ""
-                    }`}
-                  />
-                  <button
-                    type="submit"
-                    className="excal-client-history__button excal-client-history__button--primary"
-                    disabled={
-                      busyAction === "save" || saveNameError !== null
-                    }
-                  >
-                    {busyAction === "save" ? "Saving…" : "Save version"}
-                  </button>
-                </div>
-                <p
-                  id={saveHintId}
-                  className="excal-client-history__hint"
-                >
-                  Optional name, up to {MAX_SNAPSHOT_NAME_LENGTH} characters.
-                  Named versions are kept until deleted.
-                </p>
-                {saveNameError ? (
-                  <p
-                    id={saveNameErrorId}
-                    className="excal-client-history__error"
-                    role="alert"
-                  >
-                    {saveNameError}
-                  </p>
-                ) : null}
-                {saveError ? (
-                  <p
-                    className="excal-client-history__error"
-                    role="alert"
-                  >
-                    {saveError}
-                  </p>
-                ) : null}
-                {saveStatus ? (
-                  <p
-                    className="excal-client-history__status"
-                    role="status"
-                  >
-                    {saveStatus}
-                  </p>
-                ) : null}
-              </form>
-            ) : null}
-
-            {!canManage ? (
-              <p className="excal-client-history__note">{VIEWER_HISTORY_NOTE}</p>
-            ) : null}
-
-            {actionStatus ? (
-              <p className="excal-client-history__status" role="status">
-                {actionStatus}
-              </p>
-            ) : null}
-
-            <section
-              className="excal-client-history__section"
-              aria-label="Saved versions"
-            >
-              <div className="excal-client-history__section-head">
-                <h3 className="excal-client-history__section-title">Versions</h3>
-                {listLoading && snapshots.length > 0 ? (
-                  <span
-                    className="excal-client-history__refreshing"
-                    role="status"
-                  >
-                    Refreshing…
-                  </span>
-                ) : null}
-              </div>
-
-              {listError ? (
-                <div className="excal-client-history__error-block">
-                  <p className="excal-client-history__error" role="alert">
-                    {listError}
-                  </p>
-                  <button
-                    ref={listRetryRef}
-                    type="button"
-                    className="excal-client-history__button"
-                    disabled={listLoading}
-                    onClick={() => {
-                      void handleRetryList();
-                    }}
-                  >
-                    {listLoading ? "Loading…" : "Try again"}
-                  </button>
-                </div>
-              ) : null}
-
-              {snapshots.length === 0 && listLoading ? (
-                <p className="excal-client-history__hint" role="status">
-                  Loading versions…
-                </p>
-              ) : null}
-
-              {snapshots.length === 0 && !listLoading && !listError ? (
-                <p className="excal-client-history__hint">
-                  No versions yet. Auto-save keeps recent versions while people
-                  edit.
-                </p>
-              ) : null}
-
-              {snapshots.length > 0 ? (
-                <div
-                  className="excal-client-history__groups"
-                  aria-busy={listLoading ? "true" : undefined}
-                >
-                  {groups.map((group) => (
-                    <div
-                      key={group.key}
-                      className="excal-client-history__group"
+                  <Label htmlFor={saveInputId} className="text-xs font-semibold">
+                    Save version
+                  </Label>
+                  <div className="flex min-w-0 flex-wrap items-stretch gap-2">
+                    <Input
+                      ref={saveInputRef}
+                      id={saveInputId}
+                      className="h-10 min-w-0 flex-1 basis-[150px]"
+                      type="text"
+                      placeholder="Name (optional)"
+                      value={saveName}
+                      onChange={(event) =>
+                        handleSaveNameChange(event.target.value)
+                      }
+                      disabled={busyAction === "save"}
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      aria-invalid={saveNameError ? "true" : undefined}
+                      aria-describedby={`${saveHintId}${
+                        saveNameError ? ` ${saveNameErrorId}` : ""
+                      }`}
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className="h-10 max-[640px]:h-11"
+                      disabled={
+                        busyAction === "save" || saveNameError !== null
+                      }
                     >
-                      <h4 className="excal-client-history__day">
-                        {group.label}
-                      </h4>
-                      <ul className="excal-client-history__list">
-                        {group.snapshots.map((snapshot) => {
-                          const selected = snapshot.id === selectedId;
-                          const pinned = isPinnedSnapshot(snapshot);
-                          const author = normalizeAuthor(
-                            snapshot.createdBy
-                          );
-                          return (
-                            <li
-                              key={snapshot.id}
-                              className="excal-client-history__entry"
-                            >
-                              <button
-                                type="button"
-                                className={`excal-client-history__item${
-                                  pinned
-                                    ? " excal-client-history__item--pinned"
-                                    : ""
-                                }${
-                                  selected
-                                    ? " excal-client-history__item--selected"
-                                    : ""
-                                }`}
-                                aria-pressed={selected}
-                                data-snapshot-id={snapshot.id}
-                                data-snapshot-kind={snapshot.kind}
-                                onClick={() => selectSnapshot(snapshot.id)}
-                              >
-                                <span className="excal-client-history__item-main">
-                                  <span className="excal-client-history__item-label">
-                                    {getSnapshotLabel(snapshot)}
-                                  </span>
-                                  {pinned ? (
-                                    <span className="excal-client-history__badge">
-                                      {snapshot.kind === "manual"
-                                        ? "Saved"
-                                        : "Named"}
-                                    </span>
-                                  ) : null}
-                                </span>
-                                <span className="excal-client-history__item-meta">
-                                  <time
-                                    dateTime={toDateTimeAttr(
-                                      snapshot.createdAt
-                                    )}
-                                    title={formatSnapshotAbsoluteTime(
-                                      snapshot.createdAt
-                                    )}
-                                  >
-                                    {formatSnapshotTime(snapshot.createdAt)}
-                                  </time>
-                                  {author ? (
-                                    <span>{` · ${author}`}</span>
-                                  ) : null}
-                                  <span>
-                                    {` · ${formatSnapshotElementCount(
-                                      snapshot.elementCount
-                                    )}`}
-                                  </span>
-                                </span>
-                              </button>
-
-                              {selected ? (
-                                <div
-                                  className="excal-client-history__preview"
-                                  role="region"
-                                  aria-label={`Preview of ${getSnapshotLabel(
-                                    snapshot
-                                  )}`}
-                                >
-                                  <SnapshotPreview
-                                    key={snapshot.id}
-                                    roomId={roomId}
-                                    snapshotId={snapshot.id}
-                                    getCredential={getCredential}
-                                  />
-
-                                  {actionError ? (
-                                    <p
-                                      className="excal-client-history__error"
-                                      role="alert"
-                                    >
-                                      {actionError}
-                                    </p>
-                                  ) : null}
-
-                                  {canManage ? (
-                                    <>
-                                      {!confirmingRestore &&
-                                      !confirmingDelete &&
-                                      !renaming ? (
-                                        <div className="excal-client-history__action-row">
-                                          <button
-                                            ref={restoreButtonRef}
-                                            type="button"
-                                            className="excal-client-history__button excal-client-history__button--primary"
-                                            disabled={isBusy}
-                                            onClick={() => {
-                                              resetActionState();
-                                              setConfirmingRestore(true);
-                                            }}
-                                          >
-                                            Restore this version
-                                          </button>
-                                          <button
-                                            ref={renameButtonRef}
-                                            type="button"
-                                            className="excal-client-history__button"
-                                            disabled={isBusy}
-                                            onClick={() => {
-                                              resetActionState();
-                                              setRenameDraft(
-                                                snapshot.name ?? ""
-                                              );
-                                              setRenaming(true);
-                                            }}
-                                          >
-                                            Rename
-                                          </button>
-                                          <button
-                                            ref={deleteButtonRef}
-                                            type="button"
-                                            className="excal-client-history__button excal-client-history__button--danger"
-                                            disabled={isBusy}
-                                            onClick={() => {
-                                              resetActionState();
-                                              setConfirmingDelete(true);
-                                            }}
-                                          >
-                                            Delete
-                                          </button>
-                                        </div>
-                                      ) : null}
-
-                                      {confirmingRestore ? (
-                                        <div className="excal-client-history__confirm">
-                                          <p className="excal-client-history__confirm-text">
-                                            {RESTORE_CONFIRM_TEXT}
-                                          </p>
-                                          <div className="excal-client-history__action-row">
-                                            <button
-                                              ref={restoreConfirmRef}
-                                              type="button"
-                                              className="excal-client-history__button excal-client-history__button--primary"
-                                              disabled={isBusy}
-                                              onClick={() => {
-                                                void handleRestore(snapshot.id);
-                                              }}
-                                            >
-                                              {busyAction === "restore"
-                                                ? "Restoring…"
-                                                : "Restore version"}
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="excal-client-history__button"
-                                              disabled={isBusy}
-                                              onClick={() => {
-                                                setConfirmingRestore(false);
-                                                requestFocus({
-                                                  kind: "restore-button",
-                                                });
-                                              }}
-                                            >
-                                              Cancel
-                                            </button>
-                                          </div>
-                                        </div>
-                                      ) : null}
-
-                                      {confirmingDelete ? (
-                                        <div className="excal-client-history__confirm">
-                                          <p className="excal-client-history__confirm-text">
-                                            {DELETE_CONFIRM_TEXT}
-                                          </p>
-                                          <div className="excal-client-history__action-row">
-                                            <button
-                                              ref={deleteConfirmRef}
-                                              type="button"
-                                              className="excal-client-history__button excal-client-history__button--danger"
-                                              disabled={isBusy}
-                                              onClick={() => {
-                                                void handleDelete(snapshot.id);
-                                              }}
-                                            >
-                                              {busyAction === "delete"
-                                                ? "Deleting…"
-                                                : "Delete version"}
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="excal-client-history__button"
-                                              disabled={isBusy}
-                                              onClick={() => {
-                                                setConfirmingDelete(false);
-                                                requestFocus({
-                                                  kind: "delete-button",
-                                                });
-                                              }}
-                                            >
-                                              Cancel
-                                            </button>
-                                          </div>
-                                        </div>
-                                      ) : null}
-
-                                      {renaming ? (
-                                        <form
-                                          className="excal-client-history__rename"
-                                          onSubmit={handleRenameSubmit}
-                                          noValidate
-                                        >
-                                          <label
-                                            htmlFor={renameInputId}
-                                            className="excal-client-history__label"
-                                          >
-                                            Rename version
-                                          </label>
-                                          <input
-                                            ref={renameInputRef}
-                                            id={renameInputId}
-                                            className="excal-client-history__input"
-                                            type="text"
-                                            value={renameDraft}
-                                            onChange={(event) => {
-                                              const value =
-                                                event.target.value;
-                                              setRenameDraft(value);
-                                              setRenameApiError(null);
-                                              const validation =
-                                                validateSnapshotNameInput(
-                                                  value
-                                                );
-                                              setRenameNameError(
-                                                validation.ok
-                                                  ? null
-                                                  : validation.error
-                                              );
-                                            }}
-                                            disabled={busyAction === "rename"}
-                                            autoComplete="off"
-                                            autoCapitalize="none"
-                                            autoCorrect="off"
-                                            spellCheck={false}
-                                            aria-invalid={
-                                              renameNameError
-                                                ? "true"
-                                                : undefined
-                                            }
-                                            aria-describedby={`${renameHintId}${
-                                              renameNameError
-                                                ? ` ${renameNameErrorId}`
-                                                : ""
-                                            }`}
-                                          />
-                                          <p
-                                            id={renameHintId}
-                                            className="excal-client-history__hint"
-                                          >
-                                            Leave empty to remove the name.
-                                          </p>
-                                          {renameNameError ? (
-                                            <p
-                                              id={renameNameErrorId}
-                                              className="excal-client-history__error"
-                                              role="alert"
-                                            >
-                                              {renameNameError}
-                                            </p>
-                                          ) : null}
-                                          {renameApiError ? (
-                                            <p
-                                              className="excal-client-history__error"
-                                              role="alert"
-                                            >
-                                              {renameApiError}
-                                            </p>
-                                          ) : null}
-                                          <div className="excal-client-history__action-row">
-                                            <button
-                                              type="submit"
-                                              className="excal-client-history__button excal-client-history__button--primary"
-                                              disabled={
-                                                busyAction === "rename" ||
-                                                renameNameError !== null
-                                              }
-                                            >
-                                              {busyAction === "rename"
-                                                ? "Saving…"
-                                                : "Save name"}
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="excal-client-history__button"
-                                              disabled={busyAction === "rename"}
-                                              onClick={cancelRename}
-                                            >
-                                              Cancel
-                                            </button>
-                                          </div>
-                                        </form>
-                                      ) : null}
-                                    </>
-                                  ) : null}
-                                </div>
-                              ) : null}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
+                      {busyAction === "save" ? "Saving…" : "Save version"}
+                    </Button>
+                  </div>
+                  <p
+                    id={saveHintId}
+                    className="text-xs leading-relaxed text-muted-foreground wrap-anywhere"
+                  >
+                    Optional name, up to {MAX_SNAPSHOT_NAME_LENGTH} characters.
+                    Named versions are kept until deleted.
+                  </p>
+                  {saveNameError ? (
+                    <p
+                      id={saveNameErrorId}
+                      className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                      role="alert"
+                    >
+                      {saveNameError}
+                    </p>
+                  ) : null}
+                  {saveError ? (
+                    <p
+                      className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                      role="alert"
+                    >
+                      {saveError}
+                    </p>
+                  ) : null}
+                  {saveStatus ? (
+                    <p
+                      className="text-xs leading-relaxed font-medium text-emerald-600 wrap-anywhere dark:text-emerald-400"
+                      role="status"
+                    >
+                      {saveStatus}
+                    </p>
+                  ) : null}
+                </form>
               ) : null}
-            </section>
-          </div>
-        </div>
+
+              {!canManage ? (
+                <p className="rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs leading-relaxed text-foreground/90 wrap-anywhere">
+                  {VIEWER_HISTORY_NOTE}
+                </p>
+              ) : null}
+
+              {actionStatus ? (
+                <p
+                  className="text-xs leading-relaxed font-medium text-emerald-600 wrap-anywhere dark:text-emerald-400"
+                  role="status"
+                >
+                  {actionStatus}
+                </p>
+              ) : null}
+
+              <section
+                className="flex min-w-0 flex-col gap-2"
+                aria-label="Saved versions"
+              >
+                <div className="flex items-baseline justify-between gap-2">
+                  <h3 className="text-[13px] leading-tight font-semibold">
+                    Versions
+                  </h3>
+                  {listLoading && snapshots.length > 0 ? (
+                    <span
+                      className="text-[11px] leading-snug text-muted-foreground"
+                      role="status"
+                    >
+                      Refreshing…
+                    </span>
+                  ) : null}
+                </div>
+
+                {listError ? (
+                  <div className="flex flex-col items-start gap-2">
+                    <p
+                      className="w-full rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                      role="alert"
+                    >
+                      {listError}
+                    </p>
+                    <Button
+                      ref={listRetryRef}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="max-[640px]:h-10"
+                      disabled={listLoading}
+                      onClick={() => {
+                        void handleRetryList();
+                      }}
+                    >
+                      {listLoading ? "Loading…" : "Try again"}
+                    </Button>
+                  </div>
+                ) : null}
+
+                {snapshots.length === 0 && listLoading ? (
+                  <p
+                    className="text-xs leading-relaxed text-muted-foreground wrap-anywhere"
+                    role="status"
+                  >
+                    Loading versions…
+                  </p>
+                ) : null}
+
+                {snapshots.length === 0 && !listLoading && !listError ? (
+                  <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+                    No versions yet. Auto-save keeps recent versions while
+                    people edit.
+                  </p>
+                ) : null}
+
+                {snapshots.length > 0 ? (
+                  <div
+                    className="flex min-w-0 flex-col gap-3"
+                    aria-busy={listLoading ? "true" : undefined}
+                  >
+                    {groups.map((group) => (
+                      <div key={group.key} className="flex min-w-0 flex-col gap-1.5">
+                        <h4 className="text-[11px] leading-tight font-semibold tracking-wide text-muted-foreground uppercase">
+                          {group.label}
+                        </h4>
+                        <ul className="flex flex-col gap-1.5">
+                          {group.snapshots.map((snapshot) => {
+                            const selected = snapshot.id === selectedId;
+                            const pinned = isPinnedSnapshot(snapshot);
+                            const author = normalizeAuthor(
+                              snapshot.createdBy
+                            );
+                            return (
+                              <li key={snapshot.id} className="flex min-w-0 flex-col">
+                                <button
+                                  type="button"
+                                  className={cn(
+                                    "flex w-full min-w-0 flex-col items-start gap-1 rounded-lg border p-2.5 text-left text-xs leading-snug text-foreground transition-colors hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+                                    pinned
+                                      ? "border-blue-500/40 bg-blue-500/10 dark:border-blue-400/30 dark:bg-blue-400/10"
+                                      : "border-border bg-card",
+                                    selected && "border-ring ring-2 ring-ring/30"
+                                  )}
+                                  aria-pressed={selected}
+                                  data-snapshot-id={snapshot.id}
+                                  data-snapshot-kind={snapshot.kind}
+                                  onClick={() => selectSnapshot(snapshot.id)}
+                                >
+                                  <span className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
+                                    <span className="text-[12.5px] font-semibold wrap-anywhere">
+                                      {getSnapshotLabel(snapshot)}
+                                    </span>
+                                    {pinned ? (
+                                      <Badge
+                                        variant="secondary"
+                                        className="h-4 px-1.5 text-[10px] leading-none font-semibold"
+                                      >
+                                        {snapshot.kind === "manual"
+                                          ? "Saved"
+                                          : "Named"}
+                                      </Badge>
+                                    ) : null}
+                                  </span>
+                                  <span className="flex min-w-0 flex-wrap text-[11.5px] leading-snug text-muted-foreground wrap-anywhere">
+                                    <time
+                                      dateTime={toDateTimeAttr(
+                                        snapshot.createdAt
+                                      )}
+                                      title={formatSnapshotAbsoluteTime(
+                                        snapshot.createdAt
+                                      )}
+                                    >
+                                      {formatSnapshotTime(snapshot.createdAt)}
+                                    </time>
+                                    {author ? (
+                                      <span>{` · ${author}`}</span>
+                                    ) : null}
+                                    <span>
+                                      {` · ${formatSnapshotElementCount(
+                                        snapshot.elementCount
+                                      )}`}
+                                    </span>
+                                  </span>
+                                </button>
+
+                                {selected ? (
+                                  <div
+                                    className="mt-1.5 flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-muted/30 p-2.5"
+                                    role="region"
+                                    aria-label={`Preview of ${getSnapshotLabel(
+                                      snapshot
+                                    )}`}
+                                  >
+                                    <SnapshotPreview
+                                      key={snapshot.id}
+                                      roomId={roomId}
+                                      snapshotId={snapshot.id}
+                                      getCredential={getCredential}
+                                    />
+
+                                    {actionError ? (
+                                      <p
+                                        className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                                        role="alert"
+                                      >
+                                        {actionError}
+                                      </p>
+                                    ) : null}
+
+                                    {canManage ? (
+                                      <>
+                                        <AlertDialog
+                                          open={confirmingRestore}
+                                          onOpenChange={(nextOpen) => {
+                                            if (
+                                              !nextOpen &&
+                                              busyActionRef.current === null
+                                            ) {
+                                              setConfirmingRestore(false);
+                                              requestFocus({
+                                                kind: "restore-button",
+                                              });
+                                            }
+                                          }}
+                                        >
+                                          <AlertDialogContent>
+                                            <AlertDialogHeader>
+                                              <AlertDialogTitle>
+                                                Restore this version?
+                                              </AlertDialogTitle>
+                                              <AlertDialogDescription>
+                                                {RESTORE_CONFIRM_TEXT}
+                                              </AlertDialogDescription>
+                                            </AlertDialogHeader>
+                                            <AlertDialogFooter>
+                                              <AlertDialogCancel
+                                                disabled={isBusy}
+                                                className="max-[640px]:h-10"
+                                              >
+                                                Cancel
+                                              </AlertDialogCancel>
+                                              <AlertDialogAction
+                                                data-confirm-restore="true"
+                                                disabled={isBusy}
+                                                className="max-[640px]:h-10"
+                                                onClick={(event) => {
+                                                  event.preventDefault();
+                                                  void handleRestore(
+                                                    snapshot.id
+                                                  );
+                                                }}
+                                              >
+                                                {busyAction === "restore"
+                                                  ? "Restoring…"
+                                                  : "Restore version"}
+                                              </AlertDialogAction>
+                                            </AlertDialogFooter>
+                                          </AlertDialogContent>
+                                        </AlertDialog>
+
+                                        <AlertDialog
+                                          open={confirmingDelete}
+                                          onOpenChange={(nextOpen) => {
+                                            if (
+                                              !nextOpen &&
+                                              busyActionRef.current === null
+                                            ) {
+                                              setConfirmingDelete(false);
+                                              requestFocus({
+                                                kind: "delete-button",
+                                              });
+                                            }
+                                          }}
+                                        >
+                                          <AlertDialogContent>
+                                            <AlertDialogHeader>
+                                              <AlertDialogTitle>
+                                                Delete this version?
+                                              </AlertDialogTitle>
+                                              <AlertDialogDescription>
+                                                {DELETE_CONFIRM_TEXT}
+                                              </AlertDialogDescription>
+                                            </AlertDialogHeader>
+                                            <AlertDialogFooter>
+                                              <AlertDialogCancel
+                                                disabled={isBusy}
+                                                className="max-[640px]:h-10"
+                                              >
+                                                Cancel
+                                              </AlertDialogCancel>
+                                              <AlertDialogAction
+                                                data-confirm-delete="true"
+                                                variant="destructive"
+                                                disabled={isBusy}
+                                                className="max-[640px]:h-10"
+                                                onClick={(event) => {
+                                                  event.preventDefault();
+                                                  void handleDelete(
+                                                    snapshot.id
+                                                  );
+                                                }}
+                                              >
+                                                {busyAction === "delete"
+                                                  ? "Deleting…"
+                                                  : "Delete version"}
+                                              </AlertDialogAction>
+                                            </AlertDialogFooter>
+                                          </AlertDialogContent>
+                                        </AlertDialog>
+
+                                        {!confirmingRestore &&
+                                        !confirmingDelete &&
+                                        !renaming ? (
+                                          <div className="flex flex-wrap gap-2">
+                                            <Button
+                                              ref={restoreButtonRef}
+                                              type="button"
+                                              size="sm"
+                                              className="max-[640px]:h-10"
+                                              disabled={isBusy}
+                                              onClick={() => {
+                                                resetActionState();
+                                                setConfirmingRestore(true);
+                                              }}
+                                            >
+                                              <RotateCcw
+                                                className="size-3.5"
+                                                aria-hidden="true"
+                                              />
+                                              Restore this version
+                                            </Button>
+                                            <Button
+                                              ref={renameButtonRef}
+                                              type="button"
+                                              variant="outline"
+                                              size="sm"
+                                              className="max-[640px]:h-10"
+                                              disabled={isBusy}
+                                              onClick={() => {
+                                                resetActionState();
+                                                setRenameDraft(
+                                                  snapshot.name ?? ""
+                                                );
+                                                setRenaming(true);
+                                              }}
+                                            >
+                                              <Pencil
+                                                className="size-3.5"
+                                                aria-hidden="true"
+                                              />
+                                              Rename
+                                            </Button>
+                                            <Button
+                                              ref={deleteButtonRef}
+                                              type="button"
+                                              variant="destructive"
+                                              size="sm"
+                                              className="max-[640px]:h-10"
+                                              disabled={isBusy}
+                                              onClick={() => {
+                                                resetActionState();
+                                                setConfirmingDelete(true);
+                                              }}
+                                            >
+                                              <Trash2
+                                                className="size-3.5"
+                                                aria-hidden="true"
+                                              />
+                                              Delete
+                                            </Button>
+                                          </div>
+                                        ) : null}
+
+                                        {renaming ? (
+                                          <form
+                                            className="flex min-w-0 flex-col gap-1.5"
+                                            onSubmit={handleRenameSubmit}
+                                            noValidate
+                                          >
+                                            <Label
+                                              htmlFor={renameInputId}
+                                              className="text-xs font-semibold"
+                                            >
+                                              Rename version
+                                            </Label>
+                                            <Input
+                                              ref={renameInputRef}
+                                              id={renameInputId}
+                                              className="h-10"
+                                              type="text"
+                                              value={renameDraft}
+                                              onChange={(event) => {
+                                                const value =
+                                                  event.target.value;
+                                                setRenameDraft(value);
+                                                setRenameApiError(null);
+                                                const validation =
+                                                  validateSnapshotNameInput(
+                                                    value
+                                                  );
+                                                setRenameNameError(
+                                                  validation.ok
+                                                    ? null
+                                                    : validation.error
+                                                );
+                                              }}
+                                              disabled={busyAction === "rename"}
+                                              autoComplete="off"
+                                              autoCapitalize="none"
+                                              autoCorrect="off"
+                                              spellCheck={false}
+                                              aria-invalid={
+                                                renameNameError
+                                                  ? "true"
+                                                  : undefined
+                                              }
+                                              aria-describedby={`${renameHintId}${
+                                                renameNameError
+                                                  ? ` ${renameNameErrorId}`
+                                                  : ""
+                                              }`}
+                                            />
+                                            <p
+                                              id={renameHintId}
+                                              className="text-xs leading-relaxed text-muted-foreground wrap-anywhere"
+                                            >
+                                              Leave empty to remove the name.
+                                            </p>
+                                            {renameNameError ? (
+                                              <p
+                                                id={renameNameErrorId}
+                                                className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                                                role="alert"
+                                              >
+                                                {renameNameError}
+                                              </p>
+                                            ) : null}
+                                            {renameApiError ? (
+                                              <p
+                                                className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                                                role="alert"
+                                              >
+                                                {renameApiError}
+                                              </p>
+                                            ) : null}
+                                            <div className="flex flex-wrap gap-2">
+                                              <Button
+                                                type="submit"
+                                                size="sm"
+                                                className="max-[640px]:h-10"
+                                                disabled={
+                                                  busyAction === "rename" ||
+                                                  renameNameError !== null
+                                                }
+                                              >
+                                                {busyAction === "rename"
+                                                  ? "Saving…"
+                                                  : "Save name"}
+                                              </Button>
+                                              <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                className="max-[640px]:h-10"
+                                                disabled={busyAction === "rename"}
+                                                onClick={cancelRename}
+                                              >
+                                                Cancel
+                                              </Button>
+                                            </div>
+                                          </form>
+                                        ) : null}
+                                      </>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </section>
+            </div>
+          </ScrollArea>
+        </SidePanel>
       ) : null}
     </div>
   );

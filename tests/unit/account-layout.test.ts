@@ -1,135 +1,146 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
-const css = readFileSync(
-  new URL("../../src/react-app/components/account.css", import.meta.url),
-  "utf8"
-);
-
-const ruleBody = (selector: string, source = css): string => {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = source.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
-  return match?.[1] ?? "";
-};
-
-const blockAfter = (marker: string): string => {
-  const start = css.indexOf(marker);
-  if (start === -1) {
-    return "";
-  }
-  const open = css.indexOf("{", start);
-  let depth = 0;
-  for (let index = open; index < css.length; index += 1) {
-    if (css[index] === "{") {
-      depth += 1;
-    } else if (css[index] === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return css.slice(open + 1, index);
-      }
-    }
-  }
-  return "";
-};
+const readSource = (relativePath: string): string =>
+  readFileSync(new URL(`../../src/react-app/${relativePath}`, import.meta.url), "utf8");
 
 describe("account and dashboard layout", () => {
-  test("account menu is accessible, truncated, and opens a bounded popover", () => {
-    const button = ruleBody(".account-menu__button");
-    expect(button).toContain("min-height: 36px");
-    expect(button).toContain("max-width: 230px");
-    expect(button).toContain("cursor: pointer");
-    expect(button).toContain("touch-action: manipulation");
-    expect(ruleBody(".account-menu__button:focus-visible")).toContain("outline");
+  test("account menu is accessible, truncated, and opens a bounded shadcn popover", () => {
+    const source = readSource("components/AccountMenu.tsx");
+    expect(source).toContain('from "@/components/ui/popover"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain("<PopoverTrigger asChild>");
+    expect(source).toContain("<PopoverContent");
+    expect(source).toContain('aria-label={`Account menu for ${user.email}`}');
+    expect(source).toContain("title={user.email}");
+    expect(source).toContain("max-w-[230px]");
+    expect(source).toContain("rounded-full");
+    expect(source).toContain("min-w-0 truncate");
 
-    const name = ruleBody(".account-menu__name");
-    expect(name).toContain("overflow: hidden");
-    expect(name).toContain("text-overflow: ellipsis");
-    expect(name).toContain("white-space: nowrap");
-
-    const popover = ruleBody(".account-menu__popover");
-    expect(popover).toContain("position: absolute");
-    expect(popover).toContain("width: 250px");
-    expect(popover).toContain("max-width: calc(100vw - 28px)");
-    expect(popover).toContain("z-index: 40");
-
-    const email = ruleBody(".account-menu__email");
-    expect(email).toContain("overflow-wrap: anywhere");
-
-    const item = ruleBody(".account-menu__item");
-    expect(item).toContain("min-height: 38px");
-    expect(ruleBody(".account-menu__item:focus-visible")).toContain("outline");
+    expect(source).toContain('role="dialog"');
+    expect(source).toContain('aria-label="Account"');
+    expect(source).toContain("aria-describedby={identityId}");
+    expect(source).toContain("max-w-[calc(100vw-1.75rem)]");
+    expect(source).toContain("motion-reduce:animate-none");
+    expect(source).toContain("wrap-anywhere text-xs text-muted-foreground");
+    expect(source).toContain("h-9 w-full justify-start gap-2 px-2.5");
+    expect(source).toContain("disabled={signingOut}");
+    expect(source).toContain('role="alert"');
+    expect(source).not.toContain("account-menu__");
+    expect(source).not.toContain("home.css");
+    expect(source).not.toContain("account.css");
   });
 
   test("sign-in card and form controls are touch-friendly", () => {
-    expect(ruleBody(".account-auth-shell")).toContain("max-width: 460px");
-    expect(ruleBody(".account-auth-card")).toContain("display: flex");
-    expect(ruleBody(".account-auth-title")).toContain("clamp(");
-    expect(ruleBody(".account-button--block")).toContain("width: 100%");
-    expect(ruleBody(".account-actions-row")).toContain("flex-wrap: wrap");
-    expect(ruleBody(".account-devlink a")).toContain("overflow-wrap: anywhere");
-    expect(ruleBody("a.home-button")).toContain("text-decoration: none");
-    const googleButton = ruleBody(".account-google-button");
-    expect(googleButton).toContain("min-height: 50px");
-    expect(googleButton).toContain("background: var(--home-surface)");
-    expect(googleButton).toContain("color: var(--home-text)");
-    expect(ruleBody(".account-google-mark")).toContain("width: 20px");
-    const divider = ruleBody(".account-auth-divider");
-    expect(divider).toContain("display: flex");
-    expect(ruleBody(".account-auth-divider::before,\n.account-auth-divider::after")).toContain(
-      "background: var(--home-border)"
-    );
+    const source = readSource("components/LoginPage.tsx");
+    expect(source).toContain('from "@/components/ui/card"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain('from "@/components/ui/input"');
+    expect(source).toContain('from "@/components/ui/label"');
+    expect(source).toContain('from "@/components/ui/alert"');
+    expect(source).toContain("max-w-md");
+    expect(source).toContain('id="login-disabled-title"');
+    expect(source).toContain('id="login-sent-title"');
+    expect(source).toContain('id="login-unconfigured-title"');
+    expect(source).toContain('id="login-title"');
+    expect(source).toContain('aria-label="Checking your session"');
+    expect(source).toContain('aria-label="Redirecting"');
+    expect(source).toContain('role="status"');
+    expect(source).toContain('role="alert"');
+    expect(source).toContain("h-12 w-full gap-2.5 text-base font-semibold");
+    expect(source).toContain("size-5 shrink-0");
+    expect(source).toContain("h-11 text-base md:text-sm");
+    expect(source).toContain("mt-2 h-11 w-full");
+    expect(source).toContain('role="separator"');
+    expect(source).toContain('aria-label="or"');
+    expect(source).toContain("wrap-anywhere");
+    expect(source).toContain("Check your email — we sent a sign-in link to");
+    expect(source).toContain("The link expires in 15 minutes and can only be used once.");
+    expect(source).not.toContain("home-button");
+    expect(source).not.toContain("account-google");
+    expect(source).not.toContain("home.css");
+    expect(source).not.toContain("account.css");
   });
 
   test("dashboard rooms wrap actions, truncate names, and fit 375px", () => {
-    expect(ruleBody(".dashboard-shell")).toContain("max-width: 860px");
-    const room = ruleBody(".dashboard-room");
-    expect(room).toContain("border-radius: 16px");
-    expect(room).toContain("display: flex");
-    const main = ruleBody(".dashboard-room__main");
-    expect(main).toContain("min-width: 0");
-    const open = ruleBody(".dashboard-room__open");
-    expect(open).toContain("min-width: 0");
-    const name = ruleBody(".dashboard-room__name");
-    expect(name).toContain("overflow: hidden");
-    expect(name).toContain("text-overflow: ellipsis");
-    expect(name).toContain("white-space: nowrap");
-    const actions = ruleBody(".dashboard-room__actions");
-    expect(actions).toContain("flex-wrap: wrap");
-    const action = ruleBody(".dashboard-action");
-    expect(action).toContain("min-height: 36px");
-    expect(action).toContain("touch-action: manipulation");
-    expect(ruleBody(".dashboard-action:focus-visible")).toContain("outline");
-    expect(ruleBody(".dashboard-copy-url")).toContain("overflow-wrap: anywhere");
-    expect(ruleBody(".dashboard-confirm")).toContain("flex-direction: column");
-    expect(ruleBody(".dashboard-confirm__actions")).toContain("flex-wrap: wrap");
-    expect(ruleBody(".dashboard-error__text")).toContain("overflow-wrap: anywhere");
-
-    const narrow = blockAfter("@media (max-width: 560px)");
-    expect(narrow).toContain(".dashboard-new-row");
-    expect(ruleBody(".dashboard-new-row", narrow)).toContain("flex-direction: column");
-    expect(ruleBody(".dashboard-action", narrow)).toContain("flex: 1 1 auto");
-    expect(ruleBody(".home-topbar", narrow)).toContain("flex-wrap: wrap");
-    expect(ruleBody(".account-menu__name", narrow)).toContain("max-width: 96px");
-    expect(narrow).toContain(".home-topbar,\n  .dashboard-topbar {\n    position: relative;");
-    expect(ruleBody(".account-menu", narrow)).toContain("position: static");
-    expect(ruleBody(".account-menu__popover", narrow)).toContain(
-      "width: min(250px, calc(100vw - 28px))"
-    );
+    const source = readSource("components/DashboardPage.tsx");
+    expect(source).toContain('from "@/components/ui/card"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain('from "@/components/ui/input"');
+    expect(source).toContain('from "@/components/ui/badge"');
+    expect(source).toContain('from "@/components/ui/skeleton"');
+    expect(source).toContain("max-w-[860px]");
+    expect(source).toContain("rounded-2xl border bg-muted/30");
+    expect(source).toContain("flex flex-wrap items-center gap-2");
+    expect(source).toContain("min-w-0 truncate transition-colors");
+    expect(source).toContain("h-9 flex-1 gap-1.5 sm:flex-none");
+    expect(source).toContain("flex flex-col gap-3 sm:flex-row sm:items-end");
+    expect(source).toContain("flex min-w-0 flex-1 flex-col gap-2");
+    expect(source).toContain("wrap-anywhere");
+    expect(source).toContain("flex flex-col gap-2.5 rounded-xl border border-destructive/30");
+    expect(source).toContain("flex flex-wrap gap-2");
+    expect(source).toContain("block rounded-lg border bg-background px-2.5 py-2 font-mono text-xs wrap-anywhere select-all");
+    expect(source).toContain("aria-label={`Open ${label}`}");
+    expect(source).toContain("aria-label={`Open ${label} in room`}");
+    expect(source).toContain("aria-label={`Copy link for ${label}`}");
+    expect(source).toContain("aria-label={`Remove ${label} from dashboard`}");
+    expect(source).toContain("aria-label={`Confirm remove ${label}`}");
+    expect(source).toContain("aria-label={`Remove ${label} from your dashboard`}");
+    expect(source).toContain("Also release ownership (the room becomes unowned)");
+    expect(source).toContain("confirmRef.current?.focus()");
+    expect(source).toContain('if (event.key === "Escape")');
+    expect(source).toContain("No rooms match “{searchQuery.trim()}”.");
+    expect(source).toContain('role="status"');
+    expect(source).toContain('role="alert"');
+    expect(source).not.toContain("dashboard-room__");
+    expect(source).not.toContain("home.css");
+    expect(source).not.toContain("account.css");
   });
 
   test("dashboard skeleton and popover respect reduced motion", () => {
-    expect(ruleBody(".dashboard-skeleton__row")).toContain("animation:");
-    const reduced = blockAfter("@media (prefers-reduced-motion: reduce)");
-    expect(reduced).toContain(".account-menu__popover");
-    expect(reduced).toContain(".dashboard-skeleton__row");
-    expect(reduced).toContain("animation: none");
+    const dashboard = readSource("components/DashboardPage.tsx");
+    expect(dashboard).toContain('from "@/components/ui/skeleton"');
+    expect(dashboard).toContain("motion-reduce:animate-none");
+    expect(dashboard).not.toContain("dashboard-skeleton-shimmer");
+
+    const accountMenu = readSource("components/AccountMenu.tsx");
+    expect(accountMenu).toContain("motion-reduce:animate-none");
   });
 
-  test("dark mode tokens override light defaults", () => {
-    const dark = blockAfter("@media (prefers-color-scheme: dark)");
-    expect(dark).toContain("--account-warn-soft");
-    expect(dark).toContain("--account-skeleton-a");
-    expect(css).toContain("var(--home-surface)");
-    expect(css).toContain("var(--home-text)");
+  test("dark mode and theme tokens come from the shadcn stylesheet", () => {
+    const css = readSource("index.css");
+    const dark = css.slice(css.indexOf(".dark {"));
+    expect(dark).toContain("--background:");
+    expect(dark).toContain("--foreground:");
+    expect(dark).toContain("--destructive:");
+    expect(css).toContain("@theme inline");
+
+    const themeContext = readSource("theme-context.ts");
+    expect(themeContext).toContain('export type Theme = "light" | "dark"');
+    expect(themeContext).toContain("export const useTheme");
+
+    for (const page of [
+      "components/HomePage.tsx",
+      "components/LoginPage.tsx",
+      "components/DashboardPage.tsx",
+    ]) {
+      const source = readSource(page);
+      expect(source).toContain("from-muted/50 via-background to-background");
+      expect(source).toContain("text-muted-foreground");
+      expect(source).not.toContain("home-page");
+    }
+  });
+
+  test("legacy page stylesheets are deleted and no component imports them", () => {
+    expect(
+      existsSync(
+        new URL("../../src/react-app/components/home.css", import.meta.url)
+      )
+    ).toBe(false);
+    expect(
+      existsSync(
+        new URL("../../src/react-app/components/account.css", import.meta.url)
+      )
+    ).toBe(false);
   });
 });

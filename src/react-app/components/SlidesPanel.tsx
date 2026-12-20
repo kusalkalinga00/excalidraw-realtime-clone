@@ -18,6 +18,33 @@ import type {
   ExcalidrawMagicFrameElement,
 } from "@excalidraw/excalidraw/element/types";
 import {
+  GripVertical,
+  Plus,
+  Play,
+  Presentation,
+} from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+import { useTheme } from "@/theme-context";
+import {
   createSlideFrameRect,
   getOrderedSlides,
   reorderSlides,
@@ -25,7 +52,7 @@ import {
   type SlideFrame,
 } from "../slides";
 import PdfExportControl from "./PdfExportControl";
-import "./client-feedback.css";
+import SidePanel from "./SidePanel";
 
 export interface SlidesPanelProps {
   excalidrawAPI: ExcalidrawImperativeAPI | null;
@@ -71,34 +98,6 @@ const isCompactViewport = (): boolean => {
   } catch {
     return false;
   }
-};
-
-const usePrefersDarkMode = (): boolean => {
-  const [dark, setDark] = useState<boolean>(() => {
-    try {
-      return (
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-color-scheme: dark)").matches
-      );
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    let media: MediaQueryList;
-    try {
-      media = window.matchMedia("(prefers-color-scheme: dark)");
-    } catch {
-      return;
-    }
-    const update = () => setDark(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-
-  return dark;
 };
 
 const readSceneElements = (
@@ -224,26 +223,6 @@ const createSlideFrameElement = (
   } as FrameElement;
 };
 
-const SlidesIcon = () => (
-  <svg
-    className="excal-client-slides__icon"
-    width="13"
-    height="13"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.6"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <rect x="2" y="3" width="12" height="8.5" rx="1.5" />
-    <path d="M5.5 14h5M8 11.5V14" />
-    <path d="M7 5.5l2.5 1.5L7 8.5z" fill="currentColor" stroke="none" />
-  </svg>
-);
-
 interface SlideThumbnailProps {
   slide: SlideFrame;
   frame: FrameElement;
@@ -361,7 +340,7 @@ const SlideThumbnail = ({
   return (
     <div
       ref={holderRef}
-      className="excal-client-slides__thumb"
+      className="flex aspect-video w-full items-center justify-center overflow-hidden bg-white [&_svg]:block [&_svg]:size-full data-[thumbnail-state=error]:bg-destructive/10"
       data-slide-thumbnail={slide.id}
       data-thumbnail-state={state}
       aria-hidden="true"
@@ -424,7 +403,7 @@ const SlidesPanel = ({
   onSceneChanged,
   onStartPresenting,
 }: SlidesPanelProps) => {
-  const dark = usePrefersDarkMode();
+  const dark = useTheme() === "dark";
   const baseId = useId();
   const dialogId = `${baseId}-slides-dialog`;
   const titleId = `${baseId}-slides-title`;
@@ -450,7 +429,6 @@ const SlidesPanel = ({
   const chipRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
-  const deleteConfirmRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   const renamingSlideIdRef = useRef(renamingSlideId);
@@ -556,7 +534,7 @@ const SlidesPanel = ({
       setRenameDraft("");
       setRenameError(null);
       if (targetId) {
-        focusSlideButton(targetId, ".excal-client-slides__action--rename");
+        focusSlideButton(targetId, '[data-slide-action="rename"]');
       }
     },
     [focusSlideButton]
@@ -567,7 +545,7 @@ const SlidesPanel = ({
       const targetId = slideId ?? confirmingDeleteIdRef.current;
       setConfirmingDeleteId(null);
       if (targetId) {
-        focusSlideButton(targetId, ".excal-client-slides__action--delete");
+        focusSlideButton(targetId, '[data-slide-action="delete"]');
       }
     },
     [focusSlideButton]
@@ -594,9 +572,10 @@ const SlidesPanel = ({
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      // The PDF export dialog is a modal above the panel; let its own
-      // Escape/Tab handling run without closing the panel underneath.
-      if (exportDialogOpen) {
+      // The PDF export dialog and delete confirmation are modals above the
+      // panel; let their own Escape/Tab handling run without closing the
+      // panel underneath.
+      if (exportDialogOpen || confirmingDeleteIdRef.current !== null) {
         return;
       }
       if (event.key === "Escape") {
@@ -605,10 +584,6 @@ const SlidesPanel = ({
         event.stopImmediatePropagation();
         if (renamingSlideIdRef.current !== null) {
           cancelRename();
-          return;
-        }
-        if (confirmingDeleteIdRef.current !== null) {
-          cancelDelete();
           return;
         }
         closePanel(true);
@@ -620,7 +595,7 @@ const SlidesPanel = ({
       trapTabKey(event, dialogRef.current);
     };
     const handlePointerDown = (event: PointerEvent) => {
-      if (exportDialogOpen) {
+      if (exportDialogOpen || confirmingDeleteIdRef.current !== null) {
         return;
       }
       const container = containerRef.current;
@@ -669,7 +644,9 @@ const SlidesPanel = ({
       return;
     }
     const frame = requestAnimationFrame(() => {
-      deleteConfirmRef.current?.focus();
+      document
+        .querySelector<HTMLElement>('[data-confirm-slide-delete="true"]')
+        ?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [open, confirmingDeleteId]);
@@ -766,8 +743,8 @@ const SlidesPanel = ({
     focusSlideButton(
       slide.id,
       direction === -1
-        ? ".excal-client-slides__action--move-up"
-        : ".excal-client-slides__action--move-down"
+        ? '[data-slide-action="move-up"]'
+        : '[data-slide-action="move-down"]'
     );
   };
 
@@ -814,7 +791,7 @@ const SlidesPanel = ({
           { fitToViewport: true, viewportZoomFactor: 0.9, animate: true }
         );
       }
-      focusSlideButton(frame.id, ".excal-client-slides__select");
+      focusSlideButton(frame.id, "[data-slide-select]");
     });
   };
 
@@ -863,7 +840,7 @@ const SlidesPanel = ({
     setRenamingSlideId(null);
     setRenameDraft("");
     setRenameError(null);
-    focusSlideButton(slideId, ".excal-client-slides__action--rename");
+    focusSlideButton(slideId, '[data-slide-action="rename"]');
   };
 
   const requestDelete = (slide: SlideFrame): void => {
@@ -922,402 +899,438 @@ const SlidesPanel = ({
           return;
         }
         dialogRef.current
-          ?.querySelector<HTMLElement>(".excal-client-slides__add")
+          ?.querySelector<HTMLElement>("[data-slide-add]")
           ?.focus({ preventScroll: true });
       });
     } else {
       const nextIndex = Math.min(slide.index, remaining.length - 1);
-      focusSlideButton(remaining[nextIndex].id, ".excal-client-slides__select");
+      focusSlideButton(remaining[nextIndex].id, "[data-slide-select]");
     }
   };
 
+  const slidePendingDelete = confirmingDeleteId
+    ? slides.find((item) => item.id === confirmingDeleteId) ?? null
+    : null;
+
   return (
-    <div className="excal-client-slides" ref={containerRef}>
-      <button
-        ref={chipRef}
-        type="button"
-        className={`excal-client-slides__chip${
-          open ? " excal-client-slides__chip--active" : ""
-        }`}
-        aria-label={`Slides, ${slides.length} ${
-          slides.length === 1 ? "slide" : "slides"
-        }`}
-        title="Slides"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? dialogId : undefined}
-        onClick={() => (open ? closePanel(false) : openPanel())}
-      >
-        <SlidesIcon />
-        <span className="excal-client-slides__chip-label">Slides</span>
-        <span className="excal-client-slides__count" aria-hidden="true">
-          {slides.length}
-        </span>
-        <span className="excal-client-slides__sr-only">
-          {`${slides.length} ${slides.length === 1 ? "slide" : "slides"}`}
-        </span>
-      </button>
+    <div
+      className="pointer-events-auto relative inline-flex shrink-0 items-center"
+      ref={containerRef}
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            ref={chipRef}
+            type="button"
+            variant="outline"
+            size="sm"
+            data-active={open ? "true" : undefined}
+            className="h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 has-[>svg]:px-2.5 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5"
+            aria-label={`Slides, ${slides.length} ${
+              slides.length === 1 ? "slide" : "slides"
+            }`}
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-controls={open ? dialogId : undefined}
+            onClick={() => (open ? closePanel(false) : openPanel())}
+          >
+            <Presentation
+              className="size-3.5 max-[1080px]:size-[11px]"
+              aria-hidden="true"
+            />
+            <span className="max-[480px]:hidden">Slides</span>
+            <span
+              className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-amber-500/30 bg-amber-500/15 px-1 text-[10px] leading-none font-semibold text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300 max-[1080px]:h-3.5 max-[1080px]:min-w-3.5 max-[1080px]:px-0.5 max-[1080px]:text-[9.5px] max-[480px]:h-[13px] max-[480px]:min-w-[13px] max-[480px]:px-0.5 max-[480px]:text-[9px]"
+              aria-hidden="true"
+            >
+              {slides.length}
+            </span>
+            <span className="sr-only">
+              {`${slides.length} ${slides.length === 1 ? "slide" : "slides"}`}
+            </span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Slides</TooltipContent>
+      </Tooltip>
 
       {open ? (
-        <div
-          ref={dialogRef}
+        <SidePanel
+          panelRef={dialogRef}
           id={dialogId}
-          className="excal-client-slides__panel"
-          role="dialog"
-          aria-labelledby={titleId}
-          aria-describedby={descriptionId}
-          tabIndex={-1}
+          titleId={titleId}
+          descriptionId={descriptionId}
+          title="Slides"
+          description="Turn canvas frames into a presentation. Present fullscreen and let others follow along."
+          closeLabel="Close slides"
+          closeTitle="Close"
+          onClose={() => closePanel(true)}
           data-slides-panel="true"
         >
-          <div className="excal-client-slides__header">
-            <div className="excal-client-slides__header-text">
-              <h2 id={titleId} className="excal-client-slides__title">
-                Slides
-              </h2>
-              <p
-                id={descriptionId}
-                className="excal-client-slides__description"
-              >
-                Turn canvas frames into a presentation. Present fullscreen and
-                let others follow along.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="excal-client-slides__close"
-              aria-label="Close slides"
-              title="Close"
-              onClick={() => closePanel(true)}
-            >
-              ×
-            </button>
-          </div>
-
-          <div className="excal-client-slides__body">
-            <div className="excal-client-slides__toolbar">
-              <button
-                type="button"
-                className="excal-client-slides__button excal-client-slides__button--primary excal-client-slides__present"
-                disabled={slides.length === 0}
-                title="Present (Alt+P)"
-                onClick={handleStartPresenting}
-              >
-                Present
-              </button>
-              {canEdit ? (
-                <button
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-3 px-4 pt-3 pb-5 max-[640px]:px-3 max-[640px]:pb-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
                   type="button"
-                  className="excal-client-slides__button excal-client-slides__add"
-                  onClick={handleAddSlide}
+                  size="sm"
+                  className="max-[640px]:h-10"
+                  disabled={slides.length === 0}
+                  title="Present (Alt+P)"
+                  onClick={handleStartPresenting}
                 >
-                  Add slide
-                </button>
-              ) : null}
-              <PdfExportControl
-                excalidrawAPI={excalidrawAPI}
-                roomId={roomId}
-                roomName={roomName}
-                slideCount={slides.length}
-                onDialogOpenChange={setExportDialogOpen}
-              />
-            </div>
-
-            {!canEdit ? (
-              <p className="excal-client-slides__note">
-                Viewers can present and follow along. Only editors can add,
-                reorder, rename, or delete slides.
-              </p>
-            ) : null}
-
-            {status ? (
-              <p className="excal-client-slides__status" role="status">
-                {status}
-              </p>
-            ) : null}
-
-            {slides.length === 0 ? (
-              <div className="excal-client-slides__empty">
-                <p className="excal-client-slides__empty-text">
-                  Add a frame to start a presentation
-                </p>
+                  <Play className="size-3.5" aria-hidden="true" />
+                  Present
+                </Button>
                 {canEdit ? (
-                  <button
+                  <Button
                     type="button"
-                    className="excal-client-slides__button excal-client-slides__button--primary excal-client-slides__add"
+                    variant="outline"
+                    size="sm"
+                    className="max-[640px]:h-10"
+                    data-slide-add="true"
                     onClick={handleAddSlide}
                   >
+                    <Plus className="size-3.5" aria-hidden="true" />
                     Add slide
-                  </button>
+                  </Button>
                 ) : null}
-                <p className="excal-client-slides__hint">
-                  Draw a frame on the canvas or add one here.
-                </p>
+                <PdfExportControl
+                  excalidrawAPI={excalidrawAPI}
+                  roomId={roomId}
+                  roomName={roomName}
+                  slideCount={slides.length}
+                  onDialogOpenChange={setExportDialogOpen}
+                />
               </div>
-            ) : (
-              <ol className="excal-client-slides__list">
-                {slides.map((slide) => {
-                  const frameElement = elements.find(
-                    (element) =>
-                      element.id === slide.id &&
-                      !element.isDeleted &&
-                      isFrameElement(element)
-                  ) as FrameElement | undefined;
-                  const isRenaming = renamingSlideId === slide.id;
-                  const isConfirmingDelete = confirmingDeleteId === slide.id;
-                  const isDragging = dragIndex === slide.index;
-                  const isDragOver =
-                    dragOverIndex === slide.index && dragIndex !== slide.index;
-                  const isSelected = selectedSlideId === slide.id;
-                  return (
-                    <li
-                      key={slide.id}
-                      className={`excal-client-slides__entry${
-                        isDragging ? " excal-client-slides__entry--dragging" : ""
-                      }${
-                        isDragOver ? " excal-client-slides__entry--dragover" : ""
-                      }`}
-                      data-slide-id={slide.id}
-                      data-slide-index={slide.index}
-                      draggable={canEdit && !isRenaming && !isConfirmingDelete}
-                      onDragStart={(event) => {
-                        if (!canEditRef.current) {
-                          return;
-                        }
-                        event.dataTransfer.effectAllowed = "move";
-                        try {
-                          event.dataTransfer.setData(
-                            "text/plain",
-                            String(slide.index)
-                          );
-                        } catch {
-                          // DataTransfer can be unavailable in some browsers.
-                        }
-                        setDragIndex(slide.index);
-                        setDragOverIndex(slide.index);
-                      }}
-                      onDragOver={(event) => {
-                        if (dragIndex === null) {
-                          return;
-                        }
-                        event.preventDefault();
-                        event.dataTransfer.dropEffect = "move";
-                        if (dragOverIndex !== slide.index) {
-                          setDragOverIndex(slide.index);
-                        }
-                      }}
-                      onDrop={(event) => {
-                        event.preventDefault();
-                        const sourceIndex = dragIndex;
-                        setDragIndex(null);
-                        setDragOverIndex(null);
-                        if (sourceIndex !== null && sourceIndex !== slide.index) {
-                          handleReorder(sourceIndex, slide.index);
-                        }
-                      }}
-                      onDragEnd={() => {
-                        setDragIndex(null);
-                        setDragOverIndex(null);
-                      }}
+
+              {!canEdit ? (
+                <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+                  Viewers can present and follow along. Only editors can add,
+                  reorder, rename, or delete slides.
+                </p>
+              ) : null}
+
+              {status ? (
+                <p
+                  className="text-xs leading-relaxed font-medium text-emerald-600 wrap-anywhere dark:text-emerald-400"
+                  role="status"
+                >
+                  {status}
+                </p>
+              ) : null}
+
+              {slides.length === 0 ? (
+                <div className="flex flex-col items-start gap-2 rounded-xl border border-dashed border-border bg-muted/30 p-3.5">
+                  <p className="text-[13px] leading-snug font-semibold">
+                    Add a frame to start a presentation
+                  </p>
+                  {canEdit ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="max-[640px]:h-10"
+                      data-slide-add="true"
+                      onClick={handleAddSlide}
                     >
-                      <div className="excal-client-slides__row">
-                        <button
-                          type="button"
-                          className={`excal-client-slides__select${
-                            isSelected
-                              ? " excal-client-slides__select--selected"
-                              : ""
-                          }`}
-                          aria-label={`Show slide ${slide.index + 1}: ${
-                            slide.name
-                          }`}
-                          title="Show on canvas"
-                          onClick={() => handleSelectSlide(slide)}
-                        >
-                          {frameElement ? (
-                            <SlideThumbnail
-                              slide={slide}
-                              frame={frameElement}
-                              elements={elements}
-                              files={files}
-                              dark={dark}
-                            />
-                          ) : (
-                            <span className="excal-client-slides__thumb" />
-                          )}
-                        </button>
-                        <div className="excal-client-slides__meta">
+                      <Plus className="size-3.5" aria-hidden="true" />
+                      Add slide
+                    </Button>
+                  ) : null}
+                  <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+                    Draw a frame on the canvas or add one here.
+                  </p>
+                </div>
+              ) : (
+                <ol className="flex flex-col gap-2">
+                  {slides.map((slide) => {
+                    const frameElement = elements.find(
+                      (element) =>
+                        element.id === slide.id &&
+                        !element.isDeleted &&
+                        isFrameElement(element)
+                    ) as FrameElement | undefined;
+                    const isRenaming = renamingSlideId === slide.id;
+                    const isDragging = dragIndex === slide.index;
+                    const isDragOver =
+                      dragOverIndex === slide.index && dragIndex !== slide.index;
+                    const isSelected = selectedSlideId === slide.id;
+                    return (
+                      <li
+                        key={slide.id}
+                        className={cn(
+                          "flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-2 transition-colors",
+                          isDragging && "opacity-50",
+                          isDragOver && "border-ring ring-2 ring-ring/30"
+                        )}
+                        data-slide-id={slide.id}
+                        data-slide-index={slide.index}
+                        draggable={canEdit && !isRenaming}
+                        onDragStart={(event) => {
+                          if (!canEditRef.current) {
+                            return;
+                          }
+                          event.dataTransfer.effectAllowed = "move";
+                          try {
+                            event.dataTransfer.setData(
+                              "text/plain",
+                              String(slide.index)
+                            );
+                          } catch {
+                            // DataTransfer can be unavailable in some browsers.
+                          }
+                          setDragIndex(slide.index);
+                          setDragOverIndex(slide.index);
+                        }}
+                        onDragOver={(event) => {
+                          if (dragIndex === null) {
+                            return;
+                          }
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = "move";
+                          if (dragOverIndex !== slide.index) {
+                            setDragOverIndex(slide.index);
+                          }
+                        }}
+                        onDrop={(event) => {
+                          event.preventDefault();
+                          const sourceIndex = dragIndex;
+                          setDragIndex(null);
+                          setDragOverIndex(null);
+                          if (
+                            sourceIndex !== null &&
+                            sourceIndex !== slide.index
+                          ) {
+                            handleReorder(sourceIndex, slide.index);
+                          }
+                        }}
+                        onDragEnd={() => {
+                          setDragIndex(null);
+                          setDragOverIndex(null);
+                        }}
+                      >
+                        <div className="flex min-w-0 items-start gap-2.5">
                           <button
                             type="button"
-                            className="excal-client-slides__name"
+                            data-slide-select="true"
+                            className={cn(
+                              "block w-[112px] shrink-0 overflow-hidden rounded-md border bg-white p-0 transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none max-[640px]:w-24",
+                              isSelected
+                                ? "border-ring ring-2 ring-ring/30"
+                                : "border-border hover:border-ring/60"
+                            )}
+                            aria-label={`Show slide ${slide.index + 1}: ${
+                              slide.name
+                            }`}
+                            title="Show on canvas"
                             onClick={() => handleSelectSlide(slide)}
                           >
-                            <span className="excal-client-slides__number">
-                              {slide.index + 1}
-                            </span>
-                            <span className="excal-client-slides__name-text">
-                              {slide.name}
-                            </span>
-                            {canEdit ? (
-                              <span
-                                className="excal-client-slides__drag"
-                                title="Drag to reorder"
-                                aria-hidden="true"
-                              >
-                                ⋮⋮
-                              </span>
-                            ) : null}
-                          </button>
-
-                          {isRenaming ? (
-                            <form
-                              className="excal-client-slides__rename"
-                              onSubmit={(event) =>
-                                submitRename(event, slide.id)
-                              }
-                              noValidate
-                            >
-                              <label
-                                htmlFor={renameInputId}
-                                className="excal-client-slides__sr-only"
-                              >
-                                Slide name
-                              </label>
-                              <input
-                                ref={renameInputRef}
-                                id={renameInputId}
-                                className="excal-client-slides__input"
-                                type="text"
-                                value={renameDraft}
-                                placeholder={`Slide ${slide.index + 1}`}
-                                onChange={(event) => {
-                                  setRenameDraft(event.target.value);
-                                  setRenameError(null);
-                                }}
-                                onKeyDown={(event) => {
-                                  if (event.key === "Escape") {
-                                    event.preventDefault();
-                                    event.stopPropagation();
-                                    cancelRename(slide.id);
-                                  }
-                                }}
-                                autoComplete="off"
-                                autoCapitalize="none"
-                                autoCorrect="off"
-                                spellCheck={false}
-                                aria-invalid={
-                                  renameError ? "true" : undefined
-                                }
-                                aria-describedby={
-                                  renameError ? renameErrorId : undefined
-                                }
+                            {frameElement ? (
+                              <SlideThumbnail
+                                slide={slide}
+                                frame={frameElement}
+                                elements={elements}
+                                files={files}
+                                dark={dark}
                               />
-                              {renameError ? (
-                                <p
-                                  id={renameErrorId}
-                                  className="excal-client-slides__error"
-                                  role="alert"
-                                >
-                                  {renameError}
-                                </p>
-                              ) : null}
-                              <div className="excal-client-slides__actions">
-                                <button
-                                  type="submit"
-                                  className="excal-client-slides__button excal-client-slides__button--primary excal-client-slides__button--small"
-                                >
-                                  Save name
-                                </button>
-                                <button
-                                  type="button"
-                                  className="excal-client-slides__button excal-client-slides__button--small"
-                                  onClick={() => cancelRename(slide.id)}
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            </form>
-                          ) : null}
-
-                          {isConfirmingDelete ? (
-                            <div
-                              className="excal-client-slides__confirm"
-                              role="group"
-                              aria-label={`Confirm deleting ${slide.name}`}
+                            ) : (
+                              <span className="block aspect-video w-full bg-white" />
+                            )}
+                          </button>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                            <button
+                              type="button"
+                              className="group flex min-w-0 items-center gap-1.5 rounded-sm p-0 text-left text-[13px] leading-tight font-semibold text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+                              onClick={() => handleSelectSlide(slide)}
                             >
-                              <p className="excal-client-slides__confirm-text">
-                                Delete this slide? The frame is removed; its
-                                elements stay on the canvas.
-                              </p>
-                              <div className="excal-client-slides__actions">
-                                <button
-                                  ref={deleteConfirmRef}
-                                  type="button"
-                                  className="excal-client-slides__button excal-client-slides__button--danger excal-client-slides__button--small"
-                                  onClick={() => handleDeleteSlide(slide)}
+                              <span className="box-border inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-muted px-1 text-[10px] leading-none font-semibold text-muted-foreground">
+                                {slide.index + 1}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate wrap-anywhere group-hover:underline">
+                                {slide.name}
+                              </span>
+                              {canEdit ? (
+                                <span
+                                  className="shrink-0 cursor-grab text-muted-foreground"
+                                  title="Drag to reorder"
+                                  aria-hidden="true"
                                 >
-                                  Delete slide
-                                </button>
-                                <button
-                                  type="button"
-                                  className="excal-client-slides__button excal-client-slides__button--small"
-                                  onClick={() => cancelDelete(slide.id)}
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            </div>
-                          ) : null}
-                        </div>
-                      </div>
+                                  <GripVertical className="size-3.5" />
+                                </span>
+                              ) : null}
+                            </button>
 
-                      {canEdit && !isRenaming && !isConfirmingDelete ? (
-                        <div className="excal-client-slides__actions">
-                          <button
-                            type="button"
-                            className="excal-client-slides__button excal-client-slides__button--small excal-client-slides__action--move-up"
-                            disabled={slide.index === 0}
-                            aria-label={`Move ${slide.name} up`}
-                            title="Move up"
-                            onClick={() => handleMove(slide, -1)}
-                          >
-                            ↑ Up
-                          </button>
-                          <button
-                            type="button"
-                            className="excal-client-slides__button excal-client-slides__button--small excal-client-slides__action--move-down"
-                            disabled={slide.index === slides.length - 1}
-                            aria-label={`Move ${slide.name} down`}
-                            title="Move down"
-                            onClick={() => handleMove(slide, 1)}
-                          >
-                            ↓ Down
-                          </button>
-                          <button
-                            type="button"
-                            className="excal-client-slides__button excal-client-slides__button--small excal-client-slides__action--rename"
-                            aria-label={`Rename ${slide.name}`}
-                            onClick={() => startRename(slide)}
-                          >
-                            Rename
-                          </button>
-                          <button
-                            type="button"
-                            className="excal-client-slides__button excal-client-slides__button--small excal-client-slides__button--danger excal-client-slides__action--delete"
-                            aria-label={`Delete ${slide.name}`}
-                            onClick={() => requestDelete(slide)}
-                          >
-                            Delete
-                          </button>
+                            {isRenaming ? (
+                              <form
+                                className="flex min-w-0 flex-col gap-1.5"
+                                onSubmit={(event) =>
+                                  submitRename(event, slide.id)
+                                }
+                                noValidate
+                              >
+                                <Label
+                                  htmlFor={renameInputId}
+                                  className="sr-only"
+                                >
+                                  Slide name
+                                </Label>
+                                <Input
+                                  ref={renameInputRef}
+                                  id={renameInputId}
+                                  className="h-10"
+                                  type="text"
+                                  value={renameDraft}
+                                  placeholder={`Slide ${slide.index + 1}`}
+                                  onChange={(event) => {
+                                    setRenameDraft(event.target.value);
+                                    setRenameError(null);
+                                  }}
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      event.stopPropagation();
+                                      cancelRename(slide.id);
+                                    }
+                                  }}
+                                  autoComplete="off"
+                                  autoCapitalize="none"
+                                  autoCorrect="off"
+                                  spellCheck={false}
+                                  aria-invalid={
+                                    renameError ? "true" : undefined
+                                  }
+                                  aria-describedby={
+                                    renameError ? renameErrorId : undefined
+                                  }
+                                />
+                                {renameError ? (
+                                  <p
+                                    id={renameErrorId}
+                                    className="text-xs leading-relaxed font-medium text-destructive wrap-anywhere"
+                                    role="alert"
+                                  >
+                                    {renameError}
+                                  </p>
+                                ) : null}
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Button
+                                    type="submit"
+                                    size="sm"
+                                    className="max-[640px]:h-10"
+                                  >
+                                    Save name
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="max-[640px]:h-10"
+                                    onClick={() => cancelRename(slide.id)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              </form>
+                            ) : null}
+                          </div>
                         </div>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ol>
-            )}
-          </div>
-        </div>
+
+                        {canEdit && !isRenaming ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              data-slide-action="move-up"
+                              className="h-8 px-2.5 text-[11.5px] max-[640px]:h-10"
+                              disabled={slide.index === 0}
+                              aria-label={`Move ${slide.name} up`}
+                              title="Move up"
+                              onClick={() => handleMove(slide, -1)}
+                            >
+                              ↑ Up
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              data-slide-action="move-down"
+                              className="h-8 px-2.5 text-[11.5px] max-[640px]:h-10"
+                              disabled={slide.index === slides.length - 1}
+                              aria-label={`Move ${slide.name} down`}
+                              title="Move down"
+                              onClick={() => handleMove(slide, 1)}
+                            >
+                              ↓ Down
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              data-slide-action="rename"
+                              className="h-8 px-2.5 text-[11.5px] max-[640px]:h-10"
+                              aria-label={`Rename ${slide.name}`}
+                              onClick={() => startRename(slide)}
+                            >
+                              Rename
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              data-slide-action="delete"
+                              className="h-8 px-2.5 text-[11.5px] max-[640px]:h-10"
+                              aria-label={`Delete ${slide.name}`}
+                              onClick={() => requestDelete(slide)}
+                            >
+                              Delete
+                            </Button>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
+          </ScrollArea>
+        </SidePanel>
       ) : null}
+
+      <AlertDialog
+        open={confirmingDeleteId !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            cancelDelete();
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete slide</AlertDialogTitle>
+            <AlertDialogDescription>
+              Delete this slide? The frame is removed; its elements stay on the
+              canvas.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="max-[640px]:h-10">
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-confirm-slide-delete="true"
+              className="max-[640px]:h-10"
+              onClick={(event) => {
+                event.preventDefault();
+                if (slidePendingDelete) {
+                  handleDeleteSlide(slidePendingDelete);
+                }
+              }}
+            >
+              Delete slide
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };

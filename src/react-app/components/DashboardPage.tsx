@@ -8,6 +8,26 @@ import {
   type FormEvent,
 } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
+import {
+  ArrowUpRight,
+  Copy,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import { useAccount } from "../account-context";
 import {
   AccountApiError,
@@ -35,8 +55,7 @@ import { roomRouteParams } from "../room-router";
 import { validateRoomNameInput } from "../room-meta-api";
 import AccountMenu from "./AccountMenu";
 import BrandMark from "./BrandMark";
-import "./home.css";
-import "./account.css";
+import ThemeSwitcher from "./ThemeSwitcher";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
 
@@ -53,23 +72,6 @@ interface PendingAction {
 
 const MINUTE_MS = 60_000;
 const COPY_FEEDBACK_MS = 2_500;
-
-const PlusIcon = () => (
-  <svg
-    className="home-button-icon"
-    viewBox="0 0 16 16"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <path d="M8 3v10M3 8h10" />
-  </svg>
-);
 
 const DashboardPage = () => {
   const navigate = useNavigate();
@@ -370,40 +372,52 @@ const DashboardPage = () => {
     return (
       <li
         key={room.roomId}
-        className="dashboard-room"
+        className="flex flex-col gap-3 rounded-2xl border bg-muted/30 p-3 transition-colors hover:border-border sm:p-4"
         aria-busy={isPinnedPending || isDeleting || undefined}
       >
-        <div className="dashboard-room__main">
+        <div className="flex min-w-0 items-center justify-between gap-3">
           <Link
             to="/excalidraw/$drawId"
             params={roomRouteParams(room.roomId)}
-            className={`dashboard-room__open${
-              room.name === null ? " dashboard-room__open--plain" : ""
-            }`}
+            className="group flex min-w-0 flex-1 flex-col gap-0.5 text-inherit no-underline"
             aria-label={`Open ${label}`}
           >
-            <span className="dashboard-room__title-row">
-              <span className="dashboard-room__name" title={label}>
+            <span className="flex min-w-0 flex-wrap items-center gap-2">
+              <span
+                className={cn(
+                  "min-w-0 truncate transition-colors group-hover:text-primary",
+                  room.name === null
+                    ? "font-mono text-sm font-medium"
+                    : "text-[15px] font-semibold"
+                )}
+                title={label}
+              >
                 {label}
               </span>
               {isOwner ? (
-                <span className="dashboard-badge">Owner</span>
+                <Badge variant="secondary">Owner</Badge>
               ) : null}
               {room.pinned ? (
-                <span className="dashboard-badge dashboard-badge--pinned">
+                <Badge
+                  variant="outline"
+                  className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
+                >
                   Pinned
-                </span>
+                </Badge>
               ) : null}
             </span>
             {room.name !== null ? (
-              <span className="dashboard-room__id" title={room.roomId}>
+              <span
+                className="truncate font-mono text-xs text-muted-foreground"
+                title={room.roomId}
+              >
                 {room.roomId}
               </span>
             ) : null}
           </Link>
         </div>
 
-        <div className="dashboard-room__meta">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
           {room.lastOpenedAt !== null ? (
             <span>
               Last opened{" "}
@@ -433,7 +447,6 @@ const DashboardPage = () => {
         {confirming ? (
           <div
             ref={confirmRef}
-            className="dashboard-confirm"
             role="group"
             aria-label={`Remove ${label} from your dashboard`}
             tabIndex={-1}
@@ -444,14 +457,16 @@ const DashboardPage = () => {
                 cancelConfirm(room.roomId);
               }
             }}
+            className="flex flex-col gap-2.5 rounded-xl border border-destructive/30 bg-destructive/5 p-3 outline-none"
           >
-            <p className="dashboard-confirm__text">
+            <p className="text-sm font-semibold wrap-anywhere">
               Remove “{label}” from your dashboard?
             </p>
             {isOwner ? (
-              <label className="dashboard-confirm__check">
+              <label className="flex cursor-pointer items-start gap-2 text-sm text-foreground">
                 <input
                   type="checkbox"
+                  className="mt-0.5 size-4 accent-destructive"
                   checked={releaseOwnership}
                   onChange={(event) =>
                     setReleaseOwnership(event.target.checked)
@@ -461,14 +476,16 @@ const DashboardPage = () => {
                 <span>Also release ownership (the room becomes unowned)</span>
               </label>
             ) : null}
-            <p className="account-inline-hint">
+            <p className="text-xs text-muted-foreground">
               The room and its drawings aren&apos;t deleted; anyone with the
               link can still open it.
             </p>
-            <div className="dashboard-confirm__actions">
-              <button
+            <div className="flex flex-wrap gap-2">
+              <Button
                 type="button"
-                className="dashboard-action dashboard-action--danger"
+                variant="destructive"
+                size="sm"
+                className="h-9 flex-1 sm:flex-none"
                 onClick={() => {
                   void handleDeleteRoom(room);
                 }}
@@ -476,74 +493,99 @@ const DashboardPage = () => {
                 aria-label={`Confirm remove ${label}`}
               >
                 {isDeleting ? "Removing…" : "Remove"}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="dashboard-action"
+                variant="outline"
+                size="sm"
+                className="h-9 flex-1 sm:flex-none"
                 onClick={() => cancelConfirm(room.roomId)}
                 disabled={isDeleting}
               >
                 Cancel
-              </button>
+              </Button>
             </div>
           </div>
         ) : (
-          <div className="dashboard-room__actions">
-            <button
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
               type="button"
-              className="dashboard-action"
+              variant="outline"
+              size="sm"
+              className="h-9 flex-1 gap-1.5 sm:flex-none"
               onClick={() => {
                 void handleTogglePin(room);
               }}
               disabled={isPinnedPending || isDeleting}
               aria-label={`${room.pinned ? "Unpin" : "Pin"} ${label}`}
             >
+              {room.pinned ? (
+                <PinOff aria-hidden="true" />
+              ) : (
+                <Pin aria-hidden="true" />
+              )}
               {isPinnedPending ? "Saving…" : room.pinned ? "Unpin" : "Pin"}
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="dashboard-action"
+              variant="outline"
+              size="sm"
+              className="h-9 flex-1 gap-1.5 sm:flex-none"
               onClick={() => {
                 void handleCopyLink(room);
               }}
               aria-label={`Copy link for ${label}`}
             >
+              <Copy aria-hidden="true" />
               Copy link
-            </button>
-            <Link
-              to="/excalidraw/$drawId"
-              params={roomRouteParams(room.roomId)}
-              className="dashboard-action dashboard-action--accent"
-              aria-label={`Open ${label} in room`}
+            </Button>
+            <Button
+              asChild
+              variant="secondary"
+              size="sm"
+              className="h-9 flex-1 gap-1.5 sm:flex-none"
             >
-              Open
-            </Link>
-            <button
+              <Link
+                to="/excalidraw/$drawId"
+                params={roomRouteParams(room.roomId)}
+                aria-label={`Open ${label} in room`}
+              >
+                Open
+                <ArrowUpRight aria-hidden="true" />
+              </Link>
+            </Button>
+            <Button
               type="button"
-              className="dashboard-action dashboard-action--danger"
+              variant="outline"
+              size="sm"
+              className="h-9 flex-1 gap-1.5 text-destructive hover:bg-destructive/10 hover:text-destructive sm:flex-none"
               onClick={() => openConfirm(room)}
               aria-label={`Remove ${label} from dashboard`}
               disabled={isDeleting}
             >
+              <Trash2 aria-hidden="true" />
               Remove
-            </button>
+            </Button>
           </div>
         )}
 
         {feedback ? (
-          <div className="dashboard-room__feedback-wrap">
+          <div className="flex flex-col gap-2">
             <p
-              className={`dashboard-room__feedback${
+              className={cn(
+                "text-sm wrap-anywhere",
                 feedback.tone === "error"
-                  ? " dashboard-room__feedback--error"
-                  : ""
-              }`}
+                  ? "font-medium text-destructive"
+                  : "text-muted-foreground"
+              )}
               role={feedback.tone === "error" ? "alert" : "status"}
             >
               {feedback.message}
             </p>
             {feedback.url ? (
-              <p className="dashboard-copy-url">{feedback.url}</p>
+              <code className="block rounded-lg border bg-background px-2.5 py-2 font-mono text-xs wrap-anywhere select-all">
+                {feedback.url}
+              </code>
             ) : null}
           </div>
         ) : null}
@@ -552,24 +594,35 @@ const DashboardPage = () => {
   };
 
   const header = (
-    <header className="dashboard-topbar">
-      <Link to="/" className="account-brand-link">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <Link
+        to="/"
+        className="flex min-w-0 items-center gap-2.5 font-semibold tracking-tight"
+      >
         <BrandMark />
-        <span className="home-brand-name">Realtime whiteboard</span>
+        <span className="truncate text-[15px]">Realtime whiteboard</span>
       </Link>
-      <div className="account-topbar-actions">
-        <Link to="/" className="account-link">
-          Home
-        </Link>
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <Button
+          asChild
+          variant="ghost"
+          size="sm"
+          className="h-9 rounded-full px-3.5 text-[13px] font-semibold max-sm:h-8 max-sm:px-3 max-sm:text-xs"
+        >
+          <Link to="/">Home</Link>
+        </Button>
+        <ThemeSwitcher />
         <AccountMenu hideDashboardLink />
       </div>
     </header>
   );
 
   const hero = (
-    <section className="dashboard-hero">
-      <h1 className="dashboard-title">Your rooms</h1>
-      <p className="dashboard-subtitle">
+    <section className="px-0.5">
+      <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+        Your rooms
+      </h1>
+      <p className="mt-2 text-[15px] text-muted-foreground">
         Rooms you create or open while signed in show up here.
       </p>
     </section>
@@ -577,18 +630,24 @@ const DashboardPage = () => {
 
   if (status === "loading") {
     return (
-      <main className="home-page">
-        <div className="dashboard-shell">
+      <main className="min-h-dvh bg-gradient-to-b from-muted/50 via-background to-background">
+        <div className="mx-auto flex w-full max-w-[860px] flex-col gap-6 px-4 py-6 sm:px-6 sm:py-10">
           {header}
           {hero}
           <div
-            className="dashboard-skeleton"
+            className="flex flex-col gap-2"
             aria-busy="true"
             aria-label="Loading your dashboard"
           >
-            <span className="account-sr-only">Loading your dashboard…</span>
-            <div className="dashboard-skeleton__row" aria-hidden="true" />
-            <div className="dashboard-skeleton__row" aria-hidden="true" />
+            <span className="sr-only">Loading your dashboard…</span>
+            <Skeleton
+              className="h-[76px] rounded-2xl motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+            <Skeleton
+              className="h-[76px] rounded-2xl motion-reduce:animate-none"
+              aria-hidden="true"
+            />
           </div>
         </div>
       </main>
@@ -597,25 +656,29 @@ const DashboardPage = () => {
 
   if (!enabled) {
     return (
-      <main className="home-page">
-        <div className="dashboard-shell">
+      <main className="min-h-dvh bg-gradient-to-b from-muted/50 via-background to-background">
+        <div className="mx-auto flex w-full max-w-[860px] flex-col gap-6 px-4 py-6 sm:px-6 sm:py-10">
           {header}
-          <section
-            className="home-panel account-auth-card"
-            aria-labelledby="dashboard-disabled-title"
-          >
-            <h1 id="dashboard-disabled-title" className="account-auth-title">
-              Accounts aren&apos;t enabled on this server
-            </h1>
-            <p className="account-auth-copy">
-              This server is running in anonymous mode, so there&apos;s no
-              dashboard to sign in to. You can still create and join rooms.
-            </p>
-            <div className="account-actions-row">
-              <Link to="/" className="home-button home-button--primary">
-                Go to home
-              </Link>
-            </div>
+          <section aria-labelledby="dashboard-disabled-title">
+            <Card>
+              <CardHeader className="gap-2">
+                <h1
+                  id="dashboard-disabled-title"
+                  className="text-2xl font-semibold tracking-tight"
+                >
+                  Accounts aren&apos;t enabled on this server
+                </h1>
+                <p className="text-[15px] leading-relaxed text-muted-foreground">
+                  This server is running in anonymous mode, so there&apos;s no
+                  dashboard to sign in to. You can still create and join rooms.
+                </p>
+              </CardHeader>
+              <CardContent>
+                <Button asChild className="h-11 w-full sm:w-auto">
+                  <Link to="/">Go to home</Link>
+                </Button>
+              </CardContent>
+            </Card>
           </section>
         </div>
       </main>
@@ -624,16 +687,18 @@ const DashboardPage = () => {
 
   if (status !== "signed-in") {
     return (
-      <main className="home-page">
-        <div className="dashboard-shell">
+      <main className="min-h-dvh bg-gradient-to-b from-muted/50 via-background to-background">
+        <div className="mx-auto flex w-full max-w-[860px] flex-col gap-6 px-4 py-6 sm:px-6 sm:py-10">
           {header}
           {hero}
-          <section
-            className="home-panel account-auth-card"
-            aria-busy="true"
-            aria-label="Redirecting to sign in"
-          >
-            <p className="account-inline-hint">Redirecting to sign in…</p>
+          <section aria-busy="true" aria-label="Redirecting to sign in">
+            <Card>
+              <CardContent>
+                <p className="text-sm text-muted-foreground">
+                  Redirecting to sign in…
+                </p>
+              </CardContent>
+            </Card>
           </section>
         </div>
       </main>
@@ -641,188 +706,232 @@ const DashboardPage = () => {
   }
 
   return (
-    <main className="home-page">
-      <div className="dashboard-shell">
+    <main className="min-h-dvh bg-gradient-to-b from-muted/50 via-background to-background">
+      <div className="mx-auto flex w-full max-w-[860px] flex-col gap-6 px-4 py-6 sm:px-6 sm:py-10">
         {header}
         {hero}
 
-        <section
-          className="home-panel dashboard-new"
-          aria-labelledby="dashboard-new-title"
-        >
-          <div>
-            <h2 id="dashboard-new-title" className="home-section-title">
-              New room
-            </h2>
-            <p className="home-section-copy">
-              Start a fresh whiteboard. You can name it now or later.
-            </p>
-          </div>
-          <form className="dashboard-new" onSubmit={handleCreateRoom} noValidate>
-            <div className="dashboard-new-row">
-              <div className="dashboard-new-field">
-                <label className="account-field-label" htmlFor={newRoomInputId}>
-                  Room name (optional)
-                </label>
-                <input
-                  id={newRoomInputId}
-                  className="home-input"
-                  type="text"
-                  name="roomName"
-                  value={newRoomName}
-                  onChange={(event) => {
-                    setNewRoomName(event.target.value);
-                    if (newRoomError) {
-                      setNewRoomError(null);
-                    }
-                  }}
-                  placeholder="e.g. Sprint planning"
-                  autoComplete="off"
-                  disabled={creating}
-                  aria-invalid={newRoomError ? true : undefined}
-                  aria-describedby={newRoomError ? newRoomErrorId : undefined}
-                />
-              </div>
-              <button
-                type="submit"
-                className="home-button home-button--primary"
-                disabled={creating}
-                aria-busy={creating || undefined}
+        <section aria-labelledby="dashboard-new-title">
+          <Card>
+            <CardHeader className="gap-2">
+              <h2
+                id="dashboard-new-title"
+                className="text-lg font-semibold tracking-tight"
               >
-                <PlusIcon />
-                {creating ? "Creating…" : "New room"}
-              </button>
-            </div>
-            {newRoomError ? (
-              <p id={newRoomErrorId} className="home-error" role="alert">
-                {newRoomError}
+                New room
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Start a fresh whiteboard. You can name it now or later.
               </p>
-            ) : null}
-          </form>
+            </CardHeader>
+            <CardContent>
+              <form
+                className="flex flex-col gap-3"
+                onSubmit={handleCreateRoom}
+                noValidate
+              >
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <Label htmlFor={newRoomInputId}>
+                      Room name (optional)
+                    </Label>
+                    <Input
+                      id={newRoomInputId}
+                      className="h-11 text-base md:text-sm"
+                      type="text"
+                      name="roomName"
+                      value={newRoomName}
+                      onChange={(event) => {
+                        setNewRoomName(event.target.value);
+                        if (newRoomError) {
+                          setNewRoomError(null);
+                        }
+                      }}
+                      placeholder="e.g. Sprint planning"
+                      autoComplete="off"
+                      disabled={creating}
+                      aria-invalid={newRoomError ? true : undefined}
+                      aria-describedby={newRoomError ? newRoomErrorId : undefined}
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className="h-11 w-full sm:w-auto"
+                    disabled={creating}
+                    aria-busy={creating || undefined}
+                  >
+                    <Plus aria-hidden="true" />
+                    {creating ? "Creating…" : "New room"}
+                  </Button>
+                </div>
+                {newRoomError ? (
+                  <p
+                    id={newRoomErrorId}
+                    className="text-sm font-medium text-destructive"
+                    role="alert"
+                  >
+                    {newRoomError}
+                  </p>
+                ) : null}
+              </form>
+            </CardContent>
+          </Card>
         </section>
 
-        <section
-          className="home-panel dashboard-rooms-panel"
-          aria-labelledby="dashboard-rooms-heading"
-        >
-          <h2 id="dashboard-rooms-heading" className="home-section-title">
-            Your rooms
-          </h2>
-
-          <div className="dashboard-toolbar">
-            <div className="dashboard-search">
-              <label className="account-field-label" htmlFor={searchInputId}>
-                Search rooms
-              </label>
-              <input
-                id={searchInputId}
-                className="home-input"
-                type="search"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search by name or room ID"
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-              />
-            </div>
-            {rooms !== null && rooms.length > 0 ? (
-              <p className="dashboard-count" role="status">
-                {filteredRooms.length} of {rooms.length}{" "}
-                {rooms.length === 1 ? "room" : "rooms"}
-              </p>
-            ) : null}
-          </div>
-
-          {loadState === "loading" || loadState === "idle" ? (
-            <div
-              className="dashboard-skeleton"
-              aria-busy="true"
-              aria-label="Loading your rooms"
-            >
-              <span className="account-sr-only">Loading your rooms…</span>
-              <div className="dashboard-skeleton__row" aria-hidden="true" />
-              <div className="dashboard-skeleton__row" aria-hidden="true" />
-              <div className="dashboard-skeleton__row" aria-hidden="true" />
-            </div>
-          ) : loadState === "error" ? (
-            <div className="dashboard-error" role="alert">
-              <p className="dashboard-error__text">
-                {loadError ?? "Couldn't load your rooms. Try again."}
-              </p>
-              <button
-                type="button"
-                className="home-button home-button--secondary"
-                onClick={() => {
-                  void loadRooms();
-                }}
+        <section aria-labelledby="dashboard-rooms-heading">
+          <Card className="gap-5">
+            <CardHeader className="gap-4">
+              <h2
+                id="dashboard-rooms-heading"
+                className="text-lg font-semibold tracking-tight"
               >
-                Retry
-              </button>
-            </div>
-          ) : rooms !== null && rooms.length === 0 ? (
-            <p className="home-empty">
-              No rooms yet. Create a new room above, or open any room while
-              signed in and it will show up here.
-            </p>
-          ) : filteredRooms.length === 0 ? (
-            <div className="dashboard-no-results">
-              <p className="home-empty">
-                No rooms match “{searchQuery.trim()}”.
-              </p>
-              <button
-                type="button"
-                className="dashboard-action"
-                onClick={() => setSearchQuery("")}
-              >
-                Clear search
-              </button>
-            </div>
-          ) : (
-            <div className="dashboard-sections">
-              {hasPinned ? (
-                <section
-                  className="dashboard-section"
-                  aria-labelledby="dashboard-pinned-title"
-                >
-                  <h3
-                    id="dashboard-pinned-title"
-                    className="dashboard-section-title"
+                Your rooms
+              </h2>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                  <Label htmlFor={searchInputId}>Search rooms</Label>
+                  <div className="relative">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      id={searchInputId}
+                      className="h-11 pl-9 text-base md:text-sm"
+                      type="search"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      placeholder="Search by name or room ID"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                    />
+                  </div>
+                </div>
+                {rooms !== null && rooms.length > 0 ? (
+                  <p
+                    className="shrink-0 text-sm text-muted-foreground tabular-nums sm:pb-2.5"
+                    role="status"
                   >
-                    Pinned
-                  </h3>
-                  <ul className="dashboard-list">
-                    {groups.pinned.map(renderRoom)}
-                  </ul>
-                </section>
-              ) : null}
-              {groups.unpinned.length > 0 ? (
-                <section
-                  className="dashboard-section"
-                  aria-labelledby={
-                    hasPinned ? "dashboard-other-title" : "dashboard-all-title"
-                  }
+                    {filteredRooms.length} of {rooms.length}{" "}
+                    {rooms.length === 1 ? "room" : "rooms"}
+                  </p>
+                ) : null}
+              </div>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              {loadState === "loading" || loadState === "idle" ? (
+                <div
+                  className="flex flex-col gap-2"
+                  aria-busy="true"
+                  aria-label="Loading your rooms"
                 >
-                  <h3
-                    id={
-                      hasPinned ? "dashboard-other-title" : "dashboard-all-title"
-                    }
-                    className="dashboard-section-title"
+                  <span className="sr-only">Loading your rooms…</span>
+                  <Skeleton
+                    className="h-[76px] rounded-2xl motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <Skeleton
+                    className="h-[76px] rounded-2xl motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <Skeleton
+                    className="h-[76px] rounded-2xl motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                </div>
+              ) : loadState === "error" ? (
+                <div
+                  className="flex flex-col items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4"
+                  role="alert"
+                >
+                  <p className="text-sm font-medium text-destructive wrap-anywhere">
+                    {loadError ?? "Couldn't load your rooms. Try again."}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-9"
+                    onClick={() => {
+                      void loadRooms();
+                    }}
                   >
-                    {hasPinned
-                      ? "Other rooms"
-                      : hasQuery
-                        ? "Search results"
-                        : "All rooms"}
-                  </h3>
-                  <ul className="dashboard-list">
-                    {groups.unpinned.map(renderRoom)}
-                  </ul>
-                </section>
-              ) : null}
-            </div>
-          )}
+                    Retry
+                  </Button>
+                </div>
+              ) : rooms !== null && rooms.length === 0 ? (
+                <p className="rounded-xl border border-dashed bg-muted/30 px-4 py-7 text-center text-sm text-muted-foreground">
+                  No rooms yet. Create a new room above, or open any room while
+                  signed in and it will show up here.
+                </p>
+              ) : filteredRooms.length === 0 ? (
+                <div className="flex flex-col items-start gap-3">
+                  <p className="w-full rounded-xl border border-dashed bg-muted/30 px-4 py-7 text-center text-sm text-muted-foreground">
+                    No rooms match “{searchQuery.trim()}”.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-9"
+                    onClick={() => setSearchQuery("")}
+                  >
+                    Clear search
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-5">
+                  {hasPinned ? (
+                    <section
+                      className="flex flex-col gap-2"
+                      aria-labelledby="dashboard-pinned-title"
+                    >
+                      <h3
+                        id="dashboard-pinned-title"
+                        className="text-xs font-semibold tracking-wider text-muted-foreground uppercase"
+                      >
+                        Pinned
+                      </h3>
+                      <ul className="flex list-none flex-col gap-2 p-0">
+                        {groups.pinned.map(renderRoom)}
+                      </ul>
+                    </section>
+                  ) : null}
+                  {groups.unpinned.length > 0 ? (
+                    <section
+                      className="flex flex-col gap-2"
+                      aria-labelledby={
+                        hasPinned
+                          ? "dashboard-other-title"
+                          : "dashboard-all-title"
+                      }
+                    >
+                      <h3
+                        id={
+                          hasPinned
+                            ? "dashboard-other-title"
+                            : "dashboard-all-title"
+                        }
+                        className="text-xs font-semibold tracking-wider text-muted-foreground uppercase"
+                      >
+                        {hasPinned
+                          ? "Other rooms"
+                          : hasQuery
+                            ? "Search results"
+                            : "All rooms"}
+                      </h3>
+                      <ul className="flex list-none flex-col gap-2 p-0">
+                        {groups.unpinned.map(renderRoom)}
+                      </ul>
+                    </section>
+                  ) : null}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </section>
       </div>
     </main>

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   PDF_EXPORT_CANVAS_LOADING_ERROR,
   PDF_EXPORT_FALLBACK_ERROR,
@@ -77,5 +78,39 @@ describe("mapPdfExportError", () => {
     expect(mapPdfExportError(new Error("   "))).toBe(PDF_EXPORT_FALLBACK_ERROR);
     expect(mapPdfExportError("boom")).toBe(PDF_EXPORT_FALLBACK_ERROR);
     expect(mapPdfExportError(null)).toBe(PDF_EXPORT_FALLBACK_ERROR);
+  });
+});
+
+describe("PDF export dialog migration", () => {
+  const readComponent = (name: string) =>
+    readFileSync(
+      new URL(`../../src/react-app/components/${name}`, import.meta.url),
+      "utf8"
+    );
+
+  test("keeps the dialog chunk and PDF pipeline lazily loaded", () => {
+    const control = readComponent("PdfExportControl.tsx");
+    expect(control).toContain('lazy(() => import("./PdfExportDialog"))');
+    expect(control).toContain('await import("../pdf/pdf-export")');
+    expect(control).toContain("import type { PdfExportDialogExportOptions }");
+    expect(control).toContain('data-export-pdf="true"');
+    expect(control).not.toContain("pdf-export-dialog.css");
+  });
+
+  test("uses shadcn dialog, radio group, switch, button and progress primitives", () => {
+    const dialog = readComponent("PdfExportDialog.tsx");
+    expect(dialog).toContain('from "@/components/ui/dialog"');
+    expect(dialog).toContain('from "@/components/ui/radio-group"');
+    expect(dialog).toContain('from "@/components/ui/switch"');
+    expect(dialog).toContain('from "@/components/ui/progress"');
+    expect(dialog).toContain('from "@/components/ui/button"');
+    expect(dialog).toContain("showCloseButton={false}");
+    expect(dialog).toContain('aria-label="Close export dialog"');
+    expect(dialog).toContain('aria-label="PDF export progress"');
+    expect(dialog).toContain('role="alert"');
+    expect(dialog).toContain("max-sm:top-auto");
+    expect(dialog).not.toContain("pdf-export-dialog.css");
+    expect(dialog).not.toContain("excal-client-pdf");
+    expect(dialog).not.toContain("trapTabKey");
   });
 });
