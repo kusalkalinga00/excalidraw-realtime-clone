@@ -3531,9 +3531,9 @@ const ExcalidrawComponent = () => {
       style={{ height: "100vh", width: "100%" }}
     >
       {!presenting ? (
-        // Tailwind v4's max-[480px] is exclusive (<480px); the 481px variants
-        // keep the compact HUD through exactly 480px so the strip never overflows.
-        <div className="excal-client-hud pointer-events-none fixed top-3 left-[62px] z-[25] flex items-center gap-2 max-[1080px]:top-0.5 max-[1080px]:left-2 max-[1080px]:max-w-[calc(100vw-16px)] max-[1080px]:gap-[5px] max-[480px]:gap-1 max-[481px]:gap-1">
+        // Tailwind v4 max-[Npx] is exclusive (<N), so the compact HUD uses
+        // max-[481px] to also cover exactly 480px wide viewports.
+        <div className="excal-client-hud pointer-events-none fixed top-3 left-[62px] z-[25] flex items-center gap-2 max-[1080px]:top-0.5 max-[1080px]:left-2 max-[1080px]:max-w-[calc(100vw-16px)] max-[1080px]:gap-[5px] max-[481px]:gap-1">
           {account.enabled && account.status === "signed-in" ? (
             <DashboardButton />
           ) : null}

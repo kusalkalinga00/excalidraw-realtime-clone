@@ -53,7 +53,7 @@ describe("client feedback overlay layout", () => {
     expect(canvasSource).toContain(
       "max-[1080px]:max-w-[calc(100vw-16px)]"
     );
-    expect(canvasSource).toContain("max-[480px]:gap-1");
+    expect(canvasSource).toContain("max-[481px]:gap-1");
 
     const badgeSource = readComponent("ConnectionBadge.tsx");
     expect(badgeSource).toContain("max-[1080px]:px-2");
@@ -64,7 +64,7 @@ describe("client feedback overlay layout", () => {
     expect(accessSource).toContain("max-[1080px]:gap-1");
     expect(accessSource).toContain("max-[1080px]:px-2");
     expect(accessSource).toContain("max-[1080px]:text-[11px]");
-    expect(accessSource).toContain("max-[480px]:px-1.5");
+    expect(accessSource).toContain("max-[481px]:px-1.5");
 
     const noticeSource = readComponent("NoticeToasts.tsx");
     expect(noticeSource).toContain("max-w-[calc(100vw-2rem)]");
@@ -123,8 +123,8 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain("max-[1080px]:gap-1");
     expect(source).toContain("max-[1080px]:px-2");
     expect(source).toContain("max-[1080px]:text-[11px]");
-    expect(source).toContain("max-[480px]:px-1.5");
-    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain("max-[481px]:px-1.5");
+    expect(source).toContain("max-[481px]:hidden");
     expect(source).toContain('aria-label={chipLabel}');
     expect(source).toContain('variant="outline"');
     expect(source).toContain('size="sm"');
@@ -194,7 +194,7 @@ describe("client feedback overlay layout", () => {
 
     expect(source).toContain("pointer-events-none relative flex max-w-[180px]");
     expect(source).toContain("max-[1080px]:max-w-[140px]");
-    expect(source).toContain("max-[480px]:max-w-[84px]");
+    expect(source).toContain("max-[481px]:max-w-[84px]");
     expect(source).toContain("h-6 max-w-full min-w-0");
     expect(source).toContain("h-5");
     expect(source).toContain("pointer-events-auto");
@@ -227,7 +227,7 @@ describe("client feedback overlay layout", () => {
 
     expect(source).toContain("h-6 max-w-[180px] min-w-0 shrink");
     expect(source).toContain("max-[1080px]:max-w-[120px]");
-    expect(source).toContain("max-[480px]:max-w-[84px]");
+    expect(source).toContain("max-[481px]:max-w-[84px]");
     expect(source).toContain("touch-manipulation");
     expect(source).toContain("motion-reduce:transition-none");
     expect(source).toContain("pointer-events-auto");
@@ -301,8 +301,8 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain("max-[1080px]:gap-1");
     expect(source).toContain("max-[1080px]:px-2");
     expect(source).toContain("max-[1080px]:text-[11px]");
-    expect(source).toContain("max-[480px]:px-1.5");
-    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain("max-[481px]:px-1.5");
+    expect(source).toContain("max-[481px]:hidden");
 
     const canvasSource = readComponent("ExcalidrawComponent.tsx");
     const hudStart = canvasSource.indexOf('className="excal-client-hud');
@@ -330,14 +330,14 @@ describe("client feedback overlay layout", () => {
 
   test("HUD compact rules cover exactly 480px without overflowing", () => {
     const canvasSource = readComponent("ExcalidrawComponent.tsx");
-    expect(canvasSource).toContain("max-[480px]:gap-1 max-[481px]:gap-1");
+    expect(canvasSource).toContain("max-[481px]:gap-1");
 
     const dashboardSource = readComponent("DashboardButton.tsx");
     expect(dashboardSource).toContain(
-      "max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5 max-[481px]:px-1.5 max-[481px]:has-[>svg]:px-1.5"
+      "max-[481px]:px-1.5 max-[481px]:has-[>svg]:px-1.5"
     );
     expect(dashboardSource).toContain(
-      "max-[480px]:hidden max-[481px]:hidden"
+      "max-[481px]:hidden"
     );
 
     for (const name of [
@@ -357,20 +357,20 @@ describe("client feedback overlay layout", () => {
   test("compact phone HUD fits within 375px by hiding the status label visually", () => {
     const canvasSource = readComponent("ExcalidrawComponent.tsx");
     expect(canvasSource).toContain("max-[1080px]:max-w-[calc(100vw-16px)]");
-    expect(canvasSource).toContain("max-[480px]:gap-1");
+    expect(canvasSource).toContain("max-[481px]:gap-1");
 
     const badgeSource = readComponent("ConnectionBadge.tsx");
-    expect(badgeSource).toContain("max-[480px]:p-1.5");
-    expect(badgeSource).toContain('className="max-[480px]:sr-only"');
+    expect(badgeSource).toContain("max-[481px]:p-1.5");
+    expect(badgeSource).toContain('className="max-[481px]:sr-only"');
     expect(badgeSource).toContain("max-[1080px]:size-1.5");
 
     const roomSource = readComponent("RoomName.tsx");
-    expect(roomSource).toContain("max-[480px]:max-w-[84px]");
-    expect(roomSource).toContain("max-[480px]:px-1.5");
+    expect(roomSource).toContain("max-[481px]:max-w-[84px]");
+    expect(roomSource).toContain("max-[481px]:px-1.5");
 
     const displayNameSource = readComponent("DisplayNameControl.tsx");
-    expect(displayNameSource).toContain("max-[480px]:max-w-[84px]");
-    expect(displayNameSource).toContain("max-[480px]:px-1.5");
+    expect(displayNameSource).toContain("max-[481px]:max-w-[84px]");
+    expect(displayNameSource).toContain("max-[481px]:px-1.5");
   });
 
   test("version history panel uses shadcn, useTheme, and AlertDialog confirms", () => {
@@ -531,7 +531,7 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain('from "./SidePanel"');
     expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("max-[1080px]:h-5");
-    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain("max-[481px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring");
     expect(source).toContain('className="sr-only"');
@@ -562,7 +562,7 @@ describe("client feedback overlay layout", () => {
     // HUD chip matches the shared shadcn pill and drops its label below 480px.
     expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("max-[1080px]:h-5");
-    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain("max-[481px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring-[3px]");
     expect(source).toContain('className="sr-only"');

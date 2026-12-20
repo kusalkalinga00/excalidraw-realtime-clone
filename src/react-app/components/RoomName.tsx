@@ -33,7 +33,7 @@ const normalizeRoomName = (name: string | null): string | null => {
 const CHIP_CLASS = cn(
   "h-6 max-w-full min-w-0 touch-manipulation rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none",
   "max-[1080px]:h-5 max-[1080px]:px-2 max-[1080px]:text-[11px]",
-  "max-[480px]:px-1.5 max-[481px]:px-1.5"
+  "max-[481px]:px-1.5"
 );
 
 /**
@@ -222,7 +222,7 @@ const RoomName = ({ name, canEdit, onRename }: RoomNameProps) => {
   return (
     <div
       ref={containerRef}
-      className="pointer-events-none relative flex max-w-[180px] min-w-0 flex-[0_1_auto] items-center max-[1080px]:max-w-[140px] max-[480px]:max-w-[84px] max-[481px]:max-w-[84px]"
+      className="pointer-events-none relative flex max-w-[180px] min-w-0 flex-[0_1_auto] items-center max-[1080px]:max-w-[140px] max-[481px]:max-w-[84px]"
     >
       {editing ? (
         <form

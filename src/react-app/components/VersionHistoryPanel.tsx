@@ -1030,7 +1030,7 @@ const VersionHistoryPanel = ({
             variant="outline"
             size="sm"
             data-active={open ? "true" : undefined}
-            className="h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 has-[>svg]:px-2.5 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[480px]:gap-[3px] max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5 max-[481px]:gap-[3px] max-[481px]:px-1.5 max-[481px]:has-[>svg]:px-1.5"
+            className="h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none hover:bg-accent hover:text-accent-foreground data-[active=true]:border-primary/50 data-[active=true]:bg-primary/10 has-[>svg]:px-2.5 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[481px]:gap-[3px] max-[481px]:px-1.5 max-[481px]:has-[>svg]:px-1.5"
             aria-label="Version history"
             aria-haspopup="dialog"
             aria-expanded={open}
@@ -1041,7 +1041,7 @@ const VersionHistoryPanel = ({
               className="size-3.5 max-[1080px]:size-[11px]"
               aria-hidden="true"
             />
-            <span className="max-[480px]:hidden max-[481px]:hidden">History</span>
+            <span className="max-[481px]:hidden">History</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>Version history</TooltipContent>
