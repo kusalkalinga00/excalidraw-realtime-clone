@@ -55,6 +55,7 @@ import {
 import { roomRouteParams } from "../room-router";
 import { validateRoomNameInput } from "../room-meta-api";
 import SiteHeader, { siteNavLinkClass } from "./SiteHeader";
+import SwashHighlight from "./sketchbook/SwashHighlight";
 
 type LoadState = "idle" | "loading" | "ready" | "error";
 
@@ -74,24 +75,6 @@ const COPY_FEEDBACK_MS = 2_500;
 
 const sketchPanelClass =
   "rounded-3xl border border-border/80 bg-card/90 shadow-[0_20px_50px_-40px_rgba(28,25,23,0.45)] dark:shadow-none";
-
-const SwashHighlight = ({ children }: { children: ReactNode }) => (
-  <span className="relative inline-block px-2 whitespace-nowrap">
-    <svg
-      viewBox="0 0 320 90"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-      focusable="false"
-      className="absolute inset-x-0 top-1/2 z-0 h-[1.18em] w-full -translate-y-1/2 -rotate-1 text-highlight"
-    >
-      <path
-        d="M 12 26 C 62 12 136 16 198 10 C 244 6 286 12 310 22 L 304 68 C 264 80 212 82 158 78 C 104 74 54 80 16 70 Z"
-        fill="currentColor"
-      />
-    </svg>
-    <span className="relative z-10 text-highlight-ink">{children}</span>
-  </span>
-);
 
 const SketchPageTitle = ({
   id,
