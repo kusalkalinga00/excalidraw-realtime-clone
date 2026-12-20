@@ -323,6 +323,12 @@
     scroll-behavior: auto;
   }
 
+  .landing-page .landing-cursor,
+  .landing-page .landing-float,
+  .landing-page .landing-twinkle {
+    animation: none !important;
+  }
+
   .landing-page *,
   .landing-page *::before,
   .landing-page *::after {

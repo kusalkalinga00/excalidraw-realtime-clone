@@ -115,7 +115,7 @@ const RoomLauncher = ({
             </form>
           </div>
 
-          <div
+          <section
             aria-labelledby="recent-rooms-title"
             className="border-t border-border/70 bg-muted/20 px-5 py-6 sm:px-7 sm:py-7 md:border-t-0"
           >
@@ -204,7 +204,7 @@ const RoomLauncher = ({
                 })}
               </ul>
             )}
-          </div>
+          </section>
         </CardContent>
       </Card>
     </section>

@@ -105,6 +105,7 @@ describe("landing page", () => {
     const reduced = css.slice(
       css.indexOf("@media (prefers-reduced-motion: reduce)")
     );
+    expect(reduced).toContain(".landing-page .landing-cursor");
     expect(reduced).toContain(".landing-page *");
     expect(reduced).toContain("animation: none !important;");
     expect(reduced).toContain("transition: none !important;");
