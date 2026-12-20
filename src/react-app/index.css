@@ -214,6 +214,14 @@
   background-size: 22px 22px;
 }
 
+.landing-doodle-paper {
+  background-image: radial-gradient(
+    var(--landing-paper-dot) 1px,
+    transparent 1px
+  );
+  background-size: 18px 18px;
+}
+
 @keyframes landing-drift-1 {
   0%,
   100% {
