@@ -3,7 +3,28 @@
 
 @custom-variant dark (&:is(.dark *));
 
+@font-face {
+  font-family: "Excalifont";
+  src: url("/fonts/Excalifont-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
 @theme inline {
+  --font-hand: "Excalifont", "Segoe Print", "Bradley Hand", "Comic Sans MS",
+    cursive;
+  --color-highlight: var(--landing-highlight);
+  --color-highlight-ink: var(--landing-highlight-ink);
+  --color-ink-violet: var(--landing-violet);
+  --color-ink-violet-soft: var(--landing-violet-soft);
+  --color-cursor-1: var(--landing-cursor-1);
+  --color-cursor-2: var(--landing-cursor-2);
+  --color-cursor-3: var(--landing-cursor-3);
+  --color-sticky: var(--landing-sticky);
+  --color-sticky-ink: var(--landing-sticky-ink);
+  --color-paper-dot: var(--landing-paper-dot);
+  --color-live: var(--landing-live);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -53,6 +74,17 @@
   --z-index-overlay: 1100;
   --z-index-popover: 1110;
   --z-index-tooltip: 1120;
+  --landing-highlight: #fde047;
+  --landing-highlight-ink: #1c1917;
+  --landing-violet: #514dc4;
+  --landing-violet-soft: rgba(81, 77, 196, 0.12);
+  --landing-cursor-1: #5b57d1;
+  --landing-cursor-2: #c2410c;
+  --landing-cursor-3: #0f766e;
+  --landing-sticky: #fde68a;
+  --landing-sticky-ink: #422006;
+  --landing-paper-dot: rgba(28, 25, 23, 0.12);
+  --landing-live: #059669;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -88,6 +120,17 @@
 }
 
 .dark {
+  --landing-highlight: #facc15;
+  --landing-highlight-ink: #1c1917;
+  --landing-violet: #b3afff;
+  --landing-violet-soft: rgba(179, 175, 255, 0.16);
+  --landing-cursor-1: #5b57d1;
+  --landing-cursor-2: #c2410c;
+  --landing-cursor-3: #0f766e;
+  --landing-sticky: #fcd34d;
+  --landing-sticky-ink: #422006;
+  --landing-paper-dot: rgba(250, 250, 249, 0.14);
+  --landing-live: #34d399;
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -165,5 +208,132 @@
     [data-sonner-toaster][data-y-position="bottom"] {
       --offset-bottom: 64px !important;
     }
+  }
+}
+
+/* Landing page: sketchbook paper, hand-drawn motion and its off switch. */
+.landing-paper {
+  background-color: var(--background);
+  background-image: radial-gradient(
+    var(--landing-paper-dot) 1px,
+    transparent 1px
+  );
+  background-size: 22px 22px;
+}
+
+.landing-doodle-paper {
+  background-image: radial-gradient(
+    var(--landing-paper-dot) 1px,
+    transparent 1px
+  );
+  background-size: 18px 18px;
+}
+
+@keyframes landing-drift-1 {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  35% {
+    transform: translate(14px, -10px);
+  }
+  70% {
+    transform: translate(-6px, 8px);
+  }
+}
+
+@keyframes landing-drift-2 {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  40% {
+    transform: translate(-12px, 9px);
+  }
+  75% {
+    transform: translate(8px, 14px);
+  }
+}
+
+@keyframes landing-drift-3 {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  45% {
+    transform: translate(11px, 11px);
+  }
+  80% {
+    transform: translate(-9px, -7px);
+  }
+}
+
+@keyframes landing-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes landing-twinkle {
+  0%,
+  100% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.82);
+  }
+}
+
+.landing-cursor--1 {
+  animation: landing-drift-1 7s ease-in-out infinite;
+}
+
+.landing-cursor--2 {
+  animation: landing-drift-2 8.5s ease-in-out infinite;
+}
+
+.landing-cursor--3 {
+  animation: landing-drift-3 9.5s ease-in-out infinite;
+}
+
+.landing-float {
+  animation: landing-bob 6s ease-in-out infinite;
+}
+
+.landing-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: landing-twinkle 4.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:has(.landing-page) {
+    scroll-behavior: smooth;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:has(.landing-page) {
+    scroll-behavior: auto;
+  }
+
+  .landing-page .landing-cursor,
+  .landing-page .landing-float,
+  .landing-page .landing-twinkle {
+    animation: none !important;
+  }
+
+  .landing-page *,
+  .landing-page *::before,
+  .landing-page *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
