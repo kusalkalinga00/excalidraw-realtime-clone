@@ -225,7 +225,7 @@ const DisplayNameControl = ({
               className={cn(
                 "pointer-events-auto h-6 max-w-[180px] min-w-0 shrink touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none has-[>svg]:px-2.5",
                 "max-[1080px]:h-5 max-[1080px]:max-w-[120px] max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px]",
-                "max-[480px]:max-w-[84px] max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5",
+                "max-[920px]:max-w-[84px] max-[920px]:px-1.5 max-[920px]:has-[>svg]:px-1.5",
                 customName ? "border-primary/40" : ""
               )}
             >

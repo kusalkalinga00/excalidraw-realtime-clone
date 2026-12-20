@@ -149,11 +149,51 @@ describe("account and dashboard layout", () => {
       "landing-paper"
     );
     expect(readSource("components/LoginPage.tsx")).toContain(
+      "sketchbook-page landing-paper"
+    );
+    expect(readSource("components/LoginPage.tsx")).not.toContain(
       "from-muted/50 via-background to-background"
     );
     expect(readSource("components/DashboardPage.tsx")).not.toContain(
       "from-muted/50 via-background to-background"
     );
+  });
+
+  test("login page uses the sketchbook shell, Excalifont title and accessible SVGs", () => {
+    const login = readSource("components/LoginPage.tsx");
+    const swash = readSource("components/sketchbook/SwashHighlight.tsx");
+
+    expect(login).toContain('from "./SiteHeader"');
+    expect(login).toContain('<SiteHeader currentPage="login" />');
+    expect(login).toContain("sketchbook-page landing-paper");
+    expect(login).toContain('id="login-title"');
+    expect(login).toContain('id="login-disabled-title"');
+    expect(login).toContain('id="login-unconfigured-title"');
+    expect(login).toContain('id="login-sent-title"');
+    expect(login).toContain('aria-label="Checking your session"');
+    expect(login).toContain('aria-label="Redirecting"');
+
+    expect(login).toContain("<h1");
+    expect(login).toContain("font-hand text-4xl");
+    expect(login.match(/<h1[\s>]/g)?.length ?? 0).toBe(1);
+    expect(login).toContain("<SwashHighlight>back</SwashHighlight>");
+    expect(login).toContain("<DisabledAccountsDoodle />");
+    expect(login).toContain("<UnconfiguredSignInDoodle />");
+
+    for (const match of login.matchAll(/<svg[\s\S]*?>/g)) {
+      expect(match[0]).toContain('aria-hidden="true"');
+    }
+    expect(swash).toContain('aria-hidden="true"');
+
+    expect(login).toContain("Continue with Google");
+    expect(login).toContain("<GoogleMark />");
+    expect(login).toContain(
+      "/api/auth/google/start?next=${encodeURIComponent(next)}"
+    );
+    expect(login).toContain("<form");
+    expect(login).toContain("onSubmit={handleSubmit}");
+    expect(login).toContain("Send sign-in link");
+    expect(login).toContain('role="separator"');
   });
 
   test("dashboard uses sketchbook header, paper, Excalifont title and reduced motion", () => {

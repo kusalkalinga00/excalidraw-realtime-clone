@@ -17,8 +17,9 @@ export interface SiteHeaderProps {
   /**
    * The landing page shows a Dashboard shortcut beside the account menu. The
    * dashboard is already there, so it keeps only its existing account menu.
+   * The login page hides the redundant sign-in shortcut.
    */
-  currentPage?: "home" | "dashboard";
+  currentPage?: "home" | "dashboard" | "login";
 }
 
 const SiteHeader = ({
@@ -72,7 +73,7 @@ const SiteHeader = ({
                   <AccountMenu />
                 </div>
               )
-            ) : currentPage === "dashboard" ? null : (
+            ) : currentPage === "dashboard" || currentPage === "login" ? null : (
               <Button
                 asChild
                 variant="outline"

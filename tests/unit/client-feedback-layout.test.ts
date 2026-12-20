@@ -53,7 +53,7 @@ describe("client feedback overlay layout", () => {
     expect(canvasSource).toContain(
       "max-[1080px]:max-w-[calc(100vw-16px)]"
     );
-    expect(canvasSource).toContain("max-[480px]:gap-1");
+    expect(canvasSource).toContain("max-[920px]:gap-1");
 
     const badgeSource = readComponent("ConnectionBadge.tsx");
     expect(badgeSource).toContain("max-[1080px]:px-2");
@@ -64,7 +64,7 @@ describe("client feedback overlay layout", () => {
     expect(accessSource).toContain("max-[1080px]:gap-1");
     expect(accessSource).toContain("max-[1080px]:px-2");
     expect(accessSource).toContain("max-[1080px]:text-[11px]");
-    expect(accessSource).toContain("max-[480px]:px-1.5");
+    expect(accessSource).toContain("max-[920px]:px-1.5");
 
     const noticeSource = readComponent("NoticeToasts.tsx");
     expect(noticeSource).toContain("max-w-[calc(100vw-2rem)]");
@@ -123,8 +123,8 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain("max-[1080px]:gap-1");
     expect(source).toContain("max-[1080px]:px-2");
     expect(source).toContain("max-[1080px]:text-[11px]");
-    expect(source).toContain("max-[480px]:px-1.5");
-    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain("max-[920px]:px-1.5");
+    expect(source).toContain("max-[920px]:hidden");
     expect(source).toContain('aria-label={chipLabel}');
     expect(source).toContain('variant="outline"');
     expect(source).toContain('size="sm"');
@@ -194,7 +194,7 @@ describe("client feedback overlay layout", () => {
 
     expect(source).toContain("pointer-events-none relative flex max-w-[180px]");
     expect(source).toContain("max-[1080px]:max-w-[140px]");
-    expect(source).toContain("max-[480px]:max-w-[84px]");
+    expect(source).toContain("max-[920px]:max-w-[84px]");
     expect(source).toContain("h-6 max-w-full min-w-0");
     expect(source).toContain("h-5");
     expect(source).toContain("pointer-events-auto");
@@ -227,7 +227,7 @@ describe("client feedback overlay layout", () => {
 
     expect(source).toContain("h-6 max-w-[180px] min-w-0 shrink");
     expect(source).toContain("max-[1080px]:max-w-[120px]");
-    expect(source).toContain("max-[480px]:max-w-[84px]");
+    expect(source).toContain("max-[920px]:max-w-[84px]");
     expect(source).toContain("touch-manipulation");
     expect(source).toContain("motion-reduce:transition-none");
     expect(source).toContain("pointer-events-auto");
@@ -277,23 +277,119 @@ describe("client feedback overlay layout", () => {
     expect(hudMarkup).toContain("signInNext={buildRoomPath(drawId)}");
   });
 
-  test("compact phone HUD fits within 375px by hiding the status label visually", () => {
+  test("dashboard HUD pill links signed-in users first in the room HUD", () => {
+    const source = readComponent("DashboardButton.tsx");
+    expect(source).not.toContain("client-feedback.css");
+    expect(source).toContain('from "@tanstack/react-router"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain("LayoutDashboard");
+    expect(source).toContain('to="/dashboard"');
+    expect(source).toContain('aria-label="Go to dashboard"');
+    expect(source).toContain('aria-hidden="true"');
+    expect(source).toContain("text-white");
+
+    // Red filled pill with an AA-contrast dark-mode equivalent and focus ring.
+    expect(source).toContain("bg-red-600 text-white");
+    expect(source).toContain("border-red-700/60");
+    expect(source).toContain("hover:bg-red-700");
+    expect(source).toContain("dark:bg-red-700");
+    expect(source).toContain("focus-visible:ring-[3px]");
+
+    // Same pill sizing and responsive shrink rules as the Share trigger.
+    expect(source).toContain("pointer-events-auto h-6");
+    expect(source).toContain("max-[1080px]:h-5");
+    expect(source).toContain("max-[1080px]:gap-1");
+    expect(source).toContain("max-[1080px]:px-2");
+    expect(source).toContain("max-[1080px]:text-[11px]");
+    expect(source).toContain("max-[920px]:px-1.5");
+    expect(source).toContain("max-[920px]:hidden");
+
+    const canvasSource = readComponent("ExcalidrawComponent.tsx");
+    const hudStart = canvasSource.indexOf('className="excal-client-hud');
+    const hudEnd = canvasSource.indexOf("<RoomLoading", hudStart);
+    const hudMarkup = canvasSource.slice(hudStart, hudEnd);
+    const hudContentStart = hudMarkup.indexOf(">") + 1;
+    const dashboardIndex = hudMarkup.indexOf("<DashboardButton />");
+    const connectionIndex = hudMarkup.indexOf("<ConnectionBadge");
+    expect(hudStart).toBeGreaterThan(-1);
+    expect(dashboardIndex).toBeGreaterThan(-1);
+    expect(connectionIndex).toBeGreaterThan(dashboardIndex);
+
+    // The button is gated on `account.enabled && account.status === "signed-in"`
+    // and is the first item inside the HUD.
+    expect(
+      hudMarkup.slice(hudContentStart, dashboardIndex).trim()
+    ).toBe('{account.enabled && account.status === "signed-in" ? (');
+    const gateStart = hudMarkup.indexOf(
+      '{account.enabled && account.status === "signed-in" ? ('
+    );
+    const gateEnd = hudMarkup.indexOf(") : null}", gateStart);
+    expect(gateStart).toBeGreaterThan(-1);
+    expect(gateEnd).toBeGreaterThan(dashboardIndex);
+  });
+
+  test("HUD compact rules use one raised breakpoint below 920px without overflowing", () => {
+    const canvasSource = readComponent("ExcalidrawComponent.tsx");
+    expect(canvasSource).toContain("max-[920px]:gap-1");
+
+    const dashboardSource = readComponent("DashboardButton.tsx");
+    expect(dashboardSource).toContain(
+      "max-[920px]:px-1.5 max-[920px]:has-[>svg]:px-1.5"
+    );
+    expect(dashboardSource).toContain(
+      "max-[920px]:hidden"
+    );
+
+    for (const name of [
+      "ConnectionBadge.tsx",
+      "RoomName.tsx",
+      "AccessControl.tsx",
+      "DisplayNameControl.tsx",
+      "ShareDialog.tsx",
+      "SlidesPanel.tsx",
+      "VersionHistoryPanel.tsx",
+      "CommentsPanel.tsx",
+    ]) {
+      expect(readComponent(name)).toContain("max-[920px]:");
+    }
+  });
+
+  test("HUD chip files drop the old 480px phone breakpoint", () => {
+    for (const name of [
+      "ExcalidrawComponent.tsx",
+      "DashboardButton.tsx",
+      "ConnectionBadge.tsx",
+      "RoomName.tsx",
+      "AccessControl.tsx",
+      "DisplayNameControl.tsx",
+      "ShareDialog.tsx",
+      "SlidesPanel.tsx",
+      "VersionHistoryPanel.tsx",
+      "CommentsPanel.tsx",
+    ]) {
+      const source = readComponent(name);
+      expect(source).not.toContain("max-[481px]");
+      expect(source).not.toContain("max-[480px]");
+    }
+  });
+
+  test("compact HUD fits within 375px by hiding the status label visually", () => {
     const canvasSource = readComponent("ExcalidrawComponent.tsx");
     expect(canvasSource).toContain("max-[1080px]:max-w-[calc(100vw-16px)]");
-    expect(canvasSource).toContain("max-[480px]:gap-1");
+    expect(canvasSource).toContain("max-[920px]:gap-1");
 
     const badgeSource = readComponent("ConnectionBadge.tsx");
-    expect(badgeSource).toContain("max-[480px]:p-1.5");
-    expect(badgeSource).toContain('className="max-[480px]:sr-only"');
+    expect(badgeSource).toContain("max-[920px]:p-1.5");
+    expect(badgeSource).toContain('className="max-[920px]:sr-only"');
     expect(badgeSource).toContain("max-[1080px]:size-1.5");
 
     const roomSource = readComponent("RoomName.tsx");
-    expect(roomSource).toContain("max-[480px]:max-w-[84px]");
-    expect(roomSource).toContain("max-[480px]:px-1.5");
+    expect(roomSource).toContain("max-[920px]:max-w-[84px]");
+    expect(roomSource).toContain("max-[920px]:px-1.5");
 
     const displayNameSource = readComponent("DisplayNameControl.tsx");
-    expect(displayNameSource).toContain("max-[480px]:max-w-[84px]");
-    expect(displayNameSource).toContain("max-[480px]:px-1.5");
+    expect(displayNameSource).toContain("max-[920px]:max-w-[84px]");
+    expect(displayNameSource).toContain("max-[920px]:px-1.5");
   });
 
   test("version history panel uses shadcn, useTheme, and AlertDialog confirms", () => {
@@ -454,7 +550,7 @@ describe("client feedback overlay layout", () => {
     expect(source).toContain('from "./SidePanel"');
     expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("max-[1080px]:h-5");
-    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain("max-[920px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring");
     expect(source).toContain('className="sr-only"');
@@ -482,10 +578,10 @@ describe("client feedback overlay layout", () => {
     expect(source).not.toContain("excal-client-slides");
     expect(source).not.toContain("client-feedback.css");
 
-    // HUD chip matches the shared shadcn pill and drops its label below 480px.
+    // HUD chip matches the shared shadcn pill and drops its label below 920px.
     expect(source).toContain("h-6 touch-manipulation gap-1.5 rounded-full");
     expect(source).toContain("max-[1080px]:h-5");
-    expect(source).toContain("max-[480px]:hidden");
+    expect(source).toContain("max-[920px]:hidden");
     expect(source).toContain("data-[active=true]:border-primary/50");
     expect(source).toContain("focus-visible:ring-[3px]");
     expect(source).toContain('className="sr-only"');
