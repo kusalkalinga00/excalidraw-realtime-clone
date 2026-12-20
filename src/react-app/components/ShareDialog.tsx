@@ -466,13 +466,13 @@ const ShareDialog = ({
               variant="outline"
               size="sm"
               aria-label={chipLabel}
-              className="pointer-events-auto h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none has-[>svg]:px-2.5 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[481px]:px-1.5 max-[481px]:has-[>svg]:px-1.5"
+              className="pointer-events-auto h-6 touch-manipulation gap-1.5 rounded-full border-border/80 bg-popover/90 px-2.5 text-xs font-medium text-popover-foreground shadow-sm backdrop-blur-md motion-reduce:transition-none has-[>svg]:px-2.5 max-[1080px]:h-5 max-[1080px]:gap-1 max-[1080px]:px-2 max-[1080px]:has-[>svg]:px-2 max-[1080px]:text-[11px] max-[920px]:px-1.5 max-[920px]:has-[>svg]:px-1.5"
             >
               <Link2
                 className="size-3.5 max-[1080px]:size-3"
                 aria-hidden="true"
               />
-              <span className="max-[481px]:hidden">Share</span>
+              <span className="max-[920px]:hidden">Share</span>
             </Button>
           </DialogTrigger>
         </TooltipTrigger>

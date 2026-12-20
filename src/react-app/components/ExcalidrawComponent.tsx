@@ -3531,9 +3531,12 @@ const ExcalidrawComponent = () => {
       style={{ height: "100vh", width: "100%" }}
     >
       {!presenting ? (
-        // Tailwind v4 max-[Npx] is exclusive (<N), so the compact HUD uses
-        // max-[481px] to also cover exactly 480px wide viewports.
-        <div className="excal-client-hud pointer-events-none fixed top-3 left-[62px] z-[25] flex items-center gap-2 max-[1080px]:top-0.5 max-[1080px]:left-2 max-[1080px]:max-w-[calc(100vw-16px)] max-[1080px]:gap-[5px] max-[481px]:gap-1">
+        // Tailwind v4 max-[Npx] is exclusive (<N), so the single compact HUD
+        // breakpoint uses max-[920px] (applies up to 919px). That covers the
+        // 481-899px range where full chip labels overflow the HUD; at 920px+
+        // the full compact labels fit (worst case ~879px with the longest
+        // room and display names) before the base 1080px desktop sizing.
+        <div className="excal-client-hud pointer-events-none fixed top-3 left-[62px] z-[25] flex items-center gap-2 max-[1080px]:top-0.5 max-[1080px]:left-2 max-[1080px]:max-w-[calc(100vw-16px)] max-[1080px]:gap-[5px] max-[920px]:gap-1">
           {account.enabled && account.status === "signed-in" ? (
             <DashboardButton />
           ) : null}
