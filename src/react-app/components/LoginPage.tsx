@@ -728,7 +728,7 @@ const LoginPage = ({ next, error = null }: LoginPageProps) => {
         <LoginCard
           id="login-title"
           eyebrow={
-            <p className="inline-flex items-center gap-2 rounded-full border border-border bg-background/70 px-3 py-1 text-xs font-semibold tracking-[0.13em] text-muted-foreground uppercase">
+            <p className="inline-flex w-fit items-center gap-2 rounded-full border border-border bg-background/70 px-3 py-1 text-xs font-semibold tracking-[0.13em] text-muted-foreground uppercase">
               <span
                 className="size-1.5 rounded-full bg-live"
                 aria-hidden="true"
