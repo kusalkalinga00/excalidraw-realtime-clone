@@ -127,6 +127,7 @@ import { recordRecentRoom } from "../recent-rooms";
 import { createLibraryStorageAdapter } from "../library-storage";
 import AccessControl, { type AccessDialogResult } from "./AccessControl";
 import ConnectionBadge from "./ConnectionBadge";
+import DashboardButton from "./DashboardButton";
 import DisplayNameControl from "./DisplayNameControl";
 import NoticeToasts from "./NoticeToasts";
 import PrivateRoomCard from "./PrivateRoomCard";
@@ -3531,6 +3532,9 @@ const ExcalidrawComponent = () => {
     >
       {!presenting ? (
         <div className="excal-client-hud pointer-events-none fixed top-3 left-[62px] z-[25] flex items-center gap-2 max-[1080px]:top-0.5 max-[1080px]:left-2 max-[1080px]:max-w-[calc(100vw-16px)] max-[1080px]:gap-[5px] max-[480px]:gap-1">
+          {account.enabled && account.status === "signed-in" ? (
+            <DashboardButton />
+          ) : null}
           <ConnectionBadge status={connectionStatus} />
           <RoomName
             name={roomName}

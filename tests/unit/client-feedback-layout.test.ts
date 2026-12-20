@@ -277,6 +277,57 @@ describe("client feedback overlay layout", () => {
     expect(hudMarkup).toContain("signInNext={buildRoomPath(drawId)}");
   });
 
+  test("dashboard HUD pill links signed-in users first in the room HUD", () => {
+    const source = readComponent("DashboardButton.tsx");
+    expect(source).not.toContain("client-feedback.css");
+    expect(source).toContain('from "@tanstack/react-router"');
+    expect(source).toContain('from "@/components/ui/button"');
+    expect(source).toContain("LayoutDashboard");
+    expect(source).toContain('to="/dashboard"');
+    expect(source).toContain('aria-label="Go to dashboard"');
+    expect(source).toContain('aria-hidden="true"');
+    expect(source).toContain("text-white");
+
+    // Red filled pill with an AA-contrast dark-mode equivalent and focus ring.
+    expect(source).toContain("bg-red-600 text-white");
+    expect(source).toContain("border-red-700/60");
+    expect(source).toContain("hover:bg-red-700");
+    expect(source).toContain("dark:bg-red-700");
+    expect(source).toContain("focus-visible:ring-[3px]");
+
+    // Same pill sizing and responsive shrink rules as the Share trigger.
+    expect(source).toContain("pointer-events-auto h-6");
+    expect(source).toContain("max-[1080px]:h-5");
+    expect(source).toContain("max-[1080px]:gap-1");
+    expect(source).toContain("max-[1080px]:px-2");
+    expect(source).toContain("max-[1080px]:text-[11px]");
+    expect(source).toContain("max-[480px]:px-1.5");
+    expect(source).toContain("max-[480px]:hidden");
+
+    const canvasSource = readComponent("ExcalidrawComponent.tsx");
+    const hudStart = canvasSource.indexOf('className="excal-client-hud');
+    const hudEnd = canvasSource.indexOf("<RoomLoading", hudStart);
+    const hudMarkup = canvasSource.slice(hudStart, hudEnd);
+    const hudContentStart = hudMarkup.indexOf(">") + 1;
+    const dashboardIndex = hudMarkup.indexOf("<DashboardButton />");
+    const connectionIndex = hudMarkup.indexOf("<ConnectionBadge");
+    expect(hudStart).toBeGreaterThan(-1);
+    expect(dashboardIndex).toBeGreaterThan(-1);
+    expect(connectionIndex).toBeGreaterThan(dashboardIndex);
+
+    // The button is gated on `account.enabled && account.status === "signed-in"`
+    // and is the first item inside the HUD.
+    expect(
+      hudMarkup.slice(hudContentStart, dashboardIndex).trim()
+    ).toBe('{account.enabled && account.status === "signed-in" ? (');
+    const gateStart = hudMarkup.indexOf(
+      '{account.enabled && account.status === "signed-in" ? ('
+    );
+    const gateEnd = hudMarkup.indexOf(") : null}", gateStart);
+    expect(gateStart).toBeGreaterThan(-1);
+    expect(gateEnd).toBeGreaterThan(dashboardIndex);
+  });
+
   test("compact phone HUD fits within 375px by hiding the status label visually", () => {
     const canvasSource = readComponent("ExcalidrawComponent.tsx");
     expect(canvasSource).toContain("max-[1080px]:max-w-[calc(100vw-16px)]");
