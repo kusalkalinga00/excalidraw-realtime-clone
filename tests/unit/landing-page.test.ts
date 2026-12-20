@@ -110,6 +110,8 @@ describe("landing page", () => {
     );
     expect(reduced).toContain(".landing-page .landing-cursor");
     expect(reduced).toContain(".landing-page *");
+    expect(reduced).toContain(".sketchbook-page .landing-cursor");
+    expect(reduced).toContain(".sketchbook-page *");
     expect(reduced).toContain("animation: none !important;");
     expect(reduced).toContain("transition: none !important;");
   });

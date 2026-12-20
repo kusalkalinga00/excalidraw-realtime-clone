@@ -115,7 +115,7 @@ const HomePage = () => {
   };
 
   return (
-    <div className="landing-page landing-paper flex min-h-dvh flex-col text-foreground">
+    <div className="landing-page landing-paper sketchbook-page flex min-h-dvh flex-col text-foreground">
       <SiteHeader
         nav={
           <>
