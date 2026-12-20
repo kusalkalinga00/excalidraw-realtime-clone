@@ -120,7 +120,8 @@ describe("shadcn foundation", () => {
     expect(switcher).toContain('value: "dark"');
     expect(switcher).toContain('value: "system"');
 
-    expect(read("components/HomePage.tsx")).toContain("<ThemeSwitcher />");
+    expect(read("components/SiteHeader.tsx")).toContain("<ThemeSwitcher />");
+    expect(read("components/HomePage.tsx")).toContain("<SiteHeader");
     expect(read("components/DashboardPage.tsx")).toContain("<ThemeSwitcher />");
 
     const canvas = read("components/ExcalidrawComponent.tsx");

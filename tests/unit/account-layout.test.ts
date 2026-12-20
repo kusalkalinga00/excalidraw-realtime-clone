@@ -124,9 +124,14 @@ describe("account and dashboard layout", () => {
       "components/LoginPage.tsx",
       "components/DashboardPage.tsx",
     ]) {
-      const source = readSource(page);
-      expect(source).toContain("text-muted-foreground");
-      expect(source).not.toContain("home-page");
+      expect(readSource(page)).not.toContain("home-page");
+    }
+    for (const page of [
+      "components/SiteHeader.tsx",
+      "components/LoginPage.tsx",
+      "components/DashboardPage.tsx",
+    ]) {
+      expect(readSource(page)).toContain("text-muted-foreground");
     }
     expect(readSource("components/HomePage.tsx")).toContain("landing-paper");
     for (const page of [
