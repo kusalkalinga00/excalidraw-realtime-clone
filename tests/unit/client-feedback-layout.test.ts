@@ -328,6 +328,32 @@ describe("client feedback overlay layout", () => {
     expect(gateEnd).toBeGreaterThan(dashboardIndex);
   });
 
+  test("HUD compact rules cover exactly 480px without overflowing", () => {
+    const canvasSource = readComponent("ExcalidrawComponent.tsx");
+    expect(canvasSource).toContain("max-[480px]:gap-1 max-[481px]:gap-1");
+
+    const dashboardSource = readComponent("DashboardButton.tsx");
+    expect(dashboardSource).toContain(
+      "max-[480px]:px-1.5 max-[480px]:has-[>svg]:px-1.5 max-[481px]:px-1.5 max-[481px]:has-[>svg]:px-1.5"
+    );
+    expect(dashboardSource).toContain(
+      "max-[480px]:hidden max-[481px]:hidden"
+    );
+
+    for (const name of [
+      "ConnectionBadge.tsx",
+      "RoomName.tsx",
+      "AccessControl.tsx",
+      "DisplayNameControl.tsx",
+      "ShareDialog.tsx",
+      "SlidesPanel.tsx",
+      "VersionHistoryPanel.tsx",
+      "CommentsPanel.tsx",
+    ]) {
+      expect(readComponent(name)).toContain("max-[481px]:");
+    }
+  });
+
   test("compact phone HUD fits within 375px by hiding the status label visually", () => {
     const canvasSource = readComponent("ExcalidrawComponent.tsx");
     expect(canvasSource).toContain("max-[1080px]:max-w-[calc(100vw-16px)]");
