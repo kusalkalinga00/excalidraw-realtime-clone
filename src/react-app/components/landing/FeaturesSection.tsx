@@ -33,7 +33,7 @@ const FEATURES: Feature[] = [
     blurb: "Send a link that lets people in on your terms.",
     points: [
       "Create view-only or edit links for any room",
-      "Protect a room with a shared passphrase",
+      "Protect a room with a password or passphrase",
       "Rotate or revoke links whenever you like",
     ],
     Doodle: ShareLinksDoodle,

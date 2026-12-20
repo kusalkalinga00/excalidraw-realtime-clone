@@ -1,6 +1,6 @@
 const STEPS = [
   {
-    title: "Open a room",
+    title: "Create a room",
     body: "Hit New room and you are on a fresh canvas in a second. No account, no setup, no blank-page ceremony.",
   },
   {

@@ -148,7 +148,7 @@ export const ShareLinksDoodle = () => (
         strokeWidth="2.5"
       />
     </g>
-    <text x="124" y="98" className="fill-foreground text-[14px] font-medium">
+    <text x="136" y="98" className="fill-foreground text-[14px] font-medium">
       room.link/desk-7
     </text>
     <rect
@@ -293,19 +293,6 @@ export const HistoryDoodle = () => (
         strokeLinejoin="round"
       />
     </g>
-    <path
-      d="M 286 152 C 302 140 316 142 328 154"
-      className="fill-none stroke-ink-violet"
-      strokeWidth="2.5"
-      strokeLinecap="round"
-      strokeDasharray="6 7"
-    />
-    <path
-      d="M 328 154 L 316 153 M 328 154 L 321 143"
-      className="fill-none stroke-ink-violet"
-      strokeWidth="2.5"
-      strokeLinecap="round"
-    />
   </Doodle>
 );
 
@@ -364,7 +351,6 @@ export const CommentsDoodle = () => (
         strokeLinecap="round"
       />
     </g>
-    <circle cx="56" cy="190" r="6" className="fill-sticky stroke-sticky-ink" strokeWidth="2" />
   </Doodle>
 );
 
@@ -564,12 +550,5 @@ export const AccountsDoodle = () => (
         strokeLinejoin="round"
       />
     </g>
-    <path
-      d="M 300 214 C 312 204 326 206 336 216"
-      className="fill-none stroke-ink-violet"
-      strokeWidth="2.5"
-      strokeLinecap="round"
-      strokeDasharray="6 7"
-    />
   </Doodle>
 );

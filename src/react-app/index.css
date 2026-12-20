@@ -120,8 +120,15 @@
 }
 
 .dark {
+  --landing-highlight: #facc15;
+  --landing-highlight-ink: #1c1917;
   --landing-violet: #b3afff;
   --landing-violet-soft: rgba(179, 175, 255, 0.16);
+  --landing-cursor-1: #5b57d1;
+  --landing-cursor-2: #c2410c;
+  --landing-cursor-3: #0f766e;
+  --landing-sticky: #fcd34d;
+  --landing-sticky-ink: #422006;
   --landing-paper-dot: rgba(250, 250, 249, 0.14);
   --landing-live: #34d399;
   --background: oklch(0.145 0 0);

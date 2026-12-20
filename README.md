@@ -62,6 +62,10 @@ Request/flow
 - Cloudflare Durable Objects for stateful, per‑room coordination
 - Zod for runtime validation of socket messages
 
+### Fonts
+
+- **Excalifont** (`public/fonts/Excalifont-Regular.woff2`, copied from `@excalidraw/excalidraw`) is licensed under the SIL Open Font License 1.1 (OFL) and used for landing page headings.
+
 ## Project structure (high‑level)
 
 - `src/react-app/comment-key.ts` – per-browser 32-byte base64url comment key stored in `localStorage` (`excalidraw-comment-key`) with an in-memory fallback, sent as `X-Comment-Key`
@@ -601,7 +605,6 @@ Potential enhancements
 ## Acknowledgements
 
 - Built with [Excalidraw](https://github.com/excalidraw/excalidraw), [Hono](https://hono.dev/), and [Cloudflare Workers](https://developers.cloudflare.com/workers/).
-- Landing page headings use [Excalifont](https://github.com/excalidraw/excalidraw) (`public/fonts/Excalifont-Regular.woff2`, bundled from `@excalidraw/excalidraw`), licensed under the SIL Open Font License 1.1 (OFL).
 
 ## License
 

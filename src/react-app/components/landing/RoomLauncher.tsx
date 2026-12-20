@@ -46,7 +46,7 @@ const RoomLauncher = ({
   return (
     <section
       aria-labelledby="launcher-title"
-      className="relative z-10 mx-auto w-full max-w-6xl px-4 sm:px-6"
+      className="relative z-10 mx-auto -mt-4 w-full max-w-6xl px-4 sm:-mt-7 sm:px-6"
     >
       <Card className="gap-0 overflow-hidden rounded-3xl border-border/80 bg-card py-0 shadow-[0_24px_60px_-38px_rgba(28,25,23,0.45)] dark:shadow-[0_24px_60px_-38px_rgba(0,0,0,0.9)]">
         <CardHeader className="gap-1.5 px-5 pt-6 pb-5 sm:px-7 sm:pt-7">
