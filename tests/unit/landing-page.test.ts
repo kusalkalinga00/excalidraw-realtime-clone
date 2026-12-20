@@ -22,27 +22,30 @@ const landingFiles = [
 describe("landing page", () => {
   test("sticky nav links to the feature and how-it-works anchors", () => {
     const home = readSource("components/HomePage.tsx");
+    const header = readSource("components/SiteHeader.tsx");
     const features = readSource("components/landing/FeaturesSection.tsx");
     const howItWorks = readSource("components/landing/HowItWorks.tsx");
 
     expect(features).toContain('id="features"');
     expect(howItWorks).toContain('id="how-it-works"');
+    expect(home).toContain("<SiteHeader");
     expect(home).toContain('href="#features"');
     expect(home).toContain('href="#how-it-works"');
-    expect(home).toContain("sticky top-0");
-    expect(home).toContain("<BrandMark />");
-    expect(home).toContain("<ThemeSwitcher />");
+    expect(header).toContain("sticky top-0");
+    expect(header).toContain("<BrandMark />");
+    expect(header).toContain("<ThemeSwitcher />");
   });
 
   test("nav keeps account controls conditional on account state", () => {
-    const home = readSource("components/HomePage.tsx");
-    expect(home).toContain("account.enabled ?");
-    expect(home).toContain("account.status === \"signed-in\" ?");
-    expect(home).toContain("<AccountMenu />");
-    expect(home).toContain('<Link to="/dashboard">Dashboard</Link>');
-    expect(home).toContain('<Link to="/login" search={{ next: "/" }}>');
-    expect(home).toContain("Sign in");
-    expect(home).toContain(": null");
+    const header = readSource("components/SiteHeader.tsx");
+    expect(header).toContain("account.enabled ?");
+    expect(header).toContain("account.status === \"signed-in\" ?");
+    expect(header).toContain("<AccountMenu />");
+    expect(header).toContain("<AccountMenu hideDashboardLink />");
+    expect(header).toContain('<Link to="/dashboard">Dashboard</Link>');
+    expect(header).toContain('<Link to="/login" search={{ next: "/" }}>');
+    expect(header).toContain("Sign in");
+    expect(header).toContain(": null");
   });
 
   test("hero, room launcher and bottom CTA all exist", () => {
@@ -107,6 +110,8 @@ describe("landing page", () => {
     );
     expect(reduced).toContain(".landing-page .landing-cursor");
     expect(reduced).toContain(".landing-page *");
+    expect(reduced).toContain(".sketchbook-page .landing-cursor");
+    expect(reduced).toContain(".sketchbook-page *");
     expect(reduced).toContain("animation: none !important;");
     expect(reduced).toContain("transition: none !important;");
   });

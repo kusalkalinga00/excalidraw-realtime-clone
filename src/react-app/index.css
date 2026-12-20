@@ -313,25 +313,33 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:has(.landing-page) {
+  html:has(.landing-page),
+  html:has(.sketchbook-page) {
     scroll-behavior: smooth;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html:has(.landing-page) {
+  html:has(.landing-page),
+  html:has(.sketchbook-page) {
     scroll-behavior: auto;
   }
 
   .landing-page .landing-cursor,
+  .sketchbook-page .landing-cursor,
   .landing-page .landing-float,
-  .landing-page .landing-twinkle {
+  .sketchbook-page .landing-float,
+  .landing-page .landing-twinkle,
+  .sketchbook-page .landing-twinkle {
     animation: none !important;
   }
 
   .landing-page *,
   .landing-page *::before,
-  .landing-page *::after {
+  .landing-page *::after,
+  .sketchbook-page *,
+  .sketchbook-page *::before,
+  .sketchbook-page *::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
