@@ -122,7 +122,7 @@ describe("shadcn foundation", () => {
 
     expect(read("components/SiteHeader.tsx")).toContain("<ThemeSwitcher />");
     expect(read("components/HomePage.tsx")).toContain("<SiteHeader");
-    expect(read("components/DashboardPage.tsx")).toContain("<ThemeSwitcher />");
+    expect(read("components/DashboardPage.tsx")).toContain("<SiteHeader");
 
     const canvas = read("components/ExcalidrawComponent.tsx");
     expect(canvas).toContain("MainMenu.DefaultItems.LoadScene");

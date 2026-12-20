@@ -69,8 +69,19 @@ describe("account and dashboard layout", () => {
     expect(source).toContain('from "@/components/ui/input"');
     expect(source).toContain('from "@/components/ui/badge"');
     expect(source).toContain('from "@/components/ui/skeleton"');
-    expect(source).toContain("max-w-[860px]");
-    expect(source).toContain("rounded-2xl border bg-muted/30");
+    expect(source).toContain("max-w-6xl");
+    expect(source).toContain("rounded-2xl border border-border/80 bg-card/90");
+    expect(source).toContain("bg-sticky/25");
+    expect(source).toContain("grid-cols-1 gap-3 p-0 pt-1 md:grid-cols-2");
+    expect(source).toContain("motion-safe:hover:-translate-y-1");
+    expect(source).toContain("motion-safe:odd:rotate-[0.35deg]");
+    expect(source).toContain("h-12 rounded-xl px-6 text-base font-semibold shadow-sm");
+    expect(source).toContain('creating ? "Creating…" : "New room"');
+    expect(source).toContain("<EmptyRoomsDoodle />");
+    expect(source).toContain("<LoadingDoodle />");
+    expect(source).toContain("<DisabledAccountsDoodle />");
+    expect(source).toContain("<RedirectDoodle />");
+    expect(source).toContain("<ErrorDoodle />");
     expect(source).toContain("flex flex-wrap items-center gap-2");
     expect(source).toContain("min-w-0 truncate transition-colors");
     expect(source).toContain("h-9 flex-1 gap-1.5 sm:flex-none");
@@ -134,14 +145,52 @@ describe("account and dashboard layout", () => {
       expect(readSource(page)).toContain("text-muted-foreground");
     }
     expect(readSource("components/HomePage.tsx")).toContain("landing-paper");
-    for (const page of [
-      "components/LoginPage.tsx",
-      "components/DashboardPage.tsx",
-    ]) {
-      expect(readSource(page)).toContain(
-        "from-muted/50 via-background to-background"
-      );
+    expect(readSource("components/DashboardPage.tsx")).toContain(
+      "landing-paper"
+    );
+    expect(readSource("components/LoginPage.tsx")).toContain(
+      "from-muted/50 via-background to-background"
+    );
+    expect(readSource("components/DashboardPage.tsx")).not.toContain(
+      "from-muted/50 via-background to-background"
+    );
+  });
+
+  test("dashboard uses sketchbook header, paper, Excalifont title and reduced motion", () => {
+    const dashboard = readSource("components/DashboardPage.tsx");
+    const home = readSource("components/HomePage.tsx");
+    const header = readSource("components/SiteHeader.tsx");
+    const css = readSource("index.css");
+
+    expect(dashboard).toContain('from "./SiteHeader"');
+    expect(dashboard).toContain("<SiteHeader");
+    expect(dashboard).toContain('currentPage="dashboard"');
+    expect(home).toContain("<SiteHeader");
+    expect(home).toContain('href="#features"');
+    expect(home).toContain('href="#how-it-works"');
+    expect(header).toContain("<BrandMark />");
+    expect(header).toContain("<ThemeSwitcher />");
+    expect(header).toContain("<AccountMenu hideDashboardLink />");
+
+    expect(dashboard).toContain("landing-paper");
+    expect(dashboard).toContain("sketchbook-page");
+    expect(home).toContain("sketchbook-page");
+    expect(css).toContain(".landing-paper");
+
+    expect(dashboard.match(/<h1[\s>]/g)?.length ?? 0).toBe(1);
+    expect(dashboard).toContain("font-hand text-4xl");
+    expect(dashboard).toContain("<SwashHighlight>rooms</SwashHighlight>");
+    for (const match of dashboard.matchAll(/<svg[\s\S]*?>/g)) {
+      expect(match[0]).toContain('aria-hidden="true"');
     }
+
+    const reduced = css.slice(
+      css.indexOf("@media (prefers-reduced-motion: reduce)")
+    );
+    expect(reduced).toContain(".sketchbook-page .landing-cursor");
+    expect(reduced).toContain(".sketchbook-page *");
+    expect(reduced).toContain("animation: none !important;");
+    expect(reduced).toContain("transition: none !important;");
   });
 
   test("legacy page stylesheets are deleted and no component imports them", () => {
